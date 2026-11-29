@@ -117,7 +117,11 @@ async function rankRiders(orderId, restLat, restLng, excludeRiderIds) {
       }
       if (minDetour < ON_THE_WAY_DETOUR_KM) effKm = Math.max(0, distKm - ON_THE_WAY_BOOST_KM);
     }
-    return { id: r.id, user_id: r.user_id, distKm, effKm, activeN: Number(r.active_n) };
+    return { id: r.id, user_id: r.user_id, distKm, effKm, activeN: Number(r.active_n),
+             // Located = this rider shares a real position AND the restaurant
+             // has one, so the distance is meaningful. A rider with no
+             // position can never be "located", even if the restaurant is.
+             located: hasRest && rlat != null && rlng != null };
   });
 
   // Location-less riders (lat/lng NULL — never reported a position; there is
@@ -127,23 +131,30 @@ async function rankRiders(orderId, restLat, restLng, excludeRiderIds) {
   // and the rotation only reached them after every located rider had timed
   // out (6 riders x 30s) — in practice never, because someone accepts first.
   // Fallback: assume a typical intra-city distance (3 km) — a location-less
-  // rider competes AS IF 3 km away: nearer located riders still win, farther
-  // ones lose, and the cascade reaches them once the nearer riders time out.
-  // A MEDIAN of the remaining riders was considered and rejected: as near
-  // riders time out and drop from the set, the median of the remainder drifts
-  // upward, so the location-less rider stays glued behind the pack and still
-  // ends up last. A fixed fallback is stable across cascade rounds.
-  // Treating them as AT the restaurant (0 km) was also rejected: it would
-  // let a rider who never shares location jump ahead of every rider who does.
-  // If the restaurant has no location either, everyone ties at the fallback
-  // and the capacity tiebreak decides. This also removes the NaN hazard of
-  // sorting Infinity against Infinity.
+  // rider competes AS IF 3 km away among OTHER location-less riders, and
+  // still gets offers when no located rider is eligible.
+  //
+  // 2026-11-29 POLICY CHANGE (live incident): the 3 km fallback let
+  // location-less riders jump ahead of located riders farther than 3 km
+  // away — three online location-less riders kept outranking rider 241 at
+  // 7.8 km from his temple pin, so his Accept kept 409ing ("Delivery no
+  // longer available") while the orders cycled among riders who never
+  // accept. Located riders now ALWAYS outrank location-less ones, however
+  // far away the located rider is: a rider sharing a real position must
+  // never lose an offer to a rider who shares nothing. Location-less
+  // riders are offered only after every located rider has timed out —
+  // the fallback's original intent (they still get offers) is preserved.
+  // If the restaurant has no location either, nobody is "located", everyone
+  // ties at the fallback and the capacity tiebreak decides. This also
+  // removes the NaN hazard of sorting Infinity against Infinity.
   const LOCATION_UNKNOWN_FALLBACK_KM = 3;
   for (const r of ranked) {
     if (!Number.isFinite(r.effKm)) r.effKm = LOCATION_UNKNOWN_FALLBACK_KM;
   }
 
   ranked.sort((a, b) => {
+    // Located riders always outrank location-less ones (see above).
+    if (a.located !== b.located) return a.located ? -1 : 1;
     // Within 500m, prefer the rider with fewer active deliveries.
     if (Math.abs(a.effKm - b.effKm) < TIEBREAK_M && a.activeN !== b.activeN) return a.activeN - b.activeN;
     return a.effKm - b.effKm;
