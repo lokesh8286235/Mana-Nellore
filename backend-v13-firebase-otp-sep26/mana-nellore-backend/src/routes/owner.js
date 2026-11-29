@@ -609,7 +609,10 @@ function sanitizeOwnerOrder(o) {
   delete o.tip_paise;
   return o;
 }
-function orderDetailQuery(where, params) {
+// Batch 3 (Minor 7): the owner list was unbounded — customer caps at 200,
+// rider at 50, admin at 100. Same limit/offset/total shape as GET /api/orders.
+function orderDetailQuery(where, params, limit, offset) {
+  const pageParams = [...params, limit, offset];
   return db.query(
     `SELECT o.*, r.name AS restaurant_name,
             (SELECT r2.name FROM orders o2 JOIN restaurants r2 ON r2.id = o2.restaurant_id
@@ -624,8 +627,9 @@ function orderDetailQuery(where, params) {
      LEFT JOIN riders rd ON rd.id = o.rider_id
      LEFT JOIN users ru ON ru.id = rd.user_id
      WHERE ${where}
-     ORDER BY o.placed_at DESC`,
-    params
+     ORDER BY o.placed_at DESC
+     LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`,
+    pageParams
   );
 }
 
@@ -641,7 +645,13 @@ router.get(
       params.push(req.query.status);
       where += ` AND o.status = $${params.length}`;
     }
-    const { rows } = await orderDetailQuery(where, params);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 200);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const totalRes = await db.query(
+      `SELECT COUNT(*)::int AS n FROM orders o WHERE ${where}`,
+      params
+    );
+    const { rows } = await orderDetailQuery(where, params, limit, offset);
     // Batch: single query for all order items instead of N+1
     if (rows.length) {
       const orderIds = rows.map((o) => o.id);
@@ -658,7 +668,7 @@ router.get(
         sanitizeOwnerOrder(o);
       }
     }
-    res.json({ orders: rows });
+    res.json({ orders: rows, total: totalRes.rows[0].n, limit, offset });
   })
 );
 
@@ -770,7 +780,15 @@ router.put(
         data: { type: 'order_status', order_id: order.id, status: 'rejected' },
       });
     } else if (rule.to === 'delivered') {
-      await db.query('UPDATE orders SET delivered_at = now() WHERE id = $1', [order.id]);
+      // Batch 3 (Major 3): a served pickup/dine-in order is handed over at
+      // the counter/table, so COD cash is collected then — set the terminal
+      // payment value instead of leaving 'pending' forever (live #760981,
+      // pickup COD Rs 10.50 delivered with payment pending). Prepaid orders
+      // keep 'paid'; anything else keeps its value. 'collected' is already
+      // in the payment_status CHECK list, so no constraint change is needed.
+      const servedPayment = order.payment_method === 'cod' && order.payment_status === 'pending'
+        ? 'collected' : order.payment_status;
+      await db.query('UPDATE orders SET delivered_at = now(), payment_status = $1 WHERE id = $2', [servedPayment, order.id]);
       const servedTitle = order.order_type === 'pickup' ? 'Picked up! Enjoy your meal! 🍽️' : 'Enjoy your meal! 🍽️';
       const servedBody = order.order_type === 'pickup'
         ? 'Your order has been handed over at the counter. Loved it? Tap to rate ⭐'

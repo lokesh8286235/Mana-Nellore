@@ -954,7 +954,11 @@ router.post(
   })
 );
 
-// GET /api/orders?status=
+// GET /api/orders?status=&limit=&offset=
+// Pagination (batch 3, Major 2): the old hard LIMIT 200 hid 25 of the test
+// customer's 34 delivered orders behind 191 cancelled rows, with no way to
+// reach them. Same limit/offset/total shape as dishes search
+// (restaurants.js): default 200, max 200, total count of the filtered set.
 router.get(
   '/',
   ah(async (req, res) => {
@@ -964,16 +968,24 @@ router.get(
       params.push(req.query.status);
       where += ` AND o.status = $${params.length}`;
     }
+    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 200);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const totalRes = await db.query(
+      `SELECT COUNT(*)::int AS n FROM orders o WHERE ${where}`,
+      params
+    );
+    const pageParams = [...params, limit, offset];
     const { rows } = await db.query(
       `SELECT o.*, r.name AS restaurant_name, r.image_url AS restaurant_image,
               EXISTS (SELECT 1 FROM ratings rt WHERE rt.order_id = o.id) AS rated
        FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
-       WHERE ${where} ORDER BY o.placed_at DESC LIMIT 200`,
-      params
+       WHERE ${where} ORDER BY o.placed_at DESC
+       LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`,
+      pageParams
     );
     // Never expose the delivery OTP (plain or hash) in list responses.
     for (const o of rows) { delete o.delivery_otp_hash; delete o.delivery_otp_plain; }
-    res.json({ orders: rows });
+    res.json({ orders: rows, total: totalRes.rows[0].n, limit, offset });
   })
 );
 

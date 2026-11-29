@@ -145,7 +145,7 @@ router.get(
   '/config',
   ah(async (req, res) => {
     const { rows } = await db.query(
-      "SELECT key, value FROM pricing_config WHERE key IN ('call_to_order_phone', 'customer_fee', 'budget_threshold_paise', 'referral_reward_paise', 'tip_min_paise', 'tip_max_paise', 'prep_lead_minutes', 'tax_rates', 'otw_flat_fee_paise', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible')"
+      "SELECT key, value FROM pricing_config WHERE key IN ('call_to_order_phone', 'customer_fee', 'budget_threshold_paise', 'referral_reward_paise', 'tip_min_paise', 'tip_max_paise', 'prep_lead_minutes', 'tax_rates', 'otw_flat_fee_paise', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'platform_fee_paise')"
     );
     const m = Object.fromEntries(rows.map((r) => [r.key, r.value]));
     // Customer delivery fee tiers (user 2026-10-15): backend-configurable, nothing hardcoded in apps
@@ -179,6 +179,10 @@ router.get(
     // owner sets a value; the threshold is the user's call, never guessed.
     const readyOrderExpiryMinutes = m.ready_order_expiry_minutes != null
       ? Number(m.ready_order_expiry_minutes) : null;
+    // Batch 3 (Minor 4): the Rs 7 platform fee was backend-driven and correct
+    // in every bill but unreadable from config — the bill was the only place
+    // it surfaced. pricing.js already defaults it to 700 when unset.
+    const platformFeePaise = m.platform_fee_paise != null ? Number(m.platform_fee_paise) : 700;
     res.json({
       call_to_order_phone: (m.call_to_order_phone) || '',
       maps_key: process.env.GOOGLE_MAPS_KEY || '',
@@ -194,6 +198,7 @@ router.get(
       offer_good_per_km: offerGoodPerKm,
       offer_ok_per_km: offerOkPerKm,
       ready_order_expiry_minutes: readyOrderExpiryMinutes,
+      platform_fee_paise: platformFeePaise,
       dish_ratings_customer_visible: m.dish_ratings_customer_visible === true
     });
   })

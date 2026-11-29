@@ -1570,24 +1570,45 @@ router.post(
         [rider.id, order.id, cashPaise]
       );
     }
-    // For trips: mark ALL orders in the trip as delivered (shared OTP)
+    // For trips: mark ALL orders in the trip as delivered (shared OTP).
+    // Batch 3 (Major 1): the old loop stamped status only — a sibling that
+    // was already on_way ended delivered with delivered_at NULL and COD
+    // payment still 'pending' (live #913829, trip 5b48ceb9), so quests and
+    // the leaderboard silently excluded it and its cash was never recorded.
+    // Every sibling now gets delivered_at AND its terminal payment value
+    // (COD + pending -> 'collected', with a COD ledger row for the cash) in
+    // the same step as the status change. Prepaid siblings keep 'paid'.
+    // The cash was handed over in the same stop as the completed order
+    // (one shared delivery OTP), so the sibling's total is its cash.
+    const deliveryPhoto = req.body.delivery_photo || null;
     if (order.trip_id) {
       const tripOrders = await db.query(
-        "SELECT id FROM orders WHERE trip_id = $1 AND rider_id = $2 AND status = 'on_way'",
+        "SELECT id, payment_method, payment_status, total_paise FROM orders WHERE trip_id = $1 AND rider_id = $2 AND status = 'on_way'",
         [order.trip_id, rider.id]
       );
       for (const to of tripOrders.rows) {
         await transition(to.id, 'delivered', 'rider');
+        const sibCod = to.payment_method === 'cod' && to.payment_status === 'pending';
+        const sibPayment = sibCod ? 'collected' : to.payment_status;
+        await db.query(
+          'UPDATE orders SET delivered_at = now(), payment_status = $1, delivery_photo = COALESCE($2, delivery_photo) WHERE id = $3',
+          [sibPayment, to.id === order.id ? deliveryPhoto : null, to.id]
+        );
+        if (sibCod) {
+          await db.query(
+            `INSERT INTO rider_cod_ledger (rider_id, order_id, amount_paise)
+             VALUES ($1, $2, $3) ON CONFLICT (order_id) DO NOTHING`,
+            [rider.id, to.id, Math.round(Number(to.total_paise) || 0)]
+          );
+        }
       }
     } else {
       await transition(order.id, 'delivered', 'rider');
+      await db.query(
+        'UPDATE orders SET delivered_at = now(), payment_status = $1, delivery_photo = COALESCE($2, delivery_photo) WHERE id = $3',
+        [paymentStatus, deliveryPhoto, order.id]
+      );
     }
-
-    const deliveryPhoto = req.body.delivery_photo || null;
-    await db.query(
-      'UPDATE orders SET delivered_at = now(), payment_status = $1, delivery_photo = COALESCE($2, delivery_photo) WHERE id = $3',
-      [paymentStatus, deliveryPhoto, order.id]
-    );
 
     await notify(order.customer_id, 'Delivered! 🍽️',
       'Wash your hands — your food is here! Enjoy every bite. Loved it? Tap to rate ⭐');
@@ -1657,9 +1678,15 @@ router.get(
       return res.status(400).json({ error: 'Invalid from/to date — use YYYY-MM-DD or an ISO datetime' });
     }
     if (from > to) return res.status(400).json({ error: 'from must not be after to' });
+    // Batch 3 (Minor 2): trips counts DISTINCT trips, not payout rows —
+    // the duplicate payout row for trip 17f50b6a made the count read 16 for
+    // 15 trips. Single orders have no trip_id, so they key on their own
+    // order id (COALESCE) instead of collapsing into one NULL trip.
     const sum = await db.query(
-      `SELECT COALESCE(SUM(amount_paise), 0) AS total_paise, COUNT(*) AS trips
-       FROM rider_payouts WHERE rider_id = $1 AND created_at >= $2 AND created_at < $3`,
+      `SELECT COALESCE(SUM(rp.amount_paise), 0) AS total_paise,
+              COUNT(DISTINCT COALESCE(o.trip_id::text, rp.order_id::text)) AS trips
+       FROM rider_payouts rp JOIN orders o ON o.id = rp.order_id
+       WHERE rp.rider_id = $1 AND rp.created_at >= $2 AND rp.created_at < $3`,
       [rider.id, from.toISOString(), to.toISOString()]
     );
     const list = await db.query(

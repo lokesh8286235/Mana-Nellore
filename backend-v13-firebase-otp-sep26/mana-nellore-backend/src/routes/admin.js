@@ -2,6 +2,7 @@
 // action writes an audit log entry.
 const express = require('express');
 const bcrypt = require('bcryptjs');
+const { pushToUser } = require('../lib/fcm');
 const { seedSuggestedCats } = require('../lib/suggested-cats');
 const db = require('../db');
 const { authenticate, requireRole, ah } = require('../middleware/auth');
@@ -707,14 +708,34 @@ router.get(
     }
     if (req.query.q) {
       params.push(`%${req.query.q}%`);
-      conds.push(`r.name ILIKE $${params.length}`);
+      const qp = params.length;
+      conds.push(`(r.name ILIKE $${qp} OR o.order_number::text ILIKE $${qp} OR COALESCE(o.customer_name, u.name) ILIKE $${qp} OR COALESCE(o.customer_phone, u.phone) ILIKE $${qp})`);
+    }
+    if (req.query.restaurant_id) {
+      params.push(req.query.restaurant_id);
+      conds.push(`o.restaurant_id = $${params.length}`);
+    }
+    if (req.query.rider_id) {
+      params.push(req.query.rider_id);
+      conds.push(`o.rider_id = $${params.length}`);
+    }
+    if (req.query.active === '1') {
+      params.push(ACTIVE_STATUSES);
+      conds.push(`o.status = ANY($${params.length})`);
     }
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const { rows } = await db.query(
-      `SELECT o.id, o.status, o.total_paise, o.payment_method, o.payment_status, o.placed_at,
-              o.order_type, r.name AS restaurant_name
+      // (20261127d) Customer + delivery address for the ops console (N1), the
+      // numeric order_number (N2), and restaurant/rider ids (M9 fallbacks).
+      `SELECT o.id, o.order_number, o.status, o.total_paise, o.payment_method, o.payment_status, o.placed_at,
+              o.order_type, o.restaurant_id, o.rider_id, r.name AS restaurant_name,
+              COALESCE(o.customer_name, u.name) AS customer_name,
+              COALESCE(o.customer_phone, u.phone) AS customer_phone,
+              COALESCE(o.customer_address, NULLIF(CONCAT_WS(', ', COALESCE(o.delivery_label, a.line1), a.line2, a.city), '')) AS delivery_address
        FROM orders o
        JOIN restaurants r ON r.id = o.restaurant_id
+       LEFT JOIN users u ON u.id = o.customer_id
+       LEFT JOIN addresses a ON a.id = o.address_id
        ${where} ORDER BY o.placed_at DESC LIMIT 100`,
       params
     );
@@ -722,19 +743,49 @@ router.get(
   })
 );
 
+// GET /api/admin/orders/live-count?restaurant_id=&rider_id= — full-table
+// count of live (active-status) orders, for suspend warnings (20261127d,
+// M9). The LIMIT-100 /orders list undercounts on busy days.
+router.get(
+  '/orders/live-count',
+  ah(async (req, res) => {
+    const params = [ACTIVE_STATUSES];
+    const conds = ['o.status = ANY($1)'];
+    if (req.query.restaurant_id) {
+      params.push(req.query.restaurant_id);
+      conds.push(`o.restaurant_id = $${params.length}`);
+    }
+    if (req.query.rider_id) {
+      params.push(req.query.rider_id);
+      conds.push(`o.rider_id = $${params.length}`);
+    }
+    const { rows } = await db.query(
+      `SELECT COUNT(*) AS c FROM orders o WHERE ${conds.join(' AND ')}`,
+      params
+    );
+    res.json({ count: Number(rows[0].c) });
+  })
+);
+
 router.get(
   '/orders/:id',
   ah(async (req, res) => {
     const { rows } = await db.query(
-      // No customer address: admin sees order + restaurant + rider context only.
-      `SELECT o.id, o.status, o.subtotal_paise, o.discount_paise, o.delivery_fee_paise,
+      // (20261127d) Customer + delivery address included: the ops console
+      // shows who the order is for and where it is going.
+      `SELECT o.id, o.order_number, o.status, o.subtotal_paise, o.discount_paise, o.delivery_fee_paise,
               o.platform_fee_paise, o.tax_paise, o.total_paise, o.payment_method,
               o.payment_status, o.order_type, o.tip_paise, o.no_cutlery, o.delivery_note,
               o.packed_at, o.placed_at, o.delivered_at, o.eta_at, o.timeline,
               r.name AS restaurant_name,
+              COALESCE(o.customer_name, cu.name) AS customer_name,
+              COALESCE(o.customer_phone, cu.phone) AS customer_phone,
+              COALESCE(o.customer_address, NULLIF(CONCAT_WS(', ', COALESCE(o.delivery_label, a.line1), a.line2, a.city), '')) AS delivery_address,
               ru.name AS rider_name, ru.phone AS rider_phone
        FROM orders o
        JOIN restaurants r ON r.id = o.restaurant_id
+       LEFT JOIN users cu ON cu.id = o.customer_id
+       LEFT JOIN addresses a ON a.id = o.address_id
        LEFT JOIN riders rd ON rd.id = o.rider_id
        LEFT JOIN users ru ON ru.id = rd.user_id
        WHERE o.id = $1`,
@@ -782,18 +833,47 @@ router.post(
       return res.status(409).json({ error: `Order already ${order.status}` });
     }
     await transition(order.id, 'cancelled', 'admin');
-    const refunded = order.payment_status === 'paid';
+    // Batch 3 (Minor 1): a paid order cancelled by ops goes to
+    // 'refund_pending' like customer/owner cancels — 'refunded' is only set
+    // once a real refund has actually happened (admin refund action), so
+    // the old immediate 'refunded' both lied in reports and made
+    // POST /api/admin/refunds 409 (it requires payment_status 'paid').
+    const refundPending = order.payment_status === 'paid';
     // Same 'void' rule as customer/owner cancels: a cancelled order that was
     // never paid must store a terminal non-payable value, not 'pending'.
-    const paymentAfterCancel = refunded ? 'refunded' : order.payment_status === 'pending' ? 'void' : order.payment_status;
+    const paymentAfterCancel = refundPending ? 'refund_pending' : order.payment_status === 'pending' ? 'void' : order.payment_status;
     await db.query(
-      'UPDATE orders SET cancel_reason = $1, payment_status = $2 WHERE id = $3',
+      'UPDATE orders SET cancel_reason = $1, payment_status = $2, rider_id = NULL, offered_to_rider_id = NULL WHERE id = $3',
       [req.body.reason || 'Cancelled by operations', paymentAfterCancel, order.id]
     );
     await audit(req, 'cancel_order', 'order', order.id, { reason: req.body.reason });
-    await notify(order.customer_id, 'Order cancelled',
-      `Your order was cancelled by operations.${refunded ? ' Your payment will be refunded.' : ''}`);
-    res.json({ ok: true, refunded });
+    const cancelBody = `Your order was cancelled by operations.${refundPending ? ' Your payment will be refunded.' : ''}`;
+    await notify(order.customer_id, 'Order cancelled', cancelBody);
+    pushToUser(order.customer_id, {
+      title: 'Order cancelled',
+      body: cancelBody,
+      data: { type: 'order_status', order_id: order.id, status: 'cancelled' },
+    });
+    // Release the rider (parity with owner cancel): the order must not sit
+    // in a rider's active list, and the rider must be told, not left to
+    // discover it on the next poll.
+    if (order.rider_id) {
+      try {
+        const r = await db.query('SELECT user_id FROM riders WHERE id = $1', [order.rider_id]);
+        if (r.rows[0]) {
+          const riderBody = `Order #${order.order_number || order.id} was cancelled by operations. You no longer need to pick it up.`;
+          await notify(r.rows[0].user_id, 'Order cancelled', riderBody);
+          pushToUser(r.rows[0].user_id, {
+            title: 'Order cancelled',
+            body: riderBody,
+            data: { type: 'order_status', order_id: order.id, status: 'cancelled' },
+          });
+        }
+      } catch (e) { console.error('[admin-cancel] rider notify failed', e.message); }
+    }
+    // 'refunded' kept for the admin app's toast (it reads data.refunded);
+    // it means "a refund is due", same boolean as refund_pending.
+    res.json({ ok: true, refund_pending: refundPending, refunded: refundPending });
   })
 );
 
