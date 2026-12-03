@@ -1101,7 +1101,7 @@ router.get(
       if (destLat != null && destLng != null) {
         const distKm = haversineKm(rLat, rLng, destLat, destLng);
         // ~20 km/h average city speed
-        liveEta = Math.max(1, Math.round((distKm / 20) * 60));
+        liveEta = Math.min(180, Math.max(1, Math.round((distKm / 20) * 60)));
         // "Arriving now" when within 200m of the customer
         if (['picked_up', 'on_way'].includes(order.status) && distKm < 0.2) {
           riderClose = true;
