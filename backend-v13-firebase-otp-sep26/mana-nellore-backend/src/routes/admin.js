@@ -608,6 +608,28 @@ router.put(
   })
 );
 
+// POST /api/admin/restaurants/:id/reset-password { password }
+// Admin sets (or resets) the restaurant owner's login password. Finds the
+// owner via restaurants.owner_id — the same linkage the approval flow
+// creates. Password must be at least 8 chars; the password is never
+// returned. (Admin auth is enforced by router.use at the top of this file.)
+router.post(
+  '/restaurants/:id/reset-password',
+  ah(async (req, res) => {
+    const { password } = req.body || {};
+    if (!password || String(password).length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    }
+    const { rows } = await db.query('SELECT owner_id FROM restaurants WHERE id = $1', [req.params.id]);
+    if (!rows[0]) return res.status(404).json({ error: 'Restaurant not found' });
+    if (!rows[0].owner_id) return res.status(404).json({ error: 'Restaurant has no owner account' });
+    const hash = await bcrypt.hash(password, 8);
+    await db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, rows[0].owner_id]);
+    await audit(req, 'restaurant_password_reset', 'restaurant', req.params.id, {});
+    res.json({ ok: true });
+  })
+);
+
 // PUT /api/admin/restaurants/:id/bank { bank_verified: boolean }
 // Verifying the bank deletes the cancelled cheque photo (minimize rule —
 // the cheque was only needed to verify the account). Unverifying just

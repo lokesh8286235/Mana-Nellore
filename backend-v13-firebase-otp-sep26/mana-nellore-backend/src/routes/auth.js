@@ -1,9 +1,10 @@
-// Authentication: OTP login for customers/owners/riders, password login for admin.
+// Authentication: OTP login for customers/owners/riders, password login for admin
+// and restaurant owners (restaurant-login / restaurant-change-password).
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../db');
-const { signToken, authenticate, ah } = require('../middleware/auth');
+const { signToken, authenticate, requireRole, ah } = require('../middleware/auth');
 const router = express.Router();
 
 function normalizePhone(input) {
@@ -277,6 +278,60 @@ router.post(
       token,
       user: { id: admin.id, phone: admin.phone, name: admin.name, role: admin.role }
     });
+  })
+);
+
+// POST /api/auth/restaurant-login { phone, password }
+// Password login for restaurant owners. Role restaurant_owner ONLY; no
+// auto-create — an unknown phone, a non-owner role, a missing hash, or a
+// wrong password all return the same generic 401. Same { token, user }
+// shape as verify-otp / admin-login. OTP login is untouched.
+router.post(
+  '/restaurant-login',
+  ah(async (req, res) => {
+    const phone = normalizePhone(req.body.phone);
+    const { password } = req.body;
+    if (!phone || !password) {
+      return res.status(400).json({ error: 'Phone and password are required' });
+    }
+    const { rows } = await db.query(
+      "SELECT * FROM users WHERE phone = $1 AND role = 'restaurant_owner'",
+      [phone]
+    );
+    const owner = rows[0];
+    if (!owner || !owner.password_hash || !(await bcrypt.compare(password, owner.password_hash))) {
+      return res.status(401).json({ error: 'Invalid phone number or password' });
+    }
+    const token = signToken(owner);
+    res.json({
+      token,
+      user: { id: owner.id, phone: owner.phone, name: owner.name, role: owner.role }
+    });
+  })
+);
+
+// POST /api/auth/restaurant-change-password { old_password, new_password }
+// Signed-in restaurant owners only. New password must be at least 8 chars.
+router.post(
+  '/restaurant-change-password',
+  authenticate,
+  requireRole('restaurant_owner'),
+  ah(async (req, res) => {
+    const { old_password, new_password } = req.body || {};
+    if (!old_password || !new_password) {
+      return res.status(400).json({ error: 'Old and new passwords are required' });
+    }
+    if (String(new_password).length < 8) {
+      return res.status(400).json({ error: 'New password must be at least 8 characters' });
+    }
+    const { rows } = await db.query('SELECT password_hash FROM users WHERE id = $1', [req.user.id]);
+    const user = rows[0];
+    if (!user || !user.password_hash || !(await bcrypt.compare(old_password, user.password_hash))) {
+      return res.status(401).json({ error: 'Current password is incorrect' });
+    }
+    const hash = await bcrypt.hash(new_password, 8);
+    await db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, req.user.id]);
+    res.json({ ok: true });
   })
 );
 

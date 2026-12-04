@@ -1,6 +1,7 @@
 // Public (unauthenticated) endpoints: dine-in QR lookup, restaurant
 // applications, and shareable order tracking links.
 const express = require('express');
+const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { ah, optionalAuth } = require('../middleware/auth');
 const { normalizeTaxRates } = require('../lib/pricing');
@@ -51,11 +52,15 @@ router.get(
 // POST /api/applications — restaurant onboarding application.
 // A photo is MANDATORY: the application cannot be submitted without one.
 // Address, FSSAI license and owner Aadhar are also mandatory.
+// Optional `password` (>= 8 chars) sets the owner's login password up
+// front: the restaurant_owner user row is created/found and the bcrypt
+// hash stored, so the owner can log in with a password once approved
+// (approval reuses the same user row and keeps the hash).
 router.post(
   '/applications',
   ah(async (req, res) => {
     const { restaurant_name, owner_name, phone, address, lat, lng, fssai, aadhar, photo_url,
-      account_holder_name, bank_account, ifsc, upi_id, cancelled_cheque_photo } = req.body || {};
+      account_holder_name, bank_account, ifsc, upi_id, cancelled_cheque_photo, password } = req.body || {};
     if (!restaurant_name || !owner_name || !phone) {
       return res.status(400).json({ error: 'Restaurant name, owner name and phone are required' });
     }
@@ -97,6 +102,10 @@ router.post(
     if (!photo_url) {
       return res.status(400).json({ error: 'A restaurant photo is required to apply' });
     }
+    // Optional login password: when present it must be at least 8 chars.
+    if (password != null && String(password).length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    }
     // Optional bank details (settlements): validated + encrypted on write.
     const bankErr = bank.validateBankFields({ bank_account, ifsc, upi_id });
     if (bankErr) return res.status(400).json({ error: bankErr });
@@ -111,6 +120,24 @@ router.post(
        bw.account_holder_name, bw.bank_account, bw.bank_account_last4, bw.ifsc, bw.upi_id,
        bw.cancelled_cheque_photo]
     );
+    // Optional password: create/find the owner's restaurant_owner profile
+    // and store the hash. (The duplicate guard above already rejects a
+    // phone that has an owner profile, so this normally creates the row;
+    // the find branch covers a race.) Approval later reuses this row.
+    if (password != null) {
+      const hash = await bcrypt.hash(String(password), 8);
+      const uRes = await db.query(
+        "SELECT id FROM users WHERE phone = $1 AND role = 'restaurant_owner'", [digits]
+      );
+      if (uRes.rows[0]) {
+        await db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, uRes.rows[0].id]);
+      } else {
+        await db.query(
+          "INSERT INTO users (phone, name, role, password_hash) VALUES ($1, $2, 'restaurant_owner', $3)",
+          [digits, owner_name, hash]
+        );
+      }
+    }
     res.status(201).json({ application: rows[0] });
   })
 );
