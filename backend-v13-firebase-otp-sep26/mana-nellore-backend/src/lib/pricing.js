@@ -37,7 +37,7 @@ async function loadPricingConfig(db) {
       base_paise: 2000,           // Rs 20 for first 2km
       base_km: 2,
       per_km_paise: 800,          // Rs 8/km beyond base
-      per_intermediate_stop_paise: 500  // Rs 5 per intermediate restaurant
+      per_intermediate_stop_paise: 999  // Rs 9.99 per intermediate restaurant (user 2026-12-04)
     },
     // Customer delivery fee with free-km tiers (user 2026-10-15, FINAL)
     customerFee: m.customer_fee || {
