@@ -1,0 +1,30 @@
+{
+	"appId": "com.floop.customer",
+	"appName": "Floop",
+	"ios": {
+		"contentInset": "always",
+		"backgroundColor": "#ffffff"
+	},
+	"plugins": {
+		"Geolocation": {
+			"androidLocationExtra": true
+		},
+		"PushNotifications": {
+			"presentationOptions": [
+				"badge",
+				"sound",
+				"alert"
+			]
+		}
+	},
+	"server": {
+		"iosScheme": "capacitor",
+		"androidScheme": "https"
+	},
+	"webDir": "www",
+	"packageClassList": [
+		"AppPlugin",
+		"GeolocationPlugin",
+		"PushNotificationsPlugin"
+	]
+}

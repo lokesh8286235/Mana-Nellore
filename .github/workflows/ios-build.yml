@@ -1,0 +1,38 @@
+name: Build Floop iOS (unsigned proof)
+on:
+  push:
+    branches: [ios-customer]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: floop-customer-ios
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: floop-customer-ios/package-lock.json
+      - name: Install and sync Capacitor
+        run: |
+          npm ci --ignore-scripts
+          npx cap sync ios
+      - name: Xcode version
+        run: xcodebuild -version
+      - name: Unsigned simulator build (compile proof, no signing)
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+      - name: Show built app
+        run: |
+          ls build/Build/Products/Release-iphonesimulator/
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleDisplayName' -c 'Print :CFBundleShortVersionString' build/Build/Products/Release-iphonesimulator/App.app/Info.plist
+          cat build/Build/Products/Release-iphonesimulator/App.app/public/version.txt

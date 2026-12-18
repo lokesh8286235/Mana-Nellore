@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#1d1d1f">
+<title>Floop — Live Order Tracking</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,wght@0,9..40,400;0,9..40,500;0,9..40,700;1,9..40,400&family=Playfair+Display:ital,wght@0,600;0,700;1,600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f4f5f7;--surface:#ffffff;--ink:#161616;--muted:#5f5f5f;--line:#e8e8ed;--orange:#1d1d1f;--green:#1d1d1f;--danger:#1d1d1f;--r1:14px;--r2:24px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"DM Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:calc(env(safe-area-inset-top,0px) + 20px) 16px calc(env(safe-area-inset-bottom,0px) + 20px)}
+.card{width:100%;max-width:480px;background:var(--surface);border:1px solid var(--line);border-radius:32px;padding:36px 32px;box-shadow:0 24px 60px rgba(0,0,0,.12)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px;margin-bottom:22px}
+.brand .mk{width:38px;height:38px;border-radius:12px;background:var(--orange);display:flex;align-items:center;justify-content:center;color:#fff;font-family:"Playfair Display",Georgia,serif;font-size:20px}
+.brand span em{font-style:normal;color:var(--orange)}
+h1{font:700 30px/1.15 "DM Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;margin:0 0 6px}/*b904-track-h1*/
+.sub{color:var(--muted);font-size:14px;margin-bottom:20px}
+.tl{display:flex;flex-direction:column;gap:0;margin:8px 0 4px}
+.t-step{display:flex;gap:14px;position:relative;padding-bottom:22px}
+.t-step:last-child{padding-bottom:0}
+.t-dot{width:34px;height:34px;border-radius:50%;background:var(--bg);border:2px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:15px;flex:0 0 auto;z-index:1}
+.t-step:not(:last-child):before{content:"";position:absolute;left:16px;top:34px;bottom:0;width:2px;background:var(--line)}
+.t-step.done .t-dot{background:var(--green);border-color:var(--green);color:#fff}
+.t-step.done:not(:last-child):before{background:var(--green)}
+.t-step.cur .t-dot{border-color:var(--orange);color:var(--orange)}
+.t-lbl{font-weight:700;font-size:15px;padding-top:6px}
+.t-step.done .t-lbl,.t-step.cur .t-lbl{color:var(--ink)}
+.t-step .t-lbl{color:var(--muted)}
+.t-time{font-size:12.5px;color:var(--muted);padding-top:2px}
+.meta{display:flex;justify-content:space-between;gap:10px;background:var(--bg);border-radius:var(--r1);padding:13px 16px;font-size:13.5px;margin-top:18px}
+.meta b{font-size:14px}
+.live{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:800;color:var(--green);margin-bottom:14px}
+.live i{width:9px;height:9px;border-radius:50%;background:var(--green);animation:pl 1.6s ease infinite}
+@keyframes pl{0%,100%{opacity:1}50%{opacity:.35}}
+.err{color:var(--danger);font-weight:600;text-align:center}
+.share-btn{display:block;width:100%;margin-top:18px;padding:13px 16px;border:0;border-radius:14px;background:var(--ink);color:#fff;font:700 15px/1.2 "DM Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;cursor:pointer}
+.small{color:var(--muted);font-size:12.5px;text-align:center;margin-top:16px}
+</style>
+</head>
+<body>
+<div class="card" id="root">
+  <div class="brand"><span class="mk">F</span><span>Floop</span></div>
+  <div id="body"><p class="sub">Loading live order status&hellip;</p></div>
+</div>
+<script>
+(function(){
+  var API='https://mana-nellore-mana-nellore.up.railway.app';
+  var m=(location.search||'').match(/[?&]t=([^&]+)/);
+  var tk=m?decodeURIComponent(m[1]):null;
+  var root=document.getElementById('body');
+  var STEPS=[['placed','Order placed'],['confirmed','Confirmed'],['preparing','Being prepared'],['picked_up','On the way'],['delivered','Delivered']];
+  var ALIAS={on_the_way:'picked_up',on_way:'picked_up',dispatched:'picked_up',out_for_delivery:'picked_up',ready:'preparing',accepted:'confirmed',cooking:'preparing'};
+  function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+  function norm(s){s=String(s||'').toLowerCase();return ALIAS[s]||s;}
+  function fmtT(iso){try{return new Date(iso).toLocaleString('en-IN',{hour:'numeric',minute:'2-digit',timeZone:'Asia/Kolkata'});}catch(e){return'';}}
+  function etaMin(o){try{if(!o||!o.eta_at)return null;var m=Math.round((new Date(o.eta_at).getTime()-Date.now())/60000);if(!isFinite(m))return null;if(m<1)return 1;if(m>180)return null;return m;}catch(e){return null;}}/*b904-track-eta b930-ord15: far-future ETA hidden, not clamped to ~180 min*/
+  function shareTrack(){
+    var url=location.href;
+    var txt='Track my Floop order'+(window._trackNo?' #'+window._trackNo:'');
+    if(navigator.share){navigator.share({title:'Floop order tracking',text:txt,url:url}).catch(function(){});return;}
+    var done=function(){var b=document.getElementById('share-btn');if(b){b.textContent='Link copied';setTimeout(function(){b.textContent='Share tracking';},2000);}};
+    if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(url).then(done).catch(function(){fallbackCopy(url,done);});return;}
+    fallbackCopy(url,done);
+  }
+  function fallbackCopy(text,cb){try{var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();document.execCommand('copy');document.body.removeChild(ta);cb();}catch(e){}}
+  root.addEventListener('click',function(e){if(e.target&&e.target.id==='share-btn')shareTrack();});
+  function render(o){
+    window._trackNo=o.order_number||'';
+    var st=norm(o.status); var pk=String(o.order_type||'')==='pickup'; if(pk){STEPS=[['placed','Order placed'],['confirmed','Confirmed'],['preparing','Being prepared'],['ready','Ready for pickup'],['delivered','Collected']]; if(String(o.status||'').toLowerCase()==='ready')st='ready';}
+    if(st==='cancelled'||st==='rejected'){root.innerHTML='<h1>Order '+(st==='rejected'?'rejected':'cancelled')+'</h1><p class="sub">'+(o.order_number?'Order #'+esc(o.order_number)+' &middot; ':'')+(st==='rejected'?'This order was rejected by the restaurant.':'This order was cancelled.')+'</p>';return;}
+    var idx=-1;STEPS.forEach(function(s,i){if(s[0]===st)idx=i;});
+    var tl={};(o.timeline||[]).forEach(function(ev){if(ev&&ev.status&&ev.at)tl[String(ev.status).toLowerCase()]=ev.at;});
+    function stTime(k){var v=tl[k];if('confirmed'===k)v=v||tl.accepted;if('preparing'===k)v=v||tl.cooking;if('picked_up'===k)v=v||tl.dispatched||tl.out_for_delivery;if('delivered'===k)v=v||o.delivered_at;return v?fmtT(v):'';}
+    function stepsHtml(){return '<div class="tl">'+STEPS.map(function(s,i){var cls=i<idx?'done':(i===idx?'cur':'');var mark=i<idx?'\u2713':(i===idx?'\u2022':'');var tm=stTime(s[0]);return '<div class="t-step '+cls+'"><div class="t-dot">'+mark+'</div><div><div class="t-lbl">'+s[1]+'</div>'+(tm?'<div class="t-time">'+esc(tm)+'</div>':'')+'</div></div>';}).join('')+'</div>';}
+    if(st==='delivered'){var dAt=o.delivered_at||tl.delivered||'';root.innerHTML='<h1>Delivered</h1><p class="sub">'+(o.order_number?'Order #'+esc(o.order_number)+' &middot; ':'')+'Delivered'+(dAt?' at '+esc(fmtT(dAt)):'')+'</p>'+stepsHtml()+(o.rider_name&&!pk?'<div class="meta"><span>Rider</span><b>'+esc(o.rider_name)+'</b></div>':'')+'<p class="small">Shared via Floop &middot; Nellore\u2019s own food delivery</p>';return;}
+    var html='<div class="live"><i></i>LIVE TRACKING</div>'+
+      '<h1>'+esc(o.restaurant_name||'Your order')+'</h1>'+
+      '<p class="sub">'+(o.order_number?'Order #'+esc(o.order_number):'Live order')+(o.packed_at?' &middot; Packed fresh at '+esc(fmtT(o.packed_at)):'')+'</p>'+
+      stepsHtml()+
+      (o.rider_name?'<div class="meta"><span>Rider</span><b>'+esc(o.rider_name)+'</b></div>':'')+
+      (function(){var m=etaMin(o);if(m!=null)return '<div class="meta"><span>Arriving in</span><b>~'+m+' min</b></div>';if(st==='picked_up')return '<div class="meta"><span>Arriving</span><b>Soon</b></div>';if(st==='placed'||st==='confirmed'||st==='preparing')return '<div class="meta"><span>Arriving</span><b>ETA once confirmed</b></div>';return '';})()+
+      '<button class="share-btn" id="share-btn" type="button">Share tracking</button>'+
+      '<p class="small">Shared via Floop &middot; Nellore\u2019s own food delivery</p>';
+    root.innerHTML=html;
+  }
+  function load(){
+    if(!tk){root.innerHTML='<p class="err">Invalid tracking link.</p>';return;}
+    fetch(API+'/api/track/'+encodeURIComponent(tk)).then(function(r){
+      if(!r.ok)throw new Error('bad');
+      return r.json();
+    }).then(function(d){render(d.order||d);}).catch(function(){
+      root.innerHTML='<p class="err">Could not load this order. The link may have expired.</p>';
+    });
+  }
+  load();
+  setInterval(function(){if(!document.hidden)load();},10000);
+  document.addEventListener('visibilitychange',function(){if(!document.hidden)load();});
+})();
+</script>
+</body>
+</html>
