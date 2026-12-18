@@ -14,6 +14,20 @@ function normalizePhone(input) {
   return /^\d{10}$/.test(ten) ? ten : null;
 }
 
+// Firebase Phone Auth only. Firebase gives phone_number in E.164 (+91..., +1...).
+// Indian numbers keep the legacy bare 10 digits, so existing users are found
+// exactly as before. Every other country is stored in full E.164 (+1...), so a
+// US number can never collide with an Indian one. users.phone is text.
+// Test OTP and all other login paths still use normalizePhone above, unchanged.
+function normalizeFirebasePhone(input) {
+  const e164 = String(input || '').trim();
+  const india = e164.match(/^\+91(\d{10})$/);
+  if (india) return india[1];
+  if (e164.startsWith('+91')) return null; // Indian numbers are 10 digits
+  if (e164.startsWith('+1')) return /^\+1\d{10}$/.test(e164) ? e164 : null;
+  return /^\+[1-9]\d{6,14}$/.test(e164) ? e164 : null;
+}
+
 // Shared find-or-create used by OTP verification.
 async function makeReferralCode() {
   const crypto = require('crypto');
@@ -173,16 +187,33 @@ function b64urlDecode(str) {
   return Buffer.from(s, 'base64');
 }
 
+// Firebase ID tokens are signed by securetoken, whose public keys are a
+// kid -> x509 certificate map at this URL. (oauth2/v3/certs is a JWK set for
+// Google OAuth tokens and has no kid map, so every Firebase token failed.)
+// Cached for the max-age Google sends, so login does not fetch certs each time.
+let _fbCerts = null;
+let _fbCertsUntil = 0;
+
 function fetchGoogleCerts() {
+  if (_fbCerts && Date.now() < _fbCertsUntil) return Promise.resolve(_fbCerts);
   return new Promise((resolve, reject) => {
-    require('https').get('https://www.googleapis.com/oauth2/v3/certs', (res) => {
-      let body = '';
-      res.on('data', (c) => { body += c; });
-      res.on('end', () => {
-        try { resolve(JSON.parse(body)); }
-        catch (e) { reject(new Error('Bad cert response')); }
-      });
-    }).on('error', reject);
+    require('https').get(
+      'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+      (res) => {
+        let body = '';
+        res.on('data', (c) => { body += c; });
+        res.on('end', () => {
+          if (res.statusCode !== 200) return reject(new Error('Cert fetch failed'));
+          try {
+            const certs = JSON.parse(body);
+            const m = String(res.headers['cache-control'] || '').match(/max-age=(\d+)/);
+            _fbCerts = certs;
+            _fbCertsUntil = Date.now() + (m ? Number(m[1]) * 1000 : 60 * 60 * 1000);
+            resolve(certs);
+          } catch (e) { reject(new Error('Bad cert response')); }
+        });
+      }
+    ).on('error', reject);
   });
 }
 
@@ -231,7 +262,7 @@ router.post(
     // Google path: find/create by email; phone stays NULL for Google users.
     let user;
     if (claims.phone_number) {
-      const phone = normalizePhone(claims.phone_number);
+      const phone = normalizeFirebasePhone(claims.phone_number);
       if (!phone) return res.status(400).json({ error: 'Invalid phone number in token' });
       user = await findOrCreateUserByPhone(phone, role, name);
     } else {
