@@ -953,6 +953,7 @@ function validatePricingValue(key, value) {
       }
       return null;
     }
+    case 'budget_threshold_paise': return intIn(value, 100, 1000000) ? null : 'budget_threshold_paise must be an integer 100-1000000 paise';
     default: return 'Unknown pricing key';
   }
 }
@@ -970,7 +971,7 @@ router.put(
   '/pricing',
   ah(async (req, res) => {
     const { key, value } = req.body;
-    const allowed = ['delivery_tiers', 'rider_payout_tiers', 'platform_fee_paise', 'default_commission_pct', 'eta_minutes', 'prep_lead_minutes', 'travel_minutes_per_km', 'call_to_order_phone', 'tax_rates', 'otw_flat_fee_paise', 'customer_fee', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible'];
+    const allowed = ['delivery_tiers', 'rider_payout_tiers', 'platform_fee_paise', 'default_commission_pct', 'eta_minutes', 'prep_lead_minutes', 'travel_minutes_per_km', 'call_to_order_phone', 'tax_rates', 'otw_flat_fee_paise', 'customer_fee', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'budget_threshold_paise'];
     if (!allowed.includes(key)) return res.status(400).json({ error: 'Unknown pricing key' });
     const err = validatePricingValue(key, value);
     if (err) return res.status(400).json({ error: err });
@@ -2194,5 +2195,37 @@ router.post(
     res.json({ ok: true, ...report });
   })
 );
+
+// ---- Daily moments (2026-12-19, Lokesh: "add an option in our admin
+// panel for those so we can change it accordingly") ----
+// One JSON value in pricing_config. Only the five known slots, short
+// text, https picture URLs (Cloudinary upload reuses /api/upload/image).
+// Missing slot/field = customer app bundled default. Windows stay in
+// the app (morning 7-10, afternoon 12-3, night 7-10 IST) on purpose.
+router.get('/moments', ah(async (req, res) => {
+  const { rows } = await db.query("SELECT value FROM pricing_config WHERE key='daily_moments'");
+  res.json({ moments: (rows[0] && rows[0].value) || {} });
+}));
+router.put('/moments', ah(async (req, res) => {
+  const slots = ['morning','foggy','rainy','lunch','dinner'];
+  const incoming = (req.body && req.body.moments) || {};
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return res.status(400).json({ error: 'moments must be an object' });
+  const clean = {};
+  for (const k of slots) {
+    const v = incoming[k]; if (v == null) continue;
+    if (typeof v !== 'object' || Array.isArray(v)) return res.status(400).json({ error: k + ' must be an object' });
+    const o = {};
+    if (v.headline != null && String(v.headline).trim()) { o.headline = String(v.headline).trim(); if (o.headline.length > 90) return res.status(400).json({ error: k + ' headline too long (90)' }); }
+    if (v.sub != null && String(v.sub).trim()) { o.sub = String(v.sub).trim(); if (o.sub.length > 110) return res.status(400).json({ error: k + ' sub too long (110)' }); }
+    if (v.image_url) { const u = String(v.image_url).trim(); if (!/^https:\/\/[^\s"'<>]+$/.test(u) || u.length > 600) return res.status(400).json({ error: k + ' picture must be an https URL' }); o.image_url = u; }
+    if (v.enabled === false) o.enabled = false;
+    if (Object.keys(o).length) clean[k] = o;
+  }
+  await db.query(`INSERT INTO pricing_config (key, value) VALUES ('daily_moments', $1::jsonb)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [JSON.stringify(clean)]);
+  await audit(req, 'moments_update', 'pricing_config', 'daily_moments', { slots: Object.keys(clean) });
+  res.json({ moments: clean });
+}));
+
 
 module.exports = router;

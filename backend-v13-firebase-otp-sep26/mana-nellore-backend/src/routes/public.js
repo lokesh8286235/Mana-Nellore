@@ -282,4 +282,12 @@ router.post(
   })
 );
 
+// GET /api/moments - admin-edited daily moments (2026-12-19, Lokesh).
+// Empty object when never edited: customer app uses its bundled pictures
+// and captions, so this can never blank a moment.
+router.get('/moments', ah(async (req, res) => {
+  const { rows } = await db.query("SELECT value FROM pricing_config WHERE key='daily_moments'");
+  res.json({ moments: (rows[0] && rows[0].value) || {} });
+}));
+
 module.exports = router;
