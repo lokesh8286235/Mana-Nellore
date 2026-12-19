@@ -283,13 +283,42 @@ function computeQuote({ config, distanceKm, subtotalPaise, discountPaise = 0, co
   };
 }
 
-// THE one ETA model (b951), used by the restaurant list, the quote and
-// every order path, and mirrored by the customer card from the same two
-// config values: prep_lead_minutes + travel_minutes_per_km * distance.
-// distanceKm 0 = pickup/dine-in (prep only). Unknown distance or missing
-// config returns null — callers store/show no time, never a made-up one.
-function etaMinutesFor(config, distanceKm) {
-  const prep = positiveOrNull(config && config.prepLeadMinutes);
+// b984 (Lokesh 2026-12-19: "I set preparation time for 10m and distance
+// is 0.8km showing 32min"): the preparation time a kitchen sets in the
+// restaurant app is per DISH (menu_items.prep_minutes, required there,
+// 1-600) and nothing ever read it — every ETA used the global
+// prep_lead_minutes (30), so 30 + 2*0.8 = 32 whatever the kitchen set.
+// A restaurant's prep is now the rounded average of its AVAILABLE
+// dishes' preparation times, and that one number is used by the list,
+// the quote and every order path, so the card and the ticket can never
+// disagree (the b951 lesson). No available dish with a valid prep =
+// null, and etaMinutesFor then falls back to the global prep_lead.
+function validPrepMinutes(v) {
+  const n = positiveOrNull(v);
+  return n != null && n <= 600 ? n : null;
+}
+
+async function restaurantPrepMinutes(db, restaurantId) {
+  if (!restaurantId) return null;
+  const { rows } = await db.query(
+    `SELECT ROUND(AVG(prep_minutes))::int AS prep FROM menu_items
+      WHERE restaurant_id = $1 AND available = true
+        AND prep_minutes BETWEEN 1 AND 600`,
+    [restaurantId]
+  );
+  return rows[0] ? validPrepMinutes(rows[0].prep) : null;
+}
+
+// THE one ETA model (b951, prep fixed b984), used by the restaurant
+// list, the quote and every order path, and mirrored by the customer
+// card: (the kitchen's own prep, else global prep_lead_minutes) +
+// travel_minutes_per_km * distance. distanceKm 0 = pickup/dine-in
+// (prep only). Unknown distance, or no prep and no global config,
+// returns null — callers store/show no time, never a made-up one.
+function etaMinutesFor(config, distanceKm, prepMinutes) {
+  const prep = validPrepMinutes(prepMinutes) != null
+    ? validPrepMinutes(prepMinutes)
+    : positiveOrNull(config && config.prepLeadMinutes);
   if (prep == null || distanceKm == null) return null;
   const km = Number(distanceKm);
   if (!Number.isFinite(km) || km < 0) return null;
@@ -310,5 +339,7 @@ module.exports = {
   computeTax,
   normalizeTaxRates,
   computeQuote,
-  etaMinutesFor
+  etaMinutesFor,
+  validPrepMinutes,
+  restaurantPrepMinutes
 };

@@ -4,7 +4,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { authenticate, requireRole, ah } = require('../middleware/auth');
-const { haversineKm, loadPricingConfig, computeQuote, computeTax, otwSecondaryFeePaise, tripPayoutPaise, etaMinutesFor } = require('../lib/pricing');
+const { haversineKm, loadPricingConfig, computeQuote, computeTax, otwSecondaryFeePaise, tripPayoutPaise, etaMinutesFor, restaurantPrepMinutes } = require('../lib/pricing');
 const { resolveRestaurantCoords } = require('../lib/geocode');
 const { pointToSegKm } = require('../lib/otw');
 const { pushToUser } = require('../lib/fcm');
@@ -431,9 +431,11 @@ router.post(
       groups: groupsOut,
       coupon_error: couponError,
       distance_km: distanceKm == null ? null : Math.round(distanceKm * 100) / 100,
-      // b951: real ETA from this quote's own distance (prep only for
-      // pickup/dine-in); null when the distance is unknown.
-      eta_minutes: etaMinutesFor(config, (dineIn || pickup) ? 0 : distanceKm)
+      // b951/b984: real ETA from this quote's own distance and this
+      // kitchen's own prep (prep only for pickup/dine-in); null when
+      // the distance is unknown.
+      eta_minutes: etaMinutesFor(config, (dineIn || pickup) ? 0 : distanceKm,
+        await restaurantPrepMinutes(db, restaurant_id))
     });
   })
 );
@@ -597,9 +599,11 @@ async function placeMultiGroupOrder(req, res) {
       const finalTotal = (subtotal - discount) + deliveryFee + platformFee + tipPaise + tax.taxPaise;
 
       const timeline = [{ status: 'placed', at: new Date().toISOString(), by: 'customer' }];
-      // b951: this restaurant's real distance to the customer, same model
-      // as the card/quote. Unknown distance = null eta_at, never invented.
-      const etaMinutes = etaMinutesFor(config, distanceKm);
+      // b951/b984: this restaurant's real distance and its own kitchen
+      // prep, same model as the card/quote. Unknown distance = null
+      // eta_at, never invented.
+      const etaMinutes = etaMinutesFor(config, distanceKm,
+        await restaurantPrepMinutes(client, restaurant.id));
       const shareToken = require('crypto').randomBytes(6).toString('hex');
       const orderNumber = await newOrderNumber(client);
       // Use shared delivery OTP and trip_id for the trip (not per-order)
@@ -847,10 +851,12 @@ router.post(
       const finalTotal = (subtotal - discount) + deliveryFee + quote.platformFeePaise + quote.taxPaise + tipPaise;
 
       const timeline = [{ status: 'placed', at: new Date().toISOString(), by: 'customer' }];
-      // b951: prep + travel over the real distance (pin, else geocoded
-      // typed address — the same distanceKm the fee used); prep only for
-      // pickup/dine-in; null when the distance is unknown.
-      const etaMinutes = etaMinutesFor(config, (dineIn || pickup) ? 0 : distanceKm);
+      // b951/b984: this kitchen's own prep + travel over the real
+      // distance (pin, else geocoded typed address — the same
+      // distanceKm the fee used); prep only for pickup/dine-in; null
+      // when the distance is unknown.
+      const etaMinutes = etaMinutesFor(config, (dineIn || pickup) ? 0 : distanceKm,
+        await restaurantPrepMinutes(client, restaurant_id));
       const shareToken = require('crypto').randomBytes(6).toString('hex');
       const orderNumber = await newOrderNumber(client);
       const groupCode = (typeof group_code === 'string' && group_code.trim()) ? group_code.trim().slice(0, 12) : null;

@@ -3,7 +3,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const db = require('../db');
 const { ah } = require('../middleware/auth');
-const { haversineKm, loadPricingConfig, deliveryFeePaise, customerDeliveryFeePaise, otwSecondaryFeePaise, etaMinutesFor } = require('../lib/pricing');
+const { haversineKm, loadPricingConfig, deliveryFeePaise, customerDeliveryFeePaise, otwSecondaryFeePaise, etaMinutesFor, validPrepMinutes, restaurantPrepMinutes } = require('../lib/pricing');
 const { pointToSegKm } = require('../lib/otw');
 const { resolveRestaurantCoords } = require('../lib/geocode');
 
@@ -133,6 +133,7 @@ router.get(
       `SELECT r.*,
               COALESCE(ao.cnt, 0)::int AS active_orders,
               NULLIF(ap.avg_min, 0)::int AS avg_pack_minutes,
+              pp.prep_minutes AS kitchen_prep_minutes,
               COALESCE(hv.has_veg, false) AS has_veg,
               COALESCE(o7.cnt, 0)::int AS orders_7d,
               COALESCE(rn.cnt, 0)::int AS rating_n,
@@ -151,6 +152,10 @@ router.get(
                   GROUP BY restaurant_id) ap ON ap.restaurant_id = r.id
        LEFT JOIN (SELECT DISTINCT restaurant_id, true AS has_veg FROM menu_items
                   WHERE veg = true AND available = true) hv ON hv.restaurant_id = r.id
+       LEFT JOIN (SELECT restaurant_id, ROUND(AVG(prep_minutes))::int AS prep_minutes
+                  FROM menu_items WHERE available = true
+                  AND prep_minutes BETWEEN 1 AND 600
+                  GROUP BY restaurant_id) pp ON pp.restaurant_id = r.id
        LEFT JOIN (SELECT restaurant_id, COUNT(*) AS cnt FROM orders
                   WHERE status NOT IN ('cancelled', 'rejected')
                   AND placed_at > now() - interval '7 days'
@@ -219,7 +224,7 @@ router.get(
         // Customer fee model (Rs 20 base + Rs 8/km + free-km tiers) — the same
         // model checkout uses. Unknown distance leaves fee null, never wrong.
         fee = customerDeliveryFeePaise(config.customerFee, distanceKm, 0).fee_paise;
-        eta = etaMinutesFor(config, distanceKm);
+        eta = etaMinutesFor(config, distanceKm, r.kitchen_prep_minutes); // b984: this kitchen's own prep
       }
       const active = Number(r.active_orders);
       // ---- Smart "Recommended" score (all inputs from the DB) ----
@@ -268,6 +273,10 @@ router.get(
         closes_at_we: r.closes_at_we,
         load: active >= 7 ? 'slammed' : active >= 3 ? 'busy' : 'quiet',
         avg_pack_minutes: r.avg_pack_minutes != null ? Number(r.avg_pack_minutes) : null,
+        // b984: average preparation time of the available dishes (the
+        // number the ETA used), so the app's own math agrees. Null =
+        // no valid dish prep, global prep_lead_minutes applies.
+        prep_minutes: validPrepMinutes(r.kitchen_prep_minutes),
         birthday_dessert: !!r.birthday_dessert,
         chef_name: r.chef_name,
         chef_photo: r.chef_photo,
@@ -666,6 +675,9 @@ router.get(
     const lr = liveRatings.rows[0] || {};
     restaurant.rating_avg = lr.avg == null ? 0 : Number(lr.avg);
     restaurant.rating_count = Number(lr.count) || 0;
+    // b984: same kitchen prep the list/quote/order ETA uses (not
+    // derived from the rows below, which a ?meal= filter can narrow).
+    restaurant.prep_minutes = await restaurantPrepMinutes(db, restaurant.id);
 
     const meal = req.query.meal; // breakfast | lunch | dinner
     const itemParams = [restaurant.id];
