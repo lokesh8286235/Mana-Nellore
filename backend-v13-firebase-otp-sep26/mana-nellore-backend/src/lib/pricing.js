@@ -13,6 +13,12 @@ function haversineKm(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
+function positiveOrNull(v) {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 async function loadPricingConfig(db) {
   const { rows } = await db.query('SELECT key, value FROM pricing_config');
   const m = Object.fromEntries(rows.map((r) => [r.key, r.value]));
@@ -54,8 +60,12 @@ async function loadPricingConfig(db) {
     defaultCommissionPct: Number(
       m.default_commission_pct != null ? m.default_commission_pct : 12
     ),
-    // Honest ETA estimate shown to customers ("Usually ~X min") — NOT a delivery promise.
-    etaMinutes: Number(m.eta_minutes != null ? m.eta_minutes : 30),
+    // ETA inputs (b951): kitchen prep lead + travel minutes per km, both
+    // pricing_config rows. Missing/invalid = null, and etaMinutesFor then
+    // returns null — a time is never invented. The old flat 'eta_minutes'
+    // row (one 30 for every order, whatever the distance) is retired.
+    prepLeadMinutes: positiveOrNull(m.prep_lead_minutes),
+    travelMinutesPerKm: positiveOrNull(m.travel_minutes_per_km),
     // On-the-way secondary fee: flat amount in paise (user-dictated 2026-10-13).
     otwFlatFeePaise: Number(m.otw_flat_fee_paise != null ? m.otw_flat_fee_paise : 500),
     // Tip caps (user 2026-10-20): backend-driven via pricing_config keys
@@ -273,6 +283,22 @@ function computeQuote({ config, distanceKm, subtotalPaise, discountPaise = 0, co
   };
 }
 
+// THE one ETA model (b951), used by the restaurant list, the quote and
+// every order path, and mirrored by the customer card from the same two
+// config values: prep_lead_minutes + travel_minutes_per_km * distance.
+// distanceKm 0 = pickup/dine-in (prep only). Unknown distance or missing
+// config returns null — callers store/show no time, never a made-up one.
+function etaMinutesFor(config, distanceKm) {
+  const prep = positiveOrNull(config && config.prepLeadMinutes);
+  if (prep == null || distanceKm == null) return null;
+  const km = Number(distanceKm);
+  if (!Number.isFinite(km) || km < 0) return null;
+  if (km === 0) return Math.round(prep);
+  const rate = positiveOrNull(config && config.travelMinutesPerKm);
+  if (rate == null) return null;
+  return Math.round(prep + rate * km);
+}
+
 module.exports = {
   haversineKm,
   loadPricingConfig,
@@ -283,5 +309,6 @@ module.exports = {
   otwSecondaryFeePaise,
   computeTax,
   normalizeTaxRates,
-  computeQuote
+  computeQuote,
+  etaMinutesFor
 };

@@ -909,7 +909,9 @@ function validatePricingValue(key, value) {
   switch (key) {
     case 'platform_fee_paise': return intIn(value, 0, 10000) ? null : 'platform_fee_paise must be an integer 0-10000 paise';
     case 'default_commission_pct': return numIn(value, 0, 100) ? null : 'default_commission_pct must be 0-100';
-    case 'eta_minutes': return intIn(value, 1, 240) ? null : 'eta_minutes must be an integer 1-240';
+    case 'eta_minutes': return intIn(value, 1, 240) ? null : 'eta_minutes must be an integer 1-240'; // retired b951 (flat ETA), kept settable only
+    case 'prep_lead_minutes': return intIn(value, 1, 240) ? null : 'prep_lead_minutes must be an integer 1-240';
+    case 'travel_minutes_per_km': return numIn(value, 0.1, 30) ? null : 'travel_minutes_per_km must be 0.1-30';
     case 'otw_flat_fee_paise': return intIn(value, 0, 10000) ? null : 'otw_flat_fee_paise must be an integer 0-10000 paise';
     case 'offer_good_per_km': return numIn(value, 0, 100) ? null : 'offer_good_per_km must be 0-100';
     case 'offer_ok_per_km': return numIn(value, 0, 100) ? null : 'offer_ok_per_km must be 0-100';
@@ -968,7 +970,7 @@ router.put(
   '/pricing',
   ah(async (req, res) => {
     const { key, value } = req.body;
-    const allowed = ['delivery_tiers', 'rider_payout_tiers', 'platform_fee_paise', 'default_commission_pct', 'eta_minutes', 'call_to_order_phone', 'tax_rates', 'otw_flat_fee_paise', 'customer_fee', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible'];
+    const allowed = ['delivery_tiers', 'rider_payout_tiers', 'platform_fee_paise', 'default_commission_pct', 'eta_minutes', 'prep_lead_minutes', 'travel_minutes_per_km', 'call_to_order_phone', 'tax_rates', 'otw_flat_fee_paise', 'customer_fee', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible'];
     if (!allowed.includes(key)) return res.status(400).json({ error: 'Unknown pricing key' });
     const err = validatePricingValue(key, value);
     if (err) return res.status(400).json({ error: err });

@@ -423,7 +423,7 @@ function defaultPricingRows() {
     },
     platform_fee_paise: 700, // Rs 7
     default_commission_pct: 12,
-    eta_minutes: 30,              // Honest ETA estimate shown to customers (not a guarantee)
+    travel_minutes_per_km: 2,     // b951 ETA: prep_lead_minutes + this * distance km (flat eta_minutes retired)
     call_to_order_phone: '',       // support / phone-order line shown in the customer app
     // Offer quality thresholds (Rs/km) for the rider app offer cards.
     offer_good_per_km: 15,

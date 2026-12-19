@@ -4,7 +4,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { authenticate, requireRole, ah } = require('../middleware/auth');
-const { haversineKm, loadPricingConfig, computeQuote, computeTax, otwSecondaryFeePaise, tripPayoutPaise } = require('../lib/pricing');
+const { haversineKm, loadPricingConfig, computeQuote, computeTax, otwSecondaryFeePaise, tripPayoutPaise, etaMinutesFor } = require('../lib/pricing');
 const { resolveRestaurantCoords } = require('../lib/geocode');
 const { pointToSegKm } = require('../lib/otw');
 const { pushToUser } = require('../lib/fcm');
@@ -425,7 +425,9 @@ router.post(
       groups: groupsOut,
       coupon_error: couponError,
       distance_km: distanceKm == null ? null : Math.round(distanceKm * 100) / 100,
-      eta_minutes: Number(config.etaMinutes) || 30
+      // b951: real ETA from this quote's own distance (prep only for
+      // pickup/dine-in); null when the distance is unknown.
+      eta_minutes: etaMinutesFor(config, (dineIn || pickup) ? 0 : distanceKm)
     });
   })
 );
@@ -588,7 +590,9 @@ async function placeMultiGroupOrder(req, res) {
       const finalTotal = (subtotal - discount) + deliveryFee + platformFee + tipPaise + tax.taxPaise;
 
       const timeline = [{ status: 'placed', at: new Date().toISOString(), by: 'customer' }];
-      const etaMinutes = Number(config.etaMinutes) || 30;
+      // b951: this restaurant's real distance to the customer, same model
+      // as the card/quote. Unknown distance = null eta_at, never invented.
+      const etaMinutes = etaMinutesFor(config, distanceKm);
       const shareToken = require('crypto').randomBytes(6).toString('hex');
       const orderNumber = await newOrderNumber(client);
       // Use shared delivery OTP and trip_id for the trip (not per-order)
@@ -603,13 +607,13 @@ async function placeMultiGroupOrder(req, res) {
             order_number, delivery_otp_hash, delivery_otp_plain, delivery_lat, delivery_lng, delivery_label, trip_id, is_primary, group_code,
             customer_name, customer_phone, customer_address)
          VALUES ($1,$2,$3,'placed','delivery',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'pending',$17::jsonb,
-                 now() + ($18 || ' minutes')::interval, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+                 CASE WHEN $18::text IS NULL THEN NULL ELSE now() + ($18 || ' minutes')::interval END, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
          RETURNING *`,
         [req.user.id, restaurant.id, address_id,
          subtotal, discount, deliveryFee, platformFee,
          tax.taxPaise, quote.commissionPaise, finalTotal, tipPaise,
          delivery_note || null, !!no_cutlery, recipient_name || null, recipient_phone || null,
-         payMethod, JSON.stringify(timeline), String(etaMinutes), shareToken,
+         payMethod, JSON.stringify(timeline), etaMinutes == null ? null : String(etaMinutes), shareToken,
          orderNumber, sharedDeliveryOtpHash, sharedDeliveryOtp, pinValid ? pinLat : null, pinValid ? pinLng : null, pinValid ? (delivery_label || null) : null, tripId, isPrimary, groupCode,
          snap.name, snap.phone, snap.address]
       );
@@ -623,7 +627,7 @@ async function placeMultiGroupOrder(req, res) {
       }
       const { delivery_otp_hash: _h1, delivery_otp_plain: _p1, ...orderSafe } = order;
       orders.push({
-        order: { ...orderSafe, items: snapshots, delivery_otp: sharedDeliveryOtp },
+        order: { ...orderSafe, eta_minutes: etaMinutes, items: snapshots, delivery_otp: sharedDeliveryOtp },
         group_index: gi,
         is_primary: isPrimary,
         delivery_fee_paise: deliveryFee,
@@ -835,7 +839,10 @@ router.post(
       const finalTotal = (subtotal - discount) + deliveryFee + quote.platformFeePaise + quote.taxPaise + tipPaise;
 
       const timeline = [{ status: 'placed', at: new Date().toISOString(), by: 'customer' }];
-      const etaMinutes = Number(config.etaMinutes) || 30;
+      // b951: prep + travel over the real distance (pin, else geocoded
+      // typed address — the same distanceKm the fee used); prep only for
+      // pickup/dine-in; null when the distance is unknown.
+      const etaMinutes = etaMinutesFor(config, (dineIn || pickup) ? 0 : distanceKm);
       const shareToken = require('crypto').randomBytes(6).toString('hex');
       const orderNumber = await newOrderNumber(client);
       const groupCode = (typeof group_code === 'string' && group_code.trim()) ? group_code.trim().slice(0, 12) : null;
@@ -853,14 +860,14 @@ router.post(
             order_number, delivery_otp_hash, delivery_otp_plain, delivery_lat, delivery_lng, delivery_label, group_code,
             customer_name, customer_phone, customer_address)
          VALUES ($1,$2,$3,'placed',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'pending',$19::jsonb,
-                 now() + ($20 || ' minutes')::interval, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+                 CASE WHEN $20::text IS NULL THEN NULL ELSE now() + ($20 || ' minutes')::interval END, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
          RETURNING *`,
         [req.user.id, restaurant_id, (dineIn || pickup) ? null : address_id, dineIn ? 'dinein' : pickup ? 'pickup' : 'delivery',
          dineIn ? table_id : null,
          subtotal, discount, deliveryFee, quote.platformFeePaise,
          quote.taxPaise, quote.commissionPaise, finalTotal, tipPaise,
          delivery_note || null, !!no_cutlery, recipient_name || null, recipient_phone || null,
-         payMethod, JSON.stringify(timeline), String(etaMinutes), shareToken,
+         payMethod, JSON.stringify(timeline), etaMinutes == null ? null : String(etaMinutes), shareToken,
          orderNumber, deliveryOtpHash, deliveryOtp, pinValid ? pinLat : null, pinValid ? pinLng : null, pinValid ? (delivery_label || null) : null, groupCode,
          snap.name, snap.phone, snap.address]
       );
@@ -898,7 +905,7 @@ router.post(
 
       const { delivery_otp_hash: _h2, delivery_otp_plain: _p2, ...orderSafe2 } = order;
       res.status(201).json({
-        order: { ...orderSafe2, items: snapshots, ...(pickup ? {} : { delivery_otp: deliveryOtp }) },
+        order: { ...orderSafe2, eta_minutes: etaMinutes, items: snapshots, ...(pickup ? {} : { delivery_otp: deliveryOtp }) },
         breakdown: {
           subtotal_paise: subtotal,
           discount_paise: discount,

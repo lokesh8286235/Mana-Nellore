@@ -3,7 +3,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const db = require('../db');
 const { ah } = require('../middleware/auth');
-const { haversineKm, loadPricingConfig, deliveryFeePaise, customerDeliveryFeePaise, otwSecondaryFeePaise } = require('../lib/pricing');
+const { haversineKm, loadPricingConfig, deliveryFeePaise, customerDeliveryFeePaise, otwSecondaryFeePaise, etaMinutesFor } = require('../lib/pricing');
 const { pointToSegKm } = require('../lib/otw');
 const { resolveRestaurantCoords } = require('../lib/geocode');
 
@@ -35,66 +35,11 @@ function isOpenNow(r) {
   return !!r.is_open;
 }
 
-// ---- Google Distance Matrix for REAL drive ETAs/distances (10-min cache) ----
-// Keyed by customer location rounded to a ~100m grid + the restaurant ID set,
-// so nearby customers share one batched Matrix call instead of hammering Google.
-const matrixCache = new Map(); // key -> { at, data: { [restaurantId]: { eta_minutes, distance_km } } }
-const MATRIX_CACHE_MS = 10 * 60 * 1000;
-function matrixCacheGet(key) {
-  const hit = matrixCache.get(key);
-  if (hit && Date.now() - hit.at < MATRIX_CACHE_MS) return hit.data;
-  matrixCache.delete(key);
-  return null;
-}
-function matrixCacheSet(key, data) {
-  if (matrixCache.size > 200) matrixCache.clear();
-  matrixCache.set(key, { at: Date.now(), data });
-}
-function grid100m(v) { return Math.round(v * 1000) / 1000; }
-
-// Batched Distance Matrix: origins = restaurants (<=25 per call, chunked),
-// single destination = customer. Returns null on any failure so callers fall
-// back to the haversine estimate — never breaks the list.
-async function fetchRealDriveETAs(custLat, custLng, rows, gkey) {
-  const withCoords = rows.filter((r) => r.lat != null && r.lng != null);
-  if (!withCoords.length || !gkey) return null;
-  const key = 'm|' + grid100m(custLat) + ',' + grid100m(custLng)
-    + '|' + withCoords.map((r) => String(r.id)).sort().join(',');
-  const cached = matrixCacheGet(key);
-  if (cached) return cached;
-
-  const dest = custLat + ',' + custLng;
-  const out = {};
-  try {
-    for (let i = 0; i < withCoords.length; i += 25) {
-      const chunk = withCoords.slice(i, i + 25);
-      const origins = chunk.map((r) => r.lat + ',' + r.lng).join('|');
-      const url = 'https://maps.googleapis.com/maps/api/distancematrix/json?units=metric&mode=driving'
-        + '&departure_time=now&traffic_model=best_guess'
-        + '&origins=' + encodeURIComponent(origins)
-        + '&destinations=' + encodeURIComponent(dest)
-        + '&key=' + encodeURIComponent(gkey);
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 4000);
-      const resp = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(t);
-      const dm = await resp.json();
-      if (dm.status !== 'OK' || !Array.isArray(dm.rows)) return null;
-      for (let j = 0; j < chunk.length; j++) {
-        const el = dm.rows[j] && dm.rows[j].elements && dm.rows[j].elements[0];
-        if (el && el.status === 'OK' && el.duration) {
-          const dur = (el.duration_in_traffic && el.duration_in_traffic.value) ? el.duration_in_traffic : el.duration;
-          out[chunk[j].id] = {
-            eta_minutes: Math.round(dur.value / 60),
-            distance_km: el.distance ? Math.round(el.distance.value / 100) / 10 : null,
-          };
-        }
-      }
-    }
-  } catch (e) { return null; }
-  matrixCacheSet(key, out);
-  return out;
-}
+// b951: the Distance Matrix drive-time override is gone. It was a third
+// ETA formula (drive time only, no prep; haversine fallback 20 + 3/km),
+// so a pinned card, an unpinned card and the order ticket all disagreed.
+// One model everywhere now: etaMinutesFor (prep_lead + travel/km * the
+// same haversine distance the fee and the order use).
 
 // GET /api/restaurants?q=&veg=&open=&lat=&lng=&meal=
 router.get(
@@ -251,26 +196,30 @@ router.get(
     const hasLoc = Number.isFinite(custLat) && Number.isFinite(custLng);
     if (hasLoc) config = await loadPricingConfig(db);
 
-    // Real drive times from Google Distance Matrix (cached 10 min); falls back
-    // to the haversine formula when the key is missing or the call fails.
-    const gkey = process.env.GOOGLE_MAPS_KEY;
-    const realETAs = (hasLoc && gkey) ? await fetchRealDriveETAs(custLat, custLng, rows, gkey) : null;
+    // b951: resolve coords the way the order path does — pin, else the
+    // geocoded typed address (24h server cache) — so an unpinned
+    // restaurant's card distance/fee/time are the ones checkout and the
+    // ticket will use. A geocode landing >25 km from Nellore centre is
+    // not trusted for the list (same rule as the app's client geocoder);
+    // pins are taken as given. Unresolvable = nulls, never invented.
+    const listCoords = hasLoc ? await Promise.all(rows.map(async (r) => {
+      const c = await resolveRestaurantCoords(r);
+      if (!c) return null;
+      if (c.src === 'geocode' && haversineKm(NELLORE_LAT, NELLORE_LNG, c.lat, c.lng) > 25) return null;
+      return c;
+    })) : [];
 
-    const list = rows.map((r) => {
+    const list = rows.map((r, ri) => {
       let distanceKm = null;
       let fee = null;
       let eta = null; // null = hidden, never invented
-      if (hasLoc && r.lat != null && r.lng != null) {
-        distanceKm = haversineKm(custLat, custLng, r.lat, r.lng);
+      const coords = listCoords[ri];
+      if (hasLoc && coords) {
+        distanceKm = haversineKm(custLat, custLng, coords.lat, coords.lng);
         // Customer fee model (Rs 20 base + Rs 8/km + free-km tiers) — the same
         // model checkout uses. Unknown distance leaves fee null, never wrong.
         fee = customerDeliveryFeePaise(config.customerFee, distanceKm, 0).fee_paise;
-        eta = Math.round(20 + distanceKm * 3); // estimate; replaced by Matrix data when available
-      }
-      const real = realETAs && realETAs[r.id];
-      if (real) {
-        if (real.eta_minutes != null) eta = real.eta_minutes;
-        if (real.distance_km != null) distanceKm = real.distance_km;
+        eta = etaMinutesFor(config, distanceKm);
       }
       const active = Number(r.active_orders);
       // ---- Smart "Recommended" score (all inputs from the DB) ----
@@ -292,8 +241,7 @@ router.get(
         if (ageDays >= 0 && ageDays < 30) newBump = 0.8 * (1 - ageDays / 30);
       }
       // Distance penalty: gentle nudge toward nearer restaurants; never hides
-      // far ones (full-city delivery rule). Uses the real drive distance when
-      // the Matrix provided one, else the haversine estimate.
+      // far ones (full-city delivery rule).
       const distPenalty = distanceKm == null ? 0 : Math.min(1.0, distanceKm * 0.05);
       // Open now ranks above closed.
       const openBoost = isOpenNow(r) ? 0.5 : -2.0;

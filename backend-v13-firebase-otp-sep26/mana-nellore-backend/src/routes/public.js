@@ -172,7 +172,7 @@ router.get(
   '/config',
   ah(async (req, res) => {
     const { rows } = await db.query(
-      "SELECT key, value FROM pricing_config WHERE key IN ('call_to_order_phone', 'customer_fee', 'budget_threshold_paise', 'referral_reward_paise', 'tip_min_paise', 'tip_max_paise', 'prep_lead_minutes', 'tax_rates', 'otw_flat_fee_paise', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'platform_fee_paise')"
+      "SELECT key, value FROM pricing_config WHERE key IN ('call_to_order_phone', 'customer_fee', 'budget_threshold_paise', 'referral_reward_paise', 'tip_min_paise', 'tip_max_paise', 'prep_lead_minutes', 'travel_minutes_per_km', 'tax_rates', 'otw_flat_fee_paise', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'platform_fee_paise')"
     );
     const m = Object.fromEntries(rows.map((r) => [r.key, r.value]));
     // Customer delivery fee tiers (user 2026-10-15): backend-configurable, nothing hardcoded in apps
@@ -193,8 +193,10 @@ router.get(
     // Tip limits (user 2026-10-20): backend-driven, nothing hardcoded in apps
     const tipMin = m.tip_min_paise ? parseInt(m.tip_min_paise, 10) : 1000;
     const tipMax = m.tip_max_paise ? parseInt(m.tip_max_paise, 10) : 50000;
-    // Prep lead time (user 2026-10-20): backend-driven, nothing hardcoded in apps
-    const prepLead = m.prep_lead_minutes ? parseInt(m.prep_lead_minutes, 10) : 30;
+    // Prep lead + travel rate (b951): the two ETA inputs, backend-driven.
+    // Missing = null and the apps show no time — never a hardcoded 30.
+    const prepLead = m.prep_lead_minutes != null && Number(m.prep_lead_minutes) > 0 ? Number(m.prep_lead_minutes) : null;
+    const travelMinPerKm = m.travel_minutes_per_km != null && Number(m.travel_minutes_per_km) > 0 ? Number(m.travel_minutes_per_km) : null;
     // GST rates (user rule: food 5%, delivery 18%, platform 18%) + on-the-way
     // flat fee — backend-driven, admin-editable, single source of truth.
     const taxRates = normalizeTaxRates(m.tax_rates);
@@ -220,6 +222,7 @@ router.get(
       tip_min_paise: tipMin,
       tip_max_paise: tipMax,
       prep_lead_minutes: prepLead,
+      travel_minutes_per_km: travelMinPerKm,
       tax_rates: taxRates,
       otw_flat_fee_paise: otwFlatFeePaise,
       offer_good_per_km: offerGoodPerKm,
