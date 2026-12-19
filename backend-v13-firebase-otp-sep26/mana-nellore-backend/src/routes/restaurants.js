@@ -607,7 +607,19 @@ router.get(
   })
 );
 
-// GET /api/restaurants/:id -> restaurant + categories + available menu items
+// GET /api/restaurants/:id -> restaurant + categories + ALL menu items.
+// b966 (2026-12-19, Lokesh: "Its vanishing from menu its not showing like
+// this"): a dish the kitchen turns off must STAY on its menu with
+// available=false so the customer app can show the chef's note
+// ("Not available — chef") in its usual place, instead of the dish
+// silently disappearing. This is the ONLY public list that includes
+// unavailable dishes: dish search, by-category, budget, restaurant
+// search/meal matching above all still require mi.available = true, and
+// ordering still refuses them (validateItems in orders.js 400s an
+// unavailable item in quote, single and multi-restaurant place; group
+// item add rejects one too). Admin menu management reads this route and
+// already renders available=false as "Hidden", so an off dish can be
+// found and turned back on there as well.
 router.get(
   '/:id',
   ah(async (req, res) => {
@@ -697,7 +709,7 @@ router.get(
            AND se.dish_ids IS NOT NULL AND jsonb_typeof(se.dish_ids) = 'array'
          GROUP BY dish_id
        ) sc ON sc.dish_id = mi.id::text
-       WHERE mi.restaurant_id = $1 AND mi.available = true${mealCond}
+       WHERE mi.restaurant_id = $1${mealCond}
        ORDER BY mi.is_combo DESC, mi.sort_order, mi.name`,
       itemParams
     );

@@ -101,12 +101,18 @@ router.post(
     // code inserted any dish_id unchecked — a dish from another restaurant
     // landed in the group, and a nonexistent dish died with a raw FK 500.
     const dish = await db.query(
-      'SELECT id, restaurant_id FROM menu_items WHERE id = $1',
+      'SELECT id, restaurant_id, name, available FROM menu_items WHERE id = $1',
       [dish_id]
     );
     if (!dish.rows[0]) return res.status(404).json({ error: 'Dish not found' });
     if (String(dish.rows[0].restaurant_id) !== String(group.restaurant_id)) {
       return res.status(400).json({ error: 'Dish is not from this group\u2019s restaurant' });
+    }
+    // b966: the menu now SHOWS turned-off dishes (chef's note), so the
+    // server must say no here too — the final order already 400s an
+    // unavailable item, but a group should never collect one.
+    if (!dish.rows[0].available) {
+      return res.status(400).json({ error: `"${dish.rows[0].name}" is currently unavailable` });
     }
     const caller = optionalCustomer(req);
     const { rows: inserted } = await db.query(
