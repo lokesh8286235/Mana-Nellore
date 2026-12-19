@@ -293,6 +293,20 @@ CREATE TABLE IF NOT EXISTS coupon_issuances (
 );
 CREATE INDEX IF NOT EXISTS idx_coupon_issuances_user ON coupon_issuances(user_id);
 
+-- b952 Nellore ticket scratch reward (see lib/ticket-rewards.js).
+CREATE TABLE IF NOT EXISTS ticket_rewards (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  milestone int NOT NULL,
+  coupon_code text NOT NULL UNIQUE,
+  order_id uuid REFERENCES orders(id) ON DELETE SET NULL,
+  revealed_at timestamptz,
+  redeemed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (user_id, milestone)
+);
+CREATE INDEX IF NOT EXISTS idx_ticket_rewards_user ON ticket_rewards(user_id);
+
 CREATE TABLE IF NOT EXISTS support_tickets (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

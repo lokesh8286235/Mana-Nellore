@@ -373,6 +373,22 @@ async function migrate() {
   await q('ALTER TABLE search_events ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES users(id) ON DELETE SET NULL');
   await q('CREATE INDEX IF NOT EXISTS idx_search_events_user ON search_events(user_id, created_at)');
 
+  // b952 Nellore ticket scratch reward: one row per user per milestone
+  // (10th, 20th, ... ticket), so a coupon can never be minted twice for
+  // the same milestone and revealed/redeemed state survives reinstalls.
+  await q(`CREATE TABLE IF NOT EXISTS ticket_rewards (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    milestone int NOT NULL,
+    coupon_code text NOT NULL UNIQUE,
+    order_id uuid REFERENCES orders(id) ON DELETE SET NULL,
+    revealed_at timestamptz,
+    redeemed_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, milestone)
+  )`);
+  await q('CREATE INDEX IF NOT EXISTS idx_ticket_rewards_user ON ticket_rewards(user_id)');
+
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
@@ -432,7 +448,11 @@ function defaultPricingRows() {
     // owner sets a value; the threshold is the user's call, never guessed.
     ready_order_expiry_minutes: null,
     // Dish-ratings aggregate visibility for customers. false = gated (403).
-    dish_ratings_customer_visible: false
+    dish_ratings_customer_visible: false,
+    // b952 scratch ticket (Lokesh 2026-12-18): every 10th Nellore ticket
+    // scratches to a 10% coupon. max_discount_paise null = NO cap until
+    // Lokesh sets one; 30 days from the scratch; single use.
+    ticket_reward: { milestone: 10, percent: 10, expiry_days: 30, min_order_paise: 0, max_discount_paise: null }
   };
 }
 

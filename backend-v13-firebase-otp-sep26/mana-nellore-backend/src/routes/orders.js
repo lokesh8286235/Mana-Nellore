@@ -8,6 +8,7 @@ const { haversineKm, loadPricingConfig, computeQuote, computeTax, otwSecondaryFe
 const { resolveRestaurantCoords } = require('../lib/geocode');
 const { pointToSegKm } = require('../lib/otw');
 const { pushToUser } = require('../lib/fcm');
+const { ticketCouponSpent, redeemTicketCoupon } = require('../lib/ticket-rewards');
 
 const router = express.Router();
 router.use(authenticate, requireRole('customer'));
@@ -180,6 +181,11 @@ async function validateCoupon(dbClient, couponCode, subtotal, userId) {
     [userId, code]
   );
   if (!issued.rows[0]) return { discount: 0, couponId: null, error: 'This coupon was not issued to you' };
+  // b952: a scratch-ticket coupon is single use. Ordinary coupons have
+  // no ticket_rewards row and keep behaving exactly as before.
+  if (await ticketCouponSpent(dbClient, userId, code)) {
+    return { discount: 0, couponId: null, error: 'This coupon has already been used' };
+  }
   let discount =
     coupon.discount_type === 'flat'
       ? coupon.value
@@ -557,6 +563,7 @@ async function placeMultiGroupOrder(req, res) {
         const checked = await validateCoupon(client, coupon_code, subtotal, req.user.id);
         if (checked.error) throw { status: 400, message: checked.error };
         discount = checked.discount;
+        await redeemTicketCoupon(client, req.user.id, coupon_code); // b952 single use, rolls back with the order
       }
 
       // Fees: primary = 100% of its own normal fee, platform fee applies.
@@ -806,6 +813,7 @@ router.post(
         if (checked.error) throw { status: 400, message: checked.error };
         discount = checked.discount;
         couponId = checked.couponId;
+        await redeemTicketCoupon(client, req.user.id, coupon_code); // b952 single use, rolls back with the order
       }
 
     // b817: pinned delivery location (per-order override, confirmed on the checkout map).

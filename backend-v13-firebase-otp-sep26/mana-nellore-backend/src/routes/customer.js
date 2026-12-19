@@ -613,9 +613,10 @@ router.get(
     const { rows } = await db.query(
       `SELECT ci.coupon_code AS code, ci.source, ci.issued_at,
               c.discount_type, c.value, c.min_order_paise, c.max_discount_paise,
-              c.active, c.valid_from, c.valid_to
+              c.active, c.valid_from, c.valid_to, tr.redeemed_at
        FROM coupon_issuances ci
        LEFT JOIN coupons c ON c.code = ci.coupon_code
+       LEFT JOIN ticket_rewards tr ON tr.coupon_code = ci.coupon_code AND tr.user_id = ci.user_id
        WHERE ci.user_id = $1
        ORDER BY ci.issued_at DESC`,
       [req.user.id]
@@ -623,7 +624,8 @@ router.get(
     const now = new Date();
     const coupons = rows.map((r) => {
       let status = 'usable';
-      if (!r.active) status = 'inactive';
+      if (r.redeemed_at) status = 'used'; // b952 single-use scratch coupon
+      else if (!r.active) status = 'inactive';
       else if (r.valid_from && new Date(r.valid_from) > now) status = 'upcoming';
       else if (r.valid_to && new Date(r.valid_to) < now) status = 'expired';
       return {
@@ -638,6 +640,43 @@ router.get(
       };
     });
     res.json({ coupons });
+  })
+);
+
+
+// ---- b952 Your tickets: scratch reward state + scratching ----
+// The count and eligibility are computed here from real orders; the
+// client only ever asks "scratch milestone N" and is refused if the
+// orders are not really there. See lib/ticket-rewards.js for the rules.
+const ticketRewards = require('../lib/ticket-rewards');
+
+router.get(
+  '/ticket-rewards',
+  ah(async (req, res) => {
+    const [rules, count, rewards] = await Promise.all([
+      ticketRewards.loadRules(db),
+      ticketRewards.countTickets(db, req.user.id),
+      ticketRewards.listRewards(db, req.user.id)
+    ]);
+    res.json({
+      count,
+      rules,
+      eligible_milestones: ticketRewards.eligibleMilestones(count, rules),
+      rewards
+    });
+  })
+);
+
+router.post(
+  '/ticket-rewards/scratch',
+  ah(async (req, res) => {
+    try {
+      const out = await ticketRewards.scratch(db, req.user.id, req.body && req.body.milestone);
+      res.json({ ok: true, reward: out.reward, already: out.already, rules: out.rules });
+    } catch (e) {
+      if (e && e.status) return res.status(e.status).json({ error: e.message });
+      throw e;
+    }
   })
 );
 
