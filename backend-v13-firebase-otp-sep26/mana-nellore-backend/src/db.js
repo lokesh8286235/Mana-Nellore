@@ -130,6 +130,25 @@ async function migrate() {
   await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS eta_at timestamptz');
   await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS pickup_photo text');
   await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS packed_at timestamptz');
+  // b985 ETA engine: predicted vs actual, one row per order. Additive.
+  await q(`CREATE TABLE IF NOT EXISTS eta_predictions (
+    order_id uuid PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+    predicted_minutes int NOT NULL,
+    predicted_delivery_at timestamptz,
+    components jsonb NOT NULL DEFAULT '{}',
+    actual_minutes int,
+    error_minutes int,
+    created_at timestamptz NOT NULL DEFAULT now())`);
+  // Prep actuals table (was lazy-created in owner.js on Ready) — ensure
+  // it exists so the ETA learning query never depends on order history.
+  await q(`CREATE TABLE IF NOT EXISTS restaurant_prep_history (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL,
+    restaurant_id UUID NOT NULL,
+    accepted_at TIMESTAMPTZ,
+    ready_at TIMESTAMPTZ DEFAULT now(),
+    prep_minutes NUMERIC,
+    created_at TIMESTAMPTZ DEFAULT now())`);
   await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_photo text');
   // Backfill share tokens ONLY when the column was just added. The old code
   // ran a full-table UPDATE on every boot — a full scan of orders on every
@@ -443,6 +462,8 @@ function defaultPricingRows() {
     platform_fee_paise: 700, // Rs 7
     default_commission_pct: 12,
     travel_minutes_per_km: 2,     // b951 ETA: prep_lead_minutes + this * distance km (flat eta_minutes retired)
+    eta_assignment_minutes: 5,    // b985 engine: rider assignment + travel to kitchen (replaced by real actuals at >=5 orders)
+    eta_buffer_minutes: 3,        // b985 engine: honest buffer (handover, gate, lift)
     call_to_order_phone: '',       // support / phone-order line shown in the customer app
     // Offer quality thresholds (Rs/km) for the rider app offer cards.
     offer_good_per_km: 15,

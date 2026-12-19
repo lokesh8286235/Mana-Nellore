@@ -6,6 +6,7 @@ const { ah } = require('../middleware/auth');
 const { haversineKm, loadPricingConfig, deliveryFeePaise, customerDeliveryFeePaise, otwSecondaryFeePaise, etaMinutesFor, validPrepMinutes, restaurantPrepMinutes } = require('../lib/pricing');
 const { pointToSegKm } = require('../lib/otw');
 const { resolveRestaurantCoords } = require('../lib/geocode');
+const { etaLearned, etaEngineFor } = require('../lib/eta');
 
 // Nellore service-area centre (same as the 15 km delivery radius and the
 // 50 km "in Nellore" cut used by Popular / group orders).
@@ -200,6 +201,7 @@ router.get(
     const custLng = parseFloat(lng);
     const hasLoc = Number.isFinite(custLat) && Number.isFinite(custLng);
     if (hasLoc) config = await loadPricingConfig(db);
+    const learned = hasLoc ? await etaLearned(db) : null; // b985 cached actuals
 
     // b951: resolve coords the way the order path does — pin, else the
     // geocoded typed address (24h server cache) — so an unpinned
@@ -218,6 +220,7 @@ router.get(
       let distanceKm = null;
       let fee = null;
       let eta = null; // null = hidden, never invented
+      let engine = null;
       const coords = listCoords[ri];
       if (hasLoc && coords) {
         distanceKm = haversineKm(custLat, custLng, coords.lat, coords.lng);
@@ -225,6 +228,8 @@ router.get(
         // model checkout uses. Unknown distance leaves fee null, never wrong.
         fee = customerDeliveryFeePaise(config.customerFee, distanceKm, 0).fee_paise;
         eta = etaMinutesFor(config, distanceKm, r.kitchen_prep_minutes); // b984: this kitchen's own prep
+        engine = etaEngineFor(config, learned, { restaurantId: r.id,
+          setPrep: r.kitchen_prep_minutes, distanceKm }); // b985 additive
       }
       const active = Number(r.active_orders);
       // ---- Smart "Recommended" score (all inputs from the DB) ----
@@ -284,6 +289,8 @@ router.get(
         delivery_fee_paise: fee,
         has_veg: !!r.has_veg,
         eta_minutes: eta,
+        eta_engine_minutes: engine ? engine.minutes : null,
+        eta_components: engine ? engine.components : null,
         reco_score: reco_score
       };
     });

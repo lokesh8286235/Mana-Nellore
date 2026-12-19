@@ -172,7 +172,7 @@ router.get(
   '/config',
   ah(async (req, res) => {
     const { rows } = await db.query(
-      "SELECT key, value FROM pricing_config WHERE key IN ('call_to_order_phone', 'customer_fee', 'budget_threshold_paise', 'referral_reward_paise', 'tip_min_paise', 'tip_max_paise', 'prep_lead_minutes', 'travel_minutes_per_km', 'tax_rates', 'otw_flat_fee_paise', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'platform_fee_paise')"
+      "SELECT key, value FROM pricing_config WHERE key IN ('call_to_order_phone', 'customer_fee', 'budget_threshold_paise', 'referral_reward_paise', 'tip_min_paise', 'tip_max_paise', 'prep_lead_minutes', 'travel_minutes_per_km', 'eta_assignment_minutes', 'eta_buffer_minutes', 'tax_rates', 'otw_flat_fee_paise', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'platform_fee_paise')"
     );
     const m = Object.fromEntries(rows.map((r) => [r.key, r.value]));
     // Customer delivery fee tiers (user 2026-10-15): backend-configurable, nothing hardcoded in apps
@@ -223,6 +223,8 @@ router.get(
       tip_max_paise: tipMax,
       prep_lead_minutes: prepLead,
       travel_minutes_per_km: travelMinPerKm,
+      eta_assignment_minutes: m.eta_assignment_minutes != null && Number(m.eta_assignment_minutes) >= 0 ? Number(m.eta_assignment_minutes) : null,
+      eta_buffer_minutes: m.eta_buffer_minutes != null && Number(m.eta_buffer_minutes) >= 0 ? Number(m.eta_buffer_minutes) : null,
       tax_rates: taxRates,
       otw_flat_fee_paise: otwFlatFeePaise,
       offer_good_per_km: offerGoodPerKm,

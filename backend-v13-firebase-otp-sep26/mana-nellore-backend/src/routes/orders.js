@@ -5,6 +5,7 @@ const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { authenticate, requireRole, ah } = require('../middleware/auth');
 const { haversineKm, loadPricingConfig, computeQuote, computeTax, otwSecondaryFeePaise, tripPayoutPaise, etaMinutesFor, restaurantPrepMinutes } = require('../lib/pricing');
+const { etaLearned, etaEngineFor, etaEngineLive, recordEtaPrediction } = require('../lib/eta');
 const { resolveRestaurantCoords } = require('../lib/geocode');
 const { pointToSegKm } = require('../lib/otw');
 const { pushToUser } = require('../lib/fcm');
@@ -417,6 +418,9 @@ router.post(
       }), { food_paise: 0, delivery_paise: 0, platform_paise: 0 });
     }
 
+    const _qPrep = await restaurantPrepMinutes(db, restaurant_id);
+    const _qEngine = etaEngineFor(config, await etaLearned(db), { restaurantId: restaurant_id,
+      setPrep: _qPrep, distanceKm: (dineIn || pickup) ? 0 : distanceKm });
     res.json({
       bill: {
         subtotal_paise: billSubtotal,
@@ -433,9 +437,10 @@ router.post(
       distance_km: distanceKm == null ? null : Math.round(distanceKm * 100) / 100,
       // b951/b984: real ETA from this quote's own distance and this
       // kitchen's own prep (prep only for pickup/dine-in); null when
-      // the distance is unknown.
-      eta_minutes: etaMinutesFor(config, (dineIn || pickup) ? 0 : distanceKm,
-        await restaurantPrepMinutes(db, restaurant_id))
+      // the distance is unknown. b985 engine rides alongside.
+      eta_minutes: etaMinutesFor(config, (dineIn || pickup) ? 0 : distanceKm, _qPrep),
+      eta_engine_minutes: _qEngine ? _qEngine.minutes : null,
+      eta_components: _qEngine ? _qEngine.components : null
     });
   })
 );
@@ -602,8 +607,10 @@ async function placeMultiGroupOrder(req, res) {
       // b951/b984: this restaurant's real distance and its own kitchen
       // prep, same model as the card/quote. Unknown distance = null
       // eta_at, never invented.
-      const etaMinutes = etaMinutesFor(config, distanceKm,
-        await restaurantPrepMinutes(client, restaurant.id));
+      const _mPrep = await restaurantPrepMinutes(client, restaurant.id);
+      const etaMinutes = etaMinutesFor(config, distanceKm, _mPrep);
+      const _mEngine = etaEngineFor(config, await etaLearned(db),
+        { restaurantId: restaurant.id, setPrep: _mPrep, distanceKm });
       const shareToken = require('crypto').randomBytes(6).toString('hex');
       const orderNumber = await newOrderNumber(client);
       // Use shared delivery OTP and trip_id for the trip (not per-order)
@@ -638,7 +645,10 @@ async function placeMultiGroupOrder(req, res) {
       }
       const { delivery_otp_hash: _h1, delivery_otp_plain: _p1, ...orderSafe } = order;
       orders.push({
-        order: { ...orderSafe, eta_minutes: etaMinutes, items: snapshots, delivery_otp: sharedDeliveryOtp },
+        order: { ...orderSafe, eta_minutes: etaMinutes,
+          eta_engine_minutes: _mEngine ? _mEngine.minutes : null,
+          eta_components: _mEngine ? _mEngine.components : null,
+          items: snapshots, delivery_otp: sharedDeliveryOtp },
         group_index: gi,
         is_primary: isPrimary,
         delivery_fee_paise: deliveryFee,
@@ -715,6 +725,10 @@ async function placeMultiGroupOrder(req, res) {
     }
 
     await client.query('COMMIT');
+    for (const _o of orders) { // b985 prediction log, best-effort
+      try { await recordEtaPrediction(db, _o.order.id, _o.order.eta_engine_minutes == null ? null
+        : { minutes: _o.order.eta_engine_minutes, components: _o.order.eta_components }); } catch (e) {}
+    }
     // The shared delivery OTP is returned once in each order's place response
     // below — never in a notification body.
     await notify(req.user.id, 'Order placed ✅',
@@ -855,8 +869,10 @@ router.post(
       // distance (pin, else geocoded typed address — the same
       // distanceKm the fee used); prep only for pickup/dine-in; null
       // when the distance is unknown.
-      const etaMinutes = etaMinutesFor(config, (dineIn || pickup) ? 0 : distanceKm,
-        await restaurantPrepMinutes(client, restaurant_id));
+      const _sPrep = await restaurantPrepMinutes(client, restaurant_id);
+      const etaMinutes = etaMinutesFor(config, (dineIn || pickup) ? 0 : distanceKm, _sPrep);
+      const _sEngine = etaEngineFor(config, await etaLearned(db), { restaurantId: restaurant_id,
+        setPrep: _sPrep, distanceKm: (dineIn || pickup) ? 0 : distanceKm });
       const shareToken = require('crypto').randomBytes(6).toString('hex');
       const orderNumber = await newOrderNumber(client);
       const groupCode = (typeof group_code === 'string' && group_code.trim()) ? group_code.trim().slice(0, 12) : null;
@@ -895,6 +911,7 @@ router.post(
         );
       }
       await client.query('COMMIT');
+      try { await recordEtaPrediction(db, order.id, _sEngine); } catch (e) { /* log never breaks an order */ }
 
       const ownerRes = await db.query('SELECT owner_id FROM restaurants WHERE id = $1', [restaurant_id]);
       if (ownerRes.rows[0] && ownerRes.rows[0].owner_id) {
@@ -919,7 +936,10 @@ router.post(
 
       const { delivery_otp_hash: _h2, delivery_otp_plain: _p2, ...orderSafe2 } = order;
       res.status(201).json({
-        order: { ...orderSafe2, eta_minutes: etaMinutes, items: snapshots, ...(pickup ? {} : { delivery_otp: deliveryOtp }) },
+        order: { ...orderSafe2, eta_minutes: etaMinutes,
+          eta_engine_minutes: _sEngine ? _sEngine.minutes : null,
+          eta_components: _sEngine ? _sEngine.components : null,
+          items: snapshots, ...(pickup ? {} : { delivery_otp: deliveryOtp }) },
         breakdown: {
           subtotal_paise: subtotal,
           discount_paise: discount,
@@ -1129,8 +1149,20 @@ router.get(
         }
       }
     }
+    // b985 engine live ETA (additive): status-aware, prep remaining,
+    // real rider GPS only when <=3 min old, stale GPS falls back to the
+    // order's own eta_at and says so. Existing live_eta_minutes unchanged.
+    let _eng = null;
+    try {
+      const _pred = await db.query(
+        'SELECT components FROM eta_predictions WHERE order_id = $1', [order.id]);
+      _eng = etaEngineLive(await loadPricingConfig(db), await etaLearned(db),
+        { ...order, eta_components: _pred.rows[0] ? _pred.rows[0].components : null });
+    } catch (e) { /* tracking never breaks on the engine */ }
     res.json({ order: { ...order, items: items.rows, queue_ahead: queueAhead, no_response: noResponse, stops,
-      live_eta_minutes: liveEta, rider_arriving: riderClose } });
+      live_eta_minutes: liveEta, rider_arriving: riderClose,
+      eta_engine_minutes: _eng ? _eng.minutes : null,
+      eta_engine: _eng ? _eng.components : null } });
   })
 );
 

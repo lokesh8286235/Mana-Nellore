@@ -912,6 +912,8 @@ function validatePricingValue(key, value) {
     case 'eta_minutes': return intIn(value, 1, 240) ? null : 'eta_minutes must be an integer 1-240'; // retired b951 (flat ETA), kept settable only
     case 'prep_lead_minutes': return intIn(value, 1, 240) ? null : 'prep_lead_minutes must be an integer 1-240';
     case 'travel_minutes_per_km': return numIn(value, 0.1, 30) ? null : 'travel_minutes_per_km must be 0.1-30';
+    case 'eta_assignment_minutes': return intIn(value, 0, 60) ? null : 'eta_assignment_minutes must be an integer 0-60';
+    case 'eta_buffer_minutes': return intIn(value, 0, 30) ? null : 'eta_buffer_minutes must be an integer 0-30';
     case 'otw_flat_fee_paise': return intIn(value, 0, 10000) ? null : 'otw_flat_fee_paise must be an integer 0-10000 paise';
     case 'offer_good_per_km': return numIn(value, 0, 100) ? null : 'offer_good_per_km must be 0-100';
     case 'offer_ok_per_km': return numIn(value, 0, 100) ? null : 'offer_ok_per_km must be 0-100';
@@ -958,6 +960,22 @@ function validatePricingValue(key, value) {
   }
 }
 
+// GET /api/admin/eta-accuracy — b985 predicted vs actual (no UI yet).
+// Fills actuals from delivered_at first, then reports count, average and
+// median error, and the last 20 predictions with their components.
+router.get(
+  '/eta-accuracy',
+  ah(async (req, res) => {
+    const { etaAccuracy, etaLearned } = require('../lib/eta');
+    const report = await etaAccuracy(db);
+    const learned = await etaLearned(db);
+    res.json({ ...report, learned: { assignment_minutes: learned.assignment,
+      travel_minutes_per_km: learned.travelPerKm,
+      restaurants_with_learned_prep: Object.keys(learned.prepByRest).length,
+      samples: learned.samples } });
+  })
+);
+
 router.get(
   '/pricing',
   ah(async (req, res) => {
@@ -971,7 +989,7 @@ router.put(
   '/pricing',
   ah(async (req, res) => {
     const { key, value } = req.body;
-    const allowed = ['delivery_tiers', 'rider_payout_tiers', 'platform_fee_paise', 'default_commission_pct', 'eta_minutes', 'prep_lead_minutes', 'travel_minutes_per_km', 'call_to_order_phone', 'tax_rates', 'otw_flat_fee_paise', 'customer_fee', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'budget_threshold_paise'];
+    const allowed = ['delivery_tiers', 'rider_payout_tiers', 'platform_fee_paise', 'default_commission_pct', 'eta_minutes', 'prep_lead_minutes', 'travel_minutes_per_km', 'eta_assignment_minutes', 'eta_buffer_minutes', 'call_to_order_phone', 'tax_rates', 'otw_flat_fee_paise', 'customer_fee', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'budget_threshold_paise'];
     if (!allowed.includes(key)) return res.status(400).json({ error: 'Unknown pricing key' });
     const err = validatePricingValue(key, value);
     if (err) return res.status(400).json({ error: err });

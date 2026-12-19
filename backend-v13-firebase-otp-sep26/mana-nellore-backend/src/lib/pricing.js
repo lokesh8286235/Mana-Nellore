@@ -66,6 +66,13 @@ async function loadPricingConfig(db) {
     // row (one 30 for every order, whatever the distance) is retired.
     prepLeadMinutes: positiveOrNull(m.prep_lead_minutes),
     travelMinutesPerKm: positiveOrNull(m.travel_minutes_per_km),
+    // ETA engine (b985): finding a rider + rider reaching the kitchen,
+    // and the honest buffer. Config rows, admin-API editable; missing
+    // assignment = the engine says nothing, missing buffer = 0.
+    etaAssignmentMinutes: m.eta_assignment_minutes != null && Number(m.eta_assignment_minutes) >= 0
+      ? Number(m.eta_assignment_minutes) : null,
+    etaBufferMinutes: m.eta_buffer_minutes != null && Number(m.eta_buffer_minutes) >= 0
+      ? Number(m.eta_buffer_minutes) : null,
     // On-the-way secondary fee: flat amount in paise (user-dictated 2026-10-13).
     otwFlatFeePaise: Number(m.otw_flat_fee_paise != null ? m.otw_flat_fee_paise : 500),
     // Tip caps (user 2026-10-20): backend-driven via pricing_config keys
