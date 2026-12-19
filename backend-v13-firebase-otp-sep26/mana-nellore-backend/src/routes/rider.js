@@ -324,7 +324,7 @@ router.put(
     }
     const { lat, lng } = req.body;
     if (lat == null || lng == null) return res.status(400).json({ error: 'lat and lng are required' });
-    await db.query('UPDATE riders SET lat = $1, lng = $2 WHERE id = $3', [lat, lng, rider.id]);
+    await db.query('UPDATE riders SET lat = $1, lng = $2, location_at = now() WHERE id = $3', [lat, lng, rider.id]);
     // Fire-and-forget: the location response must never wait on the push
     // check, and the check itself never throws into this request path.
     checkAlmostHere(rider.id, lat, lng);

@@ -1011,7 +1011,7 @@ router.get(
     const { rows } = await db.query(
       `SELECT o.*, r.name AS restaurant_name, r.image_url AS restaurant_image, r.phone AS restaurant_phone,
               r.verified AS restaurant_verified, r.lat AS rest_lat, r.lng AS rest_lng,
-              rd.lat AS rider_lat, rd.lng AS rider_lng,
+              rd.lat AS rider_lat, rd.lng AS rider_lng, rd.location_at AS rider_location_at, rd.online AS rider_online,
               COALESCE(o.delivery_label, a.line1) AS line1, a.line2, a.city,
               COALESCE(o.delivery_lat, a.lat) AS addr_lat, COALESCE(o.delivery_lng, a.lng) AS addr_lng,
               ru.name AS rider_name, ru.phone AS rider_phone,

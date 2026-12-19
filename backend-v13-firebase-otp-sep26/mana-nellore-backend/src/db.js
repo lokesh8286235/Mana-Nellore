@@ -244,6 +244,9 @@ async function migrate() {
   await q('ALTER TABLE riders ADD COLUMN IF NOT EXISTS upi_id text');
   await q('ALTER TABLE riders ADD COLUMN IF NOT EXISTS registration_step int NOT NULL DEFAULT 0');
   await q('ALTER TABLE riders ADD COLUMN IF NOT EXISTS registration_completed boolean NOT NULL DEFAULT false');
+  // b960 live tracking: when the rider's GPS last arrived, so the customer
+  // app can say "updated 9 min ago" instead of calling a stale pin live.
+  await q('ALTER TABLE riders ADD COLUMN IF NOT EXISTS location_at timestamptz');
   await q('ALTER TABLE coupons ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now()');
   await q('ALTER TABLE coupons ADD COLUMN IF NOT EXISTS requires_student boolean NOT NULL DEFAULT false');
   // Trip grouping for on-the-way multi-restaurant orders
