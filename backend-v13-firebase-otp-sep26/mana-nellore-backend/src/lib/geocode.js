@@ -56,8 +56,57 @@ function isCoarse(result) {
   if (locType !== 'APPROXIMATE') return false;
   const types = (result && result.types) || [];
   if (types.indexOf('postal_code') >= 0) return true;
-  if (types.indexOf('locality') >= 0 && types.indexOf('sublocality') < 0) return true;
+  if (types.indexOf('locality') >= 0 && types.indexOf('sublocality') < 0 &&
+      types.indexOf('sublocality_level_1') < 0) return true;
   return false;
+}
+
+// b1014 money bug (Lokesh's screenshot, 2026-12-20): a Rs 657 cart at
+// "Abc fast foods" showed "first 3 km free, distance 2.3 km" and was
+// still charged the Rs 20 base fee (total Rs 721.71 proves it was in the
+// bill, not just the sheet). The pricing math was right; the DISTANCE
+// was missing here. That kitchen has no pin and its typed address is a
+// bare area name ("Venkateswarapuram"). The phone geocodes it the b944
+// way — bare area names get the city they were listed under, Nellore
+// bounds, country IN, and the result must land within 25 km of Nellore
+// centre — so the app knew 2.3 km. This server sent the bare name with
+// no context, got nothing usable, and computeQuote fell back to the
+// unknown-distance base fee. Mirror the phone exactly, so the distance
+// the customer sees is the distance the fee is charged on. Fee values,
+// tiers, the unknown-distance fallback and GST are unchanged.
+const NELLORE_LAT = 14.4426;
+const NELLORE_LNG = 79.9865;
+const GEOCODE_MAX_KM = 25; // same 25 km acceptance as the app (b944)
+
+function nelloreText(t) {
+  return /nellore/i.test(String(t || '')) || /524\d{3}/.test(String(t || ''));
+}
+function geocodeQuery(address) {
+  let q = String(address || '').trim();
+  // Their real typed address only. A bare area name gets the city it was
+  // listed under; an address that already names somewhere (a comma, or
+  // Nellore / a 524 PIN) is left exactly as written.
+  if (q && !nelloreText(q) && q.indexOf(',') < 0) q += ', Nellore, Andhra Pradesh, India';
+  return q;
+}
+function kmFromNellore(lat, lng) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat - NELLORE_LAT);
+  const dLng = toRad(lng - NELLORE_LNG);
+  const a = Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(NELLORE_LAT)) * Math.cos(toRad(lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(a));
+}
+// First precise result that lands within 25 km of Nellore centre (b944).
+function pickGeocode(results) {
+  for (const r of results || []) {
+    if (!r || !r.geometry || !r.geometry.location || isCoarse(r)) continue;
+    const lat = Number(r.geometry.location.lat);
+    const lng = Number(r.geometry.location.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0) &&
+        kmFromNellore(lat, lng) <= GEOCODE_MAX_KM) return { lat, lng };
+  }
+  return null;
 }
 
 // Geocode a free-text address. Returns { lat, lng } or null.
@@ -76,9 +125,13 @@ async function geocodeAddress(address) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), GEOCODE_TIMEOUT_MS);
   try {
+    const bounds = (NELLORE_LAT - 0.25) + ',' + (NELLORE_LNG - 0.25) + '|' +
+      (NELLORE_LAT + 0.25) + ',' + (NELLORE_LNG + 0.25);
     const url =
       'https://maps.googleapis.com/maps/api/geocode/json?address=' +
-      encodeURIComponent(String(address).trim()) +
+      encodeURIComponent(geocodeQuery(address)) +
+      '&bounds=' + encodeURIComponent(bounds) +
+      '&components=' + encodeURIComponent('country:IN') +
       '&key=' +
       encodeURIComponent(gkey);
     const resp = await fetch(url, { signal: ctrl.signal });
@@ -87,20 +140,13 @@ async function geocodeAddress(address) {
       cacheSet(key, { at: Date.now(), ok: false });
       return null;
     }
-    const r0 = body.results[0];
-    if (isCoarse(r0)) {
+    const picked = pickGeocode(body.results);
+    if (!picked) {
       cacheSet(key, { at: Date.now(), ok: false });
       return null;
     }
-    const loc = r0.geometry && r0.geometry.location;
-    const lat = Number(loc && loc.lat);
-    const lng = Number(loc && loc.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
-      cacheSet(key, { at: Date.now(), ok: false });
-      return null;
-    }
-    cacheSet(key, { lat, lng, at: Date.now(), ok: true });
-    return { lat, lng };
+    cacheSet(key, { lat: picked.lat, lng: picked.lng, at: Date.now(), ok: true });
+    return picked;
   } catch (e) {
     cacheSet(key, { at: Date.now(), ok: false });
     return null;
@@ -126,4 +172,4 @@ async function resolveRestaurantCoords(restaurant) {
   return { lat: g.lat, lng: g.lng, src: 'geocode' };
 }
 
-module.exports = { geocodeAddress, resolveRestaurantCoords };
+module.exports = { geocodeAddress, resolveRestaurantCoords, geocodeQuery, pickGeocode };
