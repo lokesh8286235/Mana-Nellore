@@ -1366,7 +1366,7 @@ function flPersonalAsk(q) {
   if (scheduleAsk(q)) return true;
   const e = everythingAsk(q);
   if (e && e !== 'weather') return true;
-  return /\b(my order|my orders|where is my|track my|my rider|my address|saved address|delivery address|my favourite|my favorite|favourites|favorites|my name|change my|update my|my profile|my account|my coupon|my budget|spent|spending|my usual|last order|repeat|reorder|notification settings|turn (on|off).*notifications|support ticket|complaint|refund|cancel my|delete my|my passport|my ticket|scratch|notify me|remind|group order|start a group|join group|my taste|usually order|what did i)\b/.test(t) ||
+  return /\b(my order|my orders|where is my|track my|my rider|my address(es)?|saved address(es)?|delivery address(es)?|my favourite|my favorite|favourites|favorites|my name|change my|update my|my profile|my account|my coupon|my budget|spent|spending|my usual|last order|repeat|reorder|notification settings|turn (on|off).*notifications|support ticket|complaint|refund|cancel my|delete my|my passport|my ticket|scratch|notify me|remind|group order|start a group|join group|my taste|usually order|what did i)\b/.test(t) ||
     /\b(add|save|remove|delete)\b[^.?!]*\b(address|favourite|favorite)\b/.test(t) ||
     /\b(stop|revoke|turn off|remove)\b[^.?!]*\b(access|permission|my data)\b/.test(t);
 }
