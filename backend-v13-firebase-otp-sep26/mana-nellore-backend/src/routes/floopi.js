@@ -2114,7 +2114,7 @@ router.get('/status', ah(async (req, res) => {
   res.json({ ok: true, name: 'Floopi', brain: (provider() && !aiDead) ? provider() : 'deterministic', ai_configured: provider(), ai_model: modelFor(provider()),
     kitchens: s.restaurants.length, dishes: s.dishes.length, snapshot_at: new Date(s.at).toISOString(),
     caps: { per_minute: Number(process.env.FLOOPI_PER_MINUTE) || 10, per_day: Number(process.env.FLOOPI_PER_DAY) || 60 },
-    places_orders: 'only a user-confirmed schedule, rechecked at its minute', scheduled_orders: { horizon_days: sched.HORIZON_DAYS, max_pending: sched.MAX_PENDING, tick_seconds: 30, price_ask_minutes: sched.PRICE_ASK_MINUTES }, last_ai: lastAi, voice: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3', last: lastVoice, today: voiceDay.day === new Date().toISOString().slice(0,10) ? voiceDay.n : 0, max_seconds: 45, stored: false }, photo: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_PHOTO_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct', last: (typeof lastPhoto !== 'undefined' ? lastPhoto : 'not tried yet'), stored: false }, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000 } });
+    places_orders: 'only a user-confirmed schedule, rechecked at its minute', scheduled_orders: { horizon_days: sched.HORIZON_DAYS, max_pending: sched.MAX_PENDING, tick_seconds: 30, price_ask_minutes: sched.PRICE_ASK_MINUTES }, last_ai: lastAi, voice: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3', last: lastVoice, today: voiceDay.day === new Date().toISOString().slice(0,10) ? voiceDay.n : 0, max_seconds: 45, stored: false }, photo: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_PHOTO_MODEL || 'qwen/qwen3.8-27b', last: (typeof lastPhoto !== 'undefined' ? lastPhoto : 'not tried yet'), stored: false }, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000 } });
 }));
 
 router.post('/chat', optionalAuth, ah(async (req, res) => {
@@ -2671,7 +2671,7 @@ router.post('/voice', optionalAuth,
   }));
 
 /* ---------------- photo dish (Lokesh 2026-12-21, "work everything") --
-   Groq vision (Llama 4 Scout, preview, $0.11/$0.34 per 1M tokens)
+   Groq vision (qwen/qwen3.8-27b, preview, the only current Groq vision model; Scout was decommissioned 2026-07-17 and 404ed live)
    names only the KIND of food in the photo. Code then matches that
    against the real menu; cards come from backend dish IDs, so a dish
    or price can never be invented. The image is never written to disk,
@@ -2721,8 +2721,8 @@ router.post('/photo', optionalAuth,
         method: 'POST', signal: AbortSignal.timeout(30000),
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.GROQ_API_KEY },
         body: JSON.stringify({
-          model: process.env.FLOOPI_PHOTO_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct',
-          temperature: 0, max_completion_tokens: 120,
+          model: process.env.FLOOPI_PHOTO_MODEL || 'qwen/qwen3.8-27b',
+          temperature: 0, max_completion_tokens: 500, reasoning_effort: 'none',
           messages: [{ role: 'user', content: [
             { type: 'text', text: 'This photo may show Indian food. Reply ONLY with compact JSON: {"food":true or false,"dish":"short generic dish words like chicken biryani, masala dosa, roti, idli, paneer curry, fried rice, or empty","sure":true or false}. Never a brand, restaurant, price or person. If it is not food, food=false.' },
             { type: 'image_url', image_url: { url: 'data:' + type + ';base64,' + buf.toString('base64') } }
