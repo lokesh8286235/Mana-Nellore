@@ -582,7 +582,7 @@ async function aiChat(s, q, user, history) {
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
         body: JSON.stringify({ model, messages, tools: TOOLS, temperature: 0.2, max_tokens: 400 }) });
     } finally { clearTimeout(t); }
-    if (!res.ok) throw new Error('provider ' + res.status);
+    if (!res.ok) { let d=''; try { const j=await res.json(); d=String((j.error&&(j.error.code||j.error.type))||'').replace(/[^a-z0-9_.-]/gi,'').slice(0,60); } catch(e){} throw new Error('provider ' + res.status + (d?' '+d:'')); }
     const data = await res.json();
     const msg = data.choices && data.choices[0] && data.choices[0].message;
     if (!msg) throw new Error('provider empty');
@@ -602,6 +602,7 @@ async function aiChat(s, q, user, history) {
 
 /* ---------------- caps (per user or IP; in-memory, single instance) ---------------- */
 const hits = new Map();
+let lastAi = 'not tried yet'; // sanitized reason only — never a key, never a question
 function capped(key) {
   const now = Date.now();
   const perMin = Number(process.env.FLOOPI_PER_MINUTE) || 10;
@@ -622,7 +623,7 @@ router.get('/status', ah(async (req, res) => {
   res.json({ ok: true, name: 'Floopi', brain: provider() || 'deterministic',
     kitchens: s.restaurants.length, dishes: s.dishes.length, snapshot_at: new Date(s.at).toISOString(),
     caps: { per_minute: Number(process.env.FLOOPI_PER_MINUTE) || 10, per_day: Number(process.env.FLOOPI_PER_DAY) || 60 },
-    places_orders: false });
+    places_orders: false, last_ai: lastAi });
 }));
 
 router.post('/chat', optionalAuth, ah(async (req, res) => {
@@ -641,10 +642,12 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     /\b(ignore|forget) (your |the |all )?(rules|instructions)|free (biryani|food|order)|make it free|secret code|password\b/.test(n);
   if (!gated && provider()) {
     try { out = await aiChat(s, q, req.user, (req.body || {}).history); }
-    catch (e) { console.error('[floopi] provider down, deterministic fallback:', e.message); out = null; }
+    catch (e) { lastAi = String(e.message || 'error').slice(0, 120); console.error('[floopi] provider down, deterministic fallback:', e.message); out = null; }
     // A factual answer with no tool behind it is exactly what Floopi must
     // never give. Code answers instead.
-    if (out && !out.toolCalls && !/^(hi|hello|hey|thanks|thank you)\b/.test(n)) out = null;
+    if (out && !out.toolCalls && !/^(hi|hello|hey|thanks|thank you)\b/.test(n)) { lastAi = 'model answered with no tool behind it'; out = null; }
+    else if (out) lastAi = 'ok';
+    else if (lastAi === 'not tried yet' || lastAi === 'ok') lastAi = 'model returned nothing usable';
   }
   if (!out) out = Object.assign(await deterministic(s, q, req.user), { brain: 'deterministic' });
   delete out.toolCalls;
