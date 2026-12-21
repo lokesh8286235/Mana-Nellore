@@ -438,7 +438,12 @@ function cartReply(s, r, cap) {
       ' That is ' + groups.length + ' kitchens, so each has its own cart and bill. If a kitchen is on your rider’s route, ' +
       'checkout will show that saving itself — I won’t promise a delivery fee before checkout has your address.';
   text += ' Food total ' + rs(r.food_subtotal_paise) +
-    (cap ? (r.food_subtotal_paise <= cap ? ' — under your ' + rs(cap) + ', proven.' : ' — that is over your ' + rs(cap) + '.') : '') + '.';
+    (cap && r.food_subtotal_paise <= cap
+      ? ' — under your ' + rs(cap) + '. I saved you ' + rs(cap - r.food_subtotal_paise) + ' 😋'
+      : cap ? ' — that is over your ' + rs(cap) + '.'
+      : r.savings && r.savings.paise > 0
+        ? '. I saved you ' + rs(r.savings.paise) + ' 😋 — ' + r.savings.why
+        : '.');
   (r.missing || []).forEach((m) => {
     text += m.exists_closed
       ? ' ' + m.closed_dish + ' is closed right now' + (m.closed_hours ? ' (' + m.closed_hours + ')' : '') + ', so I could not add ' + m.query + ' today.'
@@ -1152,7 +1157,20 @@ function findItems(s, items, cap) {
     }
     over_budget = found.reduce((x, f) => x + f.dish.price_paise * f.qty, 0) > cap;
   }
-  return { found, missing, over_budget, same_kitchen: found.length > 1 && new Set(found.map((f) => f.dish.restaurant_id)).size === 1,
+  // Real savings only: the same dish, by name, dearer at another open
+  // kitchen. Never a different dish dressed up as a saving.
+  let savings = null;
+  found.forEach((f) => {
+    const dearer = s.dishes.filter((d) => d.id !== f.dish.id && norm(d.name) === norm(f.dish.name) &&
+      openNow(s.byId[d.restaurant_id]) && d.price_paise > f.dish.price_paise)
+      .sort((a, b) => b.price_paise - a.price_paise)[0];
+    if (!dearer) return;
+    const paise = (dearer.price_paise - f.dish.price_paise) * f.qty;
+    const why = f.dish.name + ' is ' + rs(f.dish.price_paise) + ' here and ' + rs(dearer.price_paise) +
+      ' at ' + (s.byId[dearer.restaurant_id] || {}).name + '.';
+    savings = savings ? { paise: savings.paise + paise, why: savings.why } : { paise, why };
+  });
+  return { found, missing, over_budget, savings, same_kitchen: found.length > 1 && new Set(found.map((f) => f.dish.restaurant_id)).size === 1,
     kitchens: new Set(found.map((f) => f.dish.restaurant_id)).size,
     food_subtotal_paise: found.reduce((t, f) => t + f.dish.price_paise * f.qty, 0) };
 }
@@ -1277,7 +1295,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride) {
         over_budget: !!r.over_budget, say_this: r.over_budget ? 'That cannot fit the budget: cheapest real food total is ' + rs(r.food_subtotal_paise) + '. Not put in cart. Say so plainly with the numbers.' : cartReply(s, r, a.budget_rupees ? Math.round(a.budget_rupees * 100) : null), food_subtotal: rs(r.food_subtotal_paise),
         found: r.found.map((f) => Object.assign(dishOut(dishCard(s, f.dish)), { asked: f.query, qty: f.qty, line_total: rs(f.dish.price_paise * f.qty) })),
         missing: r.missing,
-        note: 'say_this is code-true; use it or stay exactly faithful to it. Cart is already ready when cart_ready is true — do not call cart_ready again. Never promise a delivery fee.' };
+        note: 'say_this is code-true; use it or stay exactly faithful to it. Cart is already ready when cart_ready is true — do not call cart_ready again. Keep any I saved you line exactly, emoji and all. Never promise a delivery fee.' };
     }
     if (name === 'app_knowledge') { const K = {
       tracking: 'After a rider accepts, the customer sees everything live on a real full-screen map: rider to kitchen, at kitchen, picked up, on the way, almost here, delivered. LIVE • your rider. GPS is real; if it pauses, the app says so and never guesses.',
