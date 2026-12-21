@@ -1381,6 +1381,18 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride) {
       const payload = {}; ['label','line1','line2','is_default','address_id','name','entity_type','entity_id','restaurant_id','subject','message','order_updates','offers','restaurant_open','rewards','group_orders']
         .forEach((k) => { if (a[k] !== undefined) payload[k] = a[k]; });
       if (a.kind === 'address_add' && !String(payload.line1 || '').trim()) return { error: 'ask the user for the full address line first' };
+      // The model must never invent an id ("<current_id>" was caught live).
+      const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (['address_update','address_delete','address_default'].includes(a.kind) && !UUID.test(String(payload.address_id || ''))) {
+        const rows = await ownAddresses(user);
+        if (!rows.length) return { error: 'no saved address exists; propose address_add instead' };
+        if (a.kind === 'address_delete' && rows.length > 1) return { error: 'ask which address by name first: ' + rows.map(addrLine).join(' | ') };
+        payload.address_id = (rows.find((x) => x.is_default) || rows[0]).id;
+      }
+      if (['favourite_add','favourite_remove'].includes(a.kind) && !UUID.test(String(payload.entity_id || '')))
+        return { error: 'entity_id must be a real dish_id or kitchen id from a tool result; search first' };
+      if (a.kind === 'notify_open' && !UUID.test(String(payload.restaurant_id || '')))
+        return { error: 'restaurant_id must come from restaurant_info first' };
       actions.push({ type: 'confirm', kind: a.kind, title: 'Confirm this change?', summary: String(a.summary || '').slice(0, 400),
         confirm_label: a.kind.includes('delete') ? 'Yes, delete' : 'Yes, do it', payload });
       return { proposed: a.kind, summary: a.summary, note: 'NOT done yet. The user must tap Confirm on the card. Tell them exactly that. Never say done, saved, updated or deleted before they tap.' };
