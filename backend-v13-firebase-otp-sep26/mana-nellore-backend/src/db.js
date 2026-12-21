@@ -450,6 +450,29 @@ async function migrate() {
   )`);
   await q('CREATE INDEX IF NOT EXISTS idx_floopi_messages_user ON floopi_messages(user_id, id)');
 
+  // Floopi trains herself (Lokesh, 2026-12-21): words she did not know,
+  // corrections and repeats, scrubbed of digits and anything personal,
+  // with the speaker as a one-way hash. Learned words carry a meaning
+  // from a fixed safe list only; three people or two corrections promote
+  // one to a code rule. Additive and idempotent.
+  await q(`CREATE TABLE IF NOT EXISTS floopi_learn_events (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    phrase text NOT NULL, phrase_hash text NOT NULL, source_hash text NOT NULL,
+    signal text NOT NULL, unknown_words jsonb NOT NULL DEFAULT '[]',
+    seen_count integer NOT NULL DEFAULT 1,
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done')),
+    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (phrase_hash, source_hash, signal))`);
+  await q(`CREATE TABLE IF NOT EXISTS floopi_learned_words (
+    word text PRIMARY KEY, meaning text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('tanglish','spelling')),
+    status text NOT NULL DEFAULT 'learned' CHECK (status IN ('learned','active','rejected')),
+    confidence numeric, evidence integer NOT NULL DEFAULT 0, corrections integer NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
+  await q(`CREATE TABLE IF NOT EXISTS floopi_learned_sources (
+    word text NOT NULL REFERENCES floopi_learned_words(word) ON DELETE CASCADE,
+    source_hash text NOT NULL, PRIMARY KEY (word, source_hash))`);
+
   // b1039 Floopi scheduled orders (Lokesh 2026-12-21: "order me a roti
   // @10:00"): one row per pre-confirmed order. Additive and idempotent.
   // items is the exact confirmed snapshot; prices are rechecked from the
