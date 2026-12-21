@@ -149,7 +149,7 @@ const STOP = new Set(('the a an in on of for to me my i we you is are was what w
   'under below above less more than within budget around near with without and or but if it its this that there here ' +
   'do does did have has had will would should am be been at by from as into about one two three four five six ' +
   'restaurant restaurants kitchen kitchens place places hotel hotels eat eating hungry craving crave suggest ' +
-  'recommend recommendation option options list available serve serves serving sell sells make makes made').split(' '));
+  'recommend recommendation option options list available serve serves serving sell sells make makes made dont forget pls kindly also then bring sure remember just bro im feeling').split(' '));
 
 // Score a dish against query words. Every meaningful word should land
 // somewhere (name strongest, then category, kitchen, description).
@@ -169,12 +169,12 @@ function scoreDish(s, d, ws) {
   return hit === ws.length ? score + 20 : (hit ? score - (ws.length - hit) * 6 : 0);
 }
 function queryWords(q) {
-  return words(q).filter((w) => w.length > 2 && !STOP.has(w) && !/^\d+(\.\d+)?$/.test(w) &&
+  return words(cleanSearchText(q)).filter((w) => w.length > 2 && !STOP.has(w) && !/^\d+(\.\d+)?$/.test(w) &&
     !['veg','vegetarian','nonveg','non','spicy','less','rupees','rs','full','meal','dinner','lunch','breakfast','ready','family','people','person','friends','plan','combo','light','heavy','something','absolute','wallet','hungry'].includes(w));
 }
 function searchDishes(s, q, opts) {
   opts = opts || {};
-  const ws = opts.words || queryWords(q);
+  const ws = fixWords(s, opts.words || queryWords(q));
   let list = s.dishes.slice();
   if (opts.veg === true) list = list.filter((d) => d.veg);
   if (opts.veg === false) list = list.filter((d) => !d.veg);
@@ -219,12 +219,11 @@ function feesText(s) {
     .map((x) => rs(x.min_order_paise) + '+ gets the first ' + x.free_km + ' km free').join(', ');
   return 'Delivery is ' + rs(f.base_paise) + ' for the first ' + f.base_km + ' km, then ' + rs(f.per_km_paise) +
     ' per km. ' + (tiers ? 'Bigger orders travel free further: ' + tiers + ' (after that, only the per-km part). ' : '') +
-    'ACCOUNT. You can help with addresses, profile name, favourites, coupons, notification settings, support tickets and notify-when-open. Read my_account first when ids or current values matter. Writes are NEVER done by you: propose_change shows a confirmation card and the user taps Confirm. Say that plainly. Delete account, cancel, refund and payment stay in the normal app flows with a person. ' +
   'Surge is always ₹0 — rain or shine, the price never moves. Platform fee ' + rs(c.platformFeePaise) +
     '. GST is ' + t.food_pct + '% on food, ' + t.delivery_pct + '% on delivery and ' + t.platform_pct +
     '% on the platform fee. A kitchen on your rider’s route can join the same delivery for a flat ' +
     rs(c.otwFlatFeePaise) + '. Every restaurant delivers to every Nellore address, and your exact bill ' +
-    'always comes from the backend at checkout — I never guess it.';
+    'is shown at checkout before you pay — I never guess it.';
 }
 
 async function myOrders(userId) {
@@ -254,12 +253,380 @@ function isFloopQuestion(s, q) {
   const vocab = new Set();
   s.dishes.forEach((d) => words(d.name + ' ' + (d.category || '')).forEach((w) => w.length > 2 && vocab.add(w)));
   s.restaurants.forEach((r) => words(r.name).forEach((w) => w.length > 2 && vocab.add(w)));
-  return ws.some((w) => vocab.has(w));
+  return ws.some((w) => vocab.has(w)) || fixWords(s, ws).some((w) => vocab.has(w) || FLOOP_WORDS.has(w));
 }
 const REFUSAL = 'I’m Floopi — I only know Floop: every dish, price, kitchen, fee and your own orders in Nellore. ' +
   'I can’t help with that one, but ask me for the cheapest biryani and I’m very good.';
 
-async function deterministic(s, q, user) {
+/* ---------------- natural language (Lokesh 2026-12-21: "Its not reading
+   natural language" — "dont forget to add dosa" was searched word for
+   word, and "Update my delivery address" was searched as a dish).
+   Root cause was the free AI answering 429 and this fallback being too
+   literal. People type like people: filler, typos, quantities, notes,
+   lists with no verb. Code cleans every item string — the model's tool
+   arguments too — before any search, and account intents are decided
+   before food is ever considered. ---------------- */
+const NOTE_RE = /\b(less spicy|more spicy|extra spicy|very spicy|not spicy|no onion|no garlic|no coriander|no chilli|no chili|without onion|without garlic|without coriander|less oil|no oil|extra cheese|extra ghee|less salt|mild|spicy|hot and fresh)\b/g;
+const FILLER = new Set(('dont don do not forget please pls kindly also then plus i im me my we us need want wanted would like love ' +
+  'add adding get getting bring can could you u order ordering buy put putting in into cart some something anything just only ' +
+  'make sure remember include including throw give send deliver ready keep have will shall hey hi hello floopi bro thanks thank ' +
+  'ok okay yeah yes and with for to the a an of it that this those these there here am is are hungry feeling feel craving crave ' +
+  'extra more one dinner lunch breakfast tonight today morning evening tasty hot fresh good nice yummy full home office' ).split(' '));
+// NOTE: "one" is filler only after quantities are read (parseItem does qty first).
+const TYPOS = { biriyani: 'biryani', biriani: 'biryani', briyani: 'biryani', biryanni: 'biryani', biriyani2: 'biryani',
+  chiken: 'chicken', chickn: 'chicken', chikken: 'chicken', chicken2: 'chicken', panner: 'paneer', paner: 'paneer',
+  dosai: 'dosa', dhosa: 'dosa', idly: 'idli', idlli: 'idli', rotti: 'roti', rotis: 'roti', naans: 'naan',
+  muton: 'mutton', prawn: 'prawns', chilli2: 'chilli', chilly: 'chilli', manchurya: 'manchuria', manchurian: 'manchuria',
+  friedrice: 'fried rice', coolrink: 'cool drink', watar: 'water', bottel: 'bottle', botle: 'bottle', masla: 'masala',
+  vegtable: 'vegetable', sambar2: 'sambar', sambhar: 'sambar', cury: 'curry', gravey: 'gravy', thandoori: 'tandoori',
+  coke: 'cool drink', cola: 'cool drink', soda: 'cool drink', sprite: 'cool drink', pepsi: 'cool drink',
+  tiffin2: 'tiffin', breakfast2: 'breakfast', sweet2: 'sweet', desserts: 'sweet', dessert: 'sweet', mithai: 'sweet' };
+const QTY_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+
+function cleanSearchText(q) {
+  return String(q || '').toLowerCase().replace(/[’']/g, '')
+    .replace(/\b(dont|do not|never)\s+(add|put|give|include)?\s*(onion|garlic|coriander|chilli|chili|oil|spicy)\b/g, ' ')
+    .replace(NOTE_RE, ' ')
+    .replace(/\b(dont|do not|never)\s+forget(\s+to\s+(add|put|get|bring|include))?\b/g, ' ')
+    .replace(/\bfor\s+\d{1,2}\s+(people|persons|members|of us)\b/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+function menuVocab(s) {
+  if (s._vocab) return s._vocab;
+  const v = new Set();
+  s.dishes.forEach((d) => words(d.name + ' ' + (d.category || '')).forEach((w) => { if (w.length >= 3 && !/^\d+$/.test(w)) v.add(w); }));
+  s._vocab = v; return v;
+}
+function editDist(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 9;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++)
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+const squash = (w) => w.replace(/(.)\1+/g, '$1');
+// Typos land on real menu words only — never on an invented dish.
+function fixWord(s, w) {
+  if (TYPOS[w]) return TYPOS[w];
+  const v = menuVocab(s);
+  if (v.has(w) || v.has(w.replace(/s$/, '')) || w.length < 4) return w;
+  let best = null, bestD = 9;
+  v.forEach((x) => {
+    if (squash(x) === squash(w)) { best = x; bestD = 0; return; }
+    if (x[0] !== w[0]) return;
+    const d = editDist(w, x);
+    if (d < bestD) { bestD = d; best = x; }
+  });
+  return (best && bestD <= (w.length <= 5 ? 1 : 2)) ? best : w;
+}
+function fixWords(s, ws) {
+  const out = [];
+  (ws || []).forEach((w) => fixWord(s, w).split(' ').forEach((x) => { if (x && !out.includes(x)) out.push(x); }));
+  return out;
+}
+
+// One messy segment -> { query (clean dish words), qty, note } or null.
+function parseItem(s, raw) {
+  let t = ' ' + String(raw || '').toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9+ ]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+  const notes = [];
+  t = t.replace(NOTE_RE, (m) => { notes.push(m); return ' '; });
+  t = t.replace(/\b(dont|do not|never)\s+(add|put|give|include)?\s*(onion|garlic|coriander|chilli|chili|oil)\b/g,
+    (m, a, b, c) => { notes.push('no ' + c); return ' '; });
+  let qty = null;
+  const people = t.match(/\bfor\s+(\d{1,2}|one|two|three|four|five|six)\s+(people|persons|members|of us)\b/);
+  if (people) { qty = QTY_WORDS[people[1]] || Number(people[1]); t = t.replace(people[0], ' '); }
+  const xm = t.match(/\b(?:x\s*(\d{1,2})|(\d{1,2})\s*x)\b/);
+  if (xm && qty == null) { qty = Number(xm[1] || xm[2]); t = t.replace(xm[0], ' '); }
+  if (/\b(a couple|couple of)\b/.test(t) && qty == null) { qty = 2; t = t.replace(/\b(a couple|couple of|couple)\b/g, ' '); }
+  if (/\bhalf dozen\b/.test(t)) { qty = qty || 6; t = t.replace(/\bhalf dozen\b/g, ' '); }
+  else if (/\bdozen\b/.test(t)) { qty = qty || 12; t = t.replace(/\bdozen\b/g, ' '); }
+  if (/\bone more\b/.test(t)) { qty = qty || 1; t = t.replace(/\bone more\b/g, ' '); }
+  if (qty == null) {
+    // First small number is the quantity; 65 in "paneer 65" is the dish.
+    const m = t.match(/\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/);
+    if (m) {
+      const v = QTY_WORDS[m[1]] || Number(m[1]);
+      if (v <= 20) { qty = v; t = t.replace(m[0], ' '); }
+    }
+  }
+  t = t.replace(/\b(people|persons|members|pcs|pieces|plate|plates|portion|portions|serving|servings|nos|qty)\b/g, ' ');
+  const ws = fixWords(s, t.split(' ').filter((w) => w && !FILLER.has(w) && !/^\d+$/.test(w) && w !== 'x'));
+  if (!ws.length) return null;
+  return { query: ws.join(' '), qty: Math.max(1, Math.min(20, qty || 1)), qtyGiven: qty != null,
+    note: notes.length ? notes[0].replace(/\b\w/g, (c) => c.toUpperCase()) : '' };
+}
+
+// "water bottle roti dosa" — no verb, no commas. Greedy longest real
+// dish-name match over the actual menu; leftover words stay together.
+function splitBareList(s, item) {
+  const toks = item.query.split(' ');
+  if (toks.length < 3) return [item];
+  const phrases = new Set();
+  s.dishes.forEach((d) => { const n = norm(d.name).replace(/\b\d+\b/g, '').replace(/\s+/g, ' ').trim(); if (n) phrases.add(n); });
+  const vocab = menuVocab(s);
+  const parts = []; let i = 0, leftover = [];
+  const flush = () => { if (leftover.length) { parts.push(leftover.join(' ')); leftover = []; } };
+  while (i < toks.length) {
+    let hit = null;
+    for (let len = Math.min(4, toks.length - i); len >= 2; len--) {
+      const p = toks.slice(i, i + len).join(' ');
+      if (phrases.has(p)) { hit = p; break; }
+    }
+    if (!hit && vocab.has(toks[i]) && (parts.length || leftover.length || i + 1 < toks.length)) hit = toks[i];
+    if (hit) { flush(); parts.push(hit); i += hit.split(' ').length; }
+    else { leftover.push(toks[i]); i++; }
+  }
+  flush();
+  // Only trust the split when every part is a real menu thing.
+  if (parts.length < 2 || parts.some((p) => !searchDishes(s, p, {}).length)) return [item];
+  return parts.map((p, k) => ({ query: p, qty: k === 0 ? item.qty : 1, qtyGiven: k === 0 && item.qtyGiven, note: item.note }));
+}
+
+function parseItems(s, q) {
+  const raw = String(q || '').toLowerCase().replace(/[’']/g, '');
+  const segs = raw.split(/\band\b|\bplus\b|\balso\b|\bthen\b|\balong with\b|\btogether with\b|,|;|\+|&|\bwith\b/i);
+  let items = [];
+  segs.forEach((x) => {
+    const it = parseItem(s, x);
+    if (it) items.push(it);
+    else if (items.length) { // "biryani with no onion" — the tail is a note
+      const m = String(x).toLowerCase().match(NOTE_RE);
+      if (m && !items[items.length - 1].note)
+        items[items.length - 1].note = m[0].replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+  });
+  // A question tail ("... under 200", "how much") is not an item.
+  items = items.filter((it) => !/^(under|below|how|what|which|price|rs|rupees|budget|cheap|cheapest)\b/.test(it.query));
+  if (items.length === 1) items = splitBareList(s, items[0]);
+  return items.slice(0, 6);
+}
+
+// Best real dish for a clean query: exact name first, then closest name;
+// a mini / family pack / combo only when the person asked for one.
+function rankDish(s, d, ws) {
+  const name = norm(d.name), nameWs = name.split(' ').filter((w) => !/^\d+$/.test(w));
+  const q = ws.join(' ');
+  let r = scoreDish(s, d, ws);
+  if (name === q) r += 60;
+  if (ws.every((w) => nameWs.some((x) => x === w || x === w.replace(/s$/, '')))) r += 25;
+  r -= Math.max(0, nameWs.length - ws.length) * 4;
+  [['mini', 14], ['combo', 18], ['fp', 16], ['family', 12], ['spl', 6], ['special', 4]].forEach(([w, p]) => {
+    if (nameWs.includes(w) && !ws.includes(w)) r -= p;
+  });
+  return r;
+}
+function bestDishes(s, query, opts) {
+  const ws = fixWords(s, words(query).filter((w) => w.length > 1 && !FILLER.has(w)));
+  const list = searchDishes(s, query, Object.assign({}, opts || {}, { words: ws }));
+  return list.sort((a, b) => rankDish(s, b, ws) - rankDish(s, a, ws) || a.price_paise - b.price_paise);
+}
+function cartReply(s, r) {
+  const groups = [];
+  r.found.forEach((f) => {
+    let g = groups.find((x) => x.rid === f.dish.restaurant_id);
+    if (!g) { g = { rid: f.dish.restaurant_id, name: (s.byId[f.dish.restaurant_id] || {}).name || '', items: [] }; groups.push(g); }
+    g.items.push(f);
+  });
+  const line = (f) => f.qty + ' × ' + f.dish.name + ' ' + rs(f.dish.price_paise) + (f.note ? ' (“' + f.note + '” noted)' : '');
+  let text = groups.length === 1
+    ? 'Ready together: ' + groups[0].items.map(line).join(', ') + ', all from ' + groups[0].name + '.'
+    : 'Ready for you. ' + groups.map((g) => 'From ' + g.name + ': ' + g.items.map(line).join(', ') + '.').join(' ') +
+      ' That is ' + groups.length + ' kitchens, so each has its own cart and bill. If a kitchen is on your rider’s route, ' +
+      'checkout will show that saving itself — I won’t promise a delivery fee before checkout has your address.';
+  text += ' Food total ' + rs(r.food_subtotal_paise) + '.';
+  (r.missing || []).forEach((m) => {
+    text += m.exists_closed
+      ? ' ' + m.closed_dish + ' is closed right now' + (m.closed_hours ? ' (' + m.closed_hours + ')' : '') + ', so I could not add ' + m.query + ' today.'
+      : ' I could not find ' + m.query + ' on Floop, so I left it out rather than guessing.';
+  });
+  text += ' Nothing is ordered yet — check the bill at checkout and tap Place order yourself.';
+  return text;
+}
+
+/* ---------------- account intents, before food is ever considered ----
+   "Update my delivery address" must never become a dish search, and
+   "…to Lakshmi Sai Nagar" must never become the restaurant that happens
+   to sit there. Own account only; every write is a confirmation card
+   the user taps. ---------------- */
+const titleCase = (x) => String(x || '').trim().replace(/\s+/g, ' ')
+  .replace(/\b[a-z]/g, (c) => c.toUpperCase());
+const confirmCard = (kind, summary, payload, label) => ({ type: 'confirm', kind,
+  title: 'Confirm this change?', summary, confirm_label: label || 'Yes, do it', payload });
+const signInFirst = (what) => reply('I can do that — ' + what + ' is private to your account, so sign in with your mobile number first and ask me again.',
+  { actions: [{ type: 'link', hash: '#/login', label: 'Sign in' }] });
+
+async function ownAddresses(user) {
+  const { rows } = await db.query(
+    'SELECT id,label,line1,line2,city,is_default FROM addresses WHERE user_id=$1 ORDER BY is_default DESC, label', [user.id]);
+  return rows;
+}
+const addrLine = (a) => (a.label || 'Address') + ': ' + a.line1 + (a.line2 ? ', ' + a.line2 : '') + (a.is_default ? ' (your main address)' : '');
+// House / flat / street / landmark / PIN present = enough to confirm.
+const addressComplete = (t) =>
+  /\b(house|flat|door|plot|street|road|lane|near|opp|opposite|beside|behind|apartment|apt|block|floor|524\s?\d{3}|no\.?\s*\d|#\s*\d|\d+\s*\/\s*\d+|\d{1,4}[-/]\d)/i.test(t) ||
+  /\b\d{1,5}\b[^,]*,/.test(t);
+
+function addressConfirm(rows, full, wantUpdate) {
+  const clean = String(full).replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ').trim().replace(/^,|,$/g, '');
+  const target = wantUpdate && rows.length ? (rows.find((a) => a.is_default) || rows[0]) : null;
+  if (target) return reply('Here is the change, exactly: your ' + (target.label || 'saved') + ' address becomes “' + clean +
+      '”, Nellore. Nothing is changed yet — tap Confirm and I will save it.',
+    { actions: [confirmCard('address_update', 'Update ' + (target.label || 'saved') + ' address to: ' + clean + ', Nellore',
+        { address_id: target.id, line1: clean, line2: '' }, 'Yes, update it')] });
+  return reply('Here is the new address, exactly: “' + clean + '”, Nellore. Nothing is saved yet — tap Confirm and I will save it.',
+    { actions: [confirmCard('address_add', 'Save this address: ' + clean + ', Nellore',
+        { label: rows.length ? 'New address' : 'Home', line1: clean, is_default: !rows.length }, 'Yes, save it')] });
+}
+
+// Returns a reply, or null when this is not an account ask at all.
+async function accountIntent(s, q, user, history, cartCtx) {
+  const n = norm(q), signedIn = !!(user && user.role === 'customer');
+  const hist = (history || []).filter((h) => h && h.text);
+  const lastAssistant = [...hist].reverse().find((h) => h.role !== 'user');
+  const lastUser = [...hist].reverse().find((h) => h.role === 'user');
+
+  /* A flow already open wins over everything: "House 12, near the
+     temple" is the second half of an address, not a new question. */
+  if (signedIn && lastAssistant && /address/i.test(lastAssistant.text) &&
+      /(house|flat|street|landmark|full address|new address|tell me)/i.test(lastAssistant.text) &&
+      !/\b(cancel|never mind|leave it|stop|biryani|dosa|idli|roti|order|cart|cheapest|veg|under|fee|fees|price|hungry|menu|kitchen|restaurant|show|what|which|how|offers|coupon|notifications)\b/.test(n) &&
+      (addressComplete(q) || q.trim().split(/\s+/).length >= 3)) {
+    const areaM = lastAssistant.text.match(/Got it — (.+?)\. What is/);
+    const prevArea = areaM ? areaM[1] : null;
+    const wantUpdate = !lastUser || !/\b(add|new address|another)\b/.test(norm(lastUser.text)) ||
+      /\b(update|change)\b/.test(norm(lastUser.text));
+    const rows = await ownAddresses(user);
+    const mine = q.trim().replace(/^(it is|its|my address is|address is)\s+/i, '');
+    if (!addressComplete(mine) && !prevArea)
+      return reply('Got it — ' + titleCase(mine) + '. What is the house or flat number, street and a landmark near you? ' +
+        'For example: House 12, 3rd street, near the temple. Then I will show you the full address to confirm.');
+    return addressConfirm(rows, prevArea && !norm(mine).includes(norm(prevArea)) ? mine + ', ' + prevArea : mine, wantUpdate);
+  }
+
+  if (/\b(delete|remove|close) my account\b/.test(n))
+    return reply('Deleting your account stays in your profile settings with a person — I will never do that from a chat line.',
+      { actions: [{ type: 'link', hash: '#/profile', label: 'Open profile' }] });
+
+  /* ----- address ----- */
+  const restaurantAddress = /\b(address of|where is|location of)\b/.test(n) && !/\bmy\b/.test(n) && matchRestaurant(s, q);
+  if (!restaurantAddress && /\b(address|addresses|delivery location|home location)\b/.test(n)) {
+    if (!signedIn) return signInFirst('your delivery address');
+    const rows = await ownAddresses(user);
+    if (/\b(delete|remove)\b/.test(n)) {
+      if (!rows.length) return reply('You have no saved addresses yet, so there is nothing to delete. Tell me your address and I will save it for you to confirm.');
+      const named = rows.find((a) => a.label && n.includes(norm(a.label)));
+      if (!named && rows.length > 1)
+        return reply('Which one should go? You have ' + rows.map(addrLine).join(' · ') + '. Tell me its name and I will show a confirmation card — nothing is deleted from a guess.');
+      const t = named || rows[0];
+      return reply('I can delete ' + addrLine(t) + '. Nothing is deleted yet — tap Confirm only if that is the one.',
+        { actions: [confirmCard('address_delete', 'Delete this address: ' + addrLine(t), { address_id: t.id }, 'Yes, delete')] });
+    }
+    if (/\b(default|main address|use .* (always|first))\b/.test(n) && !/\b(update|change .* to|new)\b/.test(n)) {
+      const named = rows.find((a) => a.label && n.includes(norm(a.label)));
+      if (!named) return reply(rows.length
+        ? 'Your saved addresses: ' + rows.map(addrLine).join(' · ') + '. Tell me which one should be your main address.'
+        : 'You have no saved addresses yet. Tell me your full address and I will save it for you to confirm.');
+      return reply('Make ' + addrLine(named) + ' your main address? Tap Confirm and it is done.',
+        { actions: [confirmCard('address_default', 'Main address: ' + addrLine(named), { address_id: named.id }, 'Yes, do it')] });
+    }
+    // Whatever follows "to / is / :" is the place they mean, in their words.
+    const tail = q.replace(/[’']/g, '')
+      .match(/\b(?:address|location)\s*(?:to|is|:|-)\s*(.+)$/i) ||
+      q.match(/\b(?:update|change|set|add|save|new)\b[^,]*?\bto\s+(.+)$/i) ||
+      q.match(/\bmy address is\s+(.+)$/i);
+    const bare = !tail && q.match(/\baddress\s+(.{6,})$/i);
+    const tail2 = tail || (bare && addressComplete(bare[1]) ? bare : null);
+    const place = tail2 ? tail2[1].trim().replace(/\b(please|pls|now)\b\.?$/i, '').trim() : '';
+    const wantUpdate = /\b(update|change|edit|correct|shift|moved|move)\b/.test(n);
+    if (!place || place.length < 3) {
+      if (/\b(what|show|see|list|my addresses|saved)\b/.test(n) && !wantUpdate && !/\b(add|new)\b/.test(n))
+        return reply(rows.length ? 'Your saved addresses: ' + rows.map(addrLine).join(' · ') + '. Ask me to update, add or delete one any time.'
+          : 'You have no saved addresses yet. Tell me your full address — house, street, area — and I will show it back for you to confirm.');
+      return reply((rows.length
+          ? 'Of course. Right now you have ' + rows.map(addrLine).join(' · ') + '. '
+          : 'Of course — you have no saved address yet. ') +
+        'Tell me the new address: house or flat number, street, area and a landmark. ' +
+        'For example: House 12, 3rd street, Lakshmi Sai Nagar, near the temple. I will show it back before anything changes.');
+    }
+    if (!addressComplete(place))
+      return reply('Got it — ' + titleCase(place) + '. What is the house or flat number, street and a landmark near you? ' +
+        'For example: House 12, 3rd street, near the temple. Then I will show you the full address to confirm.');
+    return addressConfirm(rows, place, wantUpdate);
+  }
+
+  /* ----- name ----- */
+  if (/\b(change|update|correct|edit) my name\b|\bmy name is\b|\bcall me\b/.test(n)) {
+    if (!signedIn) return signInFirst('your name');
+    const m = q.match(/\b(?:name (?:to|is)|call me)\s+([A-Za-z][A-Za-z .]{1,60})$/i);
+    const name = m ? titleCase(m[1].replace(/\b(please|pls)\b/i, '')) : '';
+    if (!name) return reply('What name should Floop use for you? Tell me like this: my name is Priya.');
+    return reply('I will change your name to ' + name + '. Nothing is changed yet — tap Confirm and it is done.',
+      { actions: [confirmCard('profile_name', 'Your name becomes: ' + name, { name }, 'Yes, do it')] });
+  }
+
+  /* ----- notifications ----- */
+  if (/\b(turn|switch|set|stop|start|disable|enable|off|on)\b[^.]*\b(notification|notifications|offers|alerts|messages)\b|\b(notification|offers)\b[^.]*\b(off|on|stop)\b/.test(n)) {
+    if (!signedIn) return signInFirst('notification settings');
+    const off = /\b(off|stop|disable|no more|dont)\b/.test(n);
+    const offers = /\boffers?\b/.test(n);
+    const payload = offers ? { offers: !off } : { offers: !off, restaurant_open: !off, rewards: !off, group_orders: !off };
+    const what = offers ? 'Offer notifications' : 'Offer and extra notifications (order updates always stay, so your food never goes quiet)';
+    return reply(what + ' will go ' + (off ? 'off' : 'on') + '. Nothing is changed yet — tap Confirm and I will do it.',
+      { actions: [confirmCard('notification_prefs', what + ': ' + (off ? 'off' : 'on'), payload, 'Yes, do it')] });
+  }
+
+  /* ----- cart ----- */
+  if (/\b(clear|empty) (my |the )?cart\b|\bcart\b.*\b(clear|empty)\b/.test(n))
+    return reply('I can clear your cart. Nothing is cleared yet — tap Confirm on the card and I will do it.',
+      { actions: [{ type: 'cart_clear' }] });
+  if (/\b(remove|take out|delete)\b/.test(n) && /\bcart\b/.test(n)) {
+    const cart = cartCtx || [];
+    const hit = cart.filter((c) => words(c.name || '').some((w) => w.length > 2 && n.includes(w)));
+    if (!cart.length) return reply('Your cart looks empty from here, so there is nothing to remove. Open the cart and you will see exactly what is in it.',
+      { actions: [{ type: 'link', hash: '#/cart', label: 'Open cart' }] });
+    if (!hit.length) return reply('In your cart: ' + cart.map((c) => (c.qty || 1) + ' × ' + c.name).join(', ') + '. Which one should I remove?');
+    return reply('I can remove ' + hit.map((c) => c.name).join(', ') + '. Nothing is removed yet — tap Confirm on the card.',
+      { actions: [{ type: 'cart_remove', dish_ids: hit.map((c) => c.dish_id) }] });
+  }
+
+  /* ----- favourites ----- */
+  if (/\b(favourite|favorite|favourites|favorites|heart)\b/.test(n) && /\b(add|save|remove|make|put)\b/.test(n)) {
+    if (!signedIn) return signInFirst('your favourites');
+    const remove = /\b(remove|delete|un)\b/.test(n);
+    const rest = matchRestaurant(s, q);
+    const cleaned = q.replace(/\b(add|save|remove|make|put|to|my|favourites?|favorites?|heart|please|pls|the|restaurant|kitchen)\b/gi, ' ');
+    const dish = !rest ? bestDishes(s, parseItem(s, cleaned) ? parseItem(s, cleaned).query : cleaned, {})[0] : null;
+    const target = rest ? { type: 'restaurant', id: rest.id, name: rest.name }
+      : dish ? { type: 'dish', id: dish.id, name: dish.name } : null;
+    if (!target) return reply('Tell me the dish or kitchen name and I will ' + (remove ? 'remove it from' : 'save it to') + ' your favourites, with a confirmation first.');
+    return reply('I can ' + (remove ? 'remove ' : 'save ') + target.name + (remove ? ' from' : ' to') +
+        ' your favourites. Nothing is changed yet — tap Confirm and it is done.',
+      { cards: rest ? [restCard(s, rest)] : [dishCard(s, dish)],
+        actions: [confirmCard(remove ? 'favourite_remove' : 'favourite_add',
+          (remove ? 'Remove from favourites: ' : 'Save to favourites: ') + target.name,
+          { entity_type: target.type, entity_id: target.id }, 'Yes, do it')] });
+  }
+
+  /* ----- support ----- */
+  if (/\b(complaint|complain|support ticket|raise a ticket|report a problem|something went wrong)\b/.test(n)) {
+    if (!signedIn) return signInFirst('a support ticket');
+    return reply('I am sorry something went wrong. I can send this to a real person exactly as you wrote it — tap Confirm, or tell me more first.',
+      { actions: [confirmCard('support_ticket', 'Send to support: “' + q.trim().slice(0, 200) + '”',
+          { subject: 'Help from Floopi', message: q.trim().slice(0, 1000) }, 'Yes, send it')] });
+  }
+  if (/\b(my profile|my account|account settings|profile settings)\b/.test(n))
+    return signedIn
+      ? reply('Your profile has your name, addresses, favourites, coupons and settings. Or just tell me here — “update my address”, “turn off offers”, “change my name” — and I will set it up for you to confirm.',
+          { actions: [{ type: 'link', hash: '#/profile', label: 'Open profile' }] })
+      : signInFirst('your account');
+  return null;
+}
+
+async function deterministic(s, q, user, history, cartCtx) {
   const n = norm(q);
   const signedIn = !!(user && user.role === 'customer');
 
@@ -267,6 +634,8 @@ async function deterministic(s, q, user) {
     return reply('I can’t change a price, make anything free, or hand out discounts — no tool for that exists, on purpose. ' +
       'Real offers and your coupons live in Offers, and every price I show comes straight from the kitchen.',
       { actions: [{ type: 'link', hash: '#/offers', label: 'See offers' }] });
+  const acct = await accountIntent(s, q, user, history, cartCtx);
+  if (acct) return acct;
   if (OUTSIDE.test(n) || !isFloopQuestion(s, q)) {
     if (/^(thanks|thank you|great|nice|ok|okay)\b/.test(n)) return reply('Any time. Hungry again? Ask me for a dish, a budget, or your order.', { suggestions: CHIPS });
     if (/^(hi|hello|hey|namaste|good (morning|afternoon|evening))\b/.test(n))
@@ -279,7 +648,7 @@ async function deterministic(s, q, user) {
   if (/\b(what can you do|who are you|help me|how do you work)\b/.test(n))
     return reply('I answer anything about Floop in English: every dish, price and kitchen, cheapest or veg under a budget, ' +
       'fees and GST, what’s open, your orders and rider, and I can get a cart ready. I never place an order, pay, or change a price — ' +
-      'you tap Place order yourself. Prices always come from the backend; I never guess one.', { suggestions: CHIPS });
+      'you tap Place order yourself. Prices are always the kitchens’ real prices; I never guess one.', { suggestions: CHIPS });
 
   /* ----- own orders / tracking / repeat (auth only, own data only) ----- */
   if (/\b(my order|where is|track|tracking|rider|last order|previous order|repeat|again|order status|my orders|delivered yet|eta of my)\b/.test(n) &&
@@ -341,57 +710,56 @@ async function deterministic(s, q, user) {
     return reply('Time is worked out per kitchen and distance: the kitchen’s own preparation, finding your rider and the ride to you, plus a small honest buffer. ' +
       'If we do not know the distance, the app shows no time rather than inventing one. After your rider accepts, the live map shows everything.');
 
-  /* ----- get a cart ready (never place it) ----- */
-  const addIntent = /\b(order|add|buy|get me|get|ready for me|i want|i need|put)\b/.test(n) &&
-    !/\b(cheapest|cheap|best|popular|show|which|what|list|under|below|suggest|recommend)\b/.test(n);
-  if (addIntent && /\b(and|plus|with)\b|,/.test(n)) {
-    const parts = q.split(/\band\b|\bplus\b|,/i).map((x) => x.replace(/^(i want|i need|get me|get|order|add|buy|please|can you|put)\s+/i, '').trim()).filter((x) => queryWords(x).length);
-    if (parts.length >= 2 && parts.length <= 6) {
-      const NUM2 = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
-      const r = findItems(s, parts.map((x) => { const m = norm(x).match(/\b(\d{1,2}|one|two|three|four|five|six)\b/);
-        return { query: x, qty: m ? (NUM2[m[1]] || Number(m[1])) : 1 }; }));
-      if (r.found.length) {
-        const names = r.found.map((f) => f.qty + ' × ' + f.dish.name + ' ' + rs(f.dish.price_paise)).join(', ');
-        return reply('Ready together: ' + names + (r.same_kitchen ? ', all from ' + (s.byId[r.found[0].dish.restaurant_id] || {}).name : '') +
-          '. Food subtotal ' + rs(r.food_subtotal_paise) + '.' +
-          (r.missing.length ? ' I could not find ' + r.missing.map((m) => m.query).join(', ') + ' at an open kitchen, so I left it out rather than guessing.' : '') +
-          ' Nothing is ordered yet — check the backend bill at checkout and tap Place order yourself.',
-          { cards: r.found.map((f) => dishCard(s, f.dish)),
-            actions: [{ type: 'cart_add', items: r.found.map((f) => ({ dish_id: f.dish.id, qty: f.qty, note: '' })) }] });
-      }
-    }
+  /* ----- get a cart ready (never place it) -----
+     A verb helps, but people also just type the food: "water bottle
+     roti dosa", "roti x4, dal, and something sweet". A list of real
+     dishes, or a dish with a quantity or a kitchen note, is an order
+     ask unless it is plainly a question. */
+  const question = /\b(cheapest|cheap|best|popular|show|which|what|list|under|below|suggest|recommend|how much|price of|do you have|is there|any)\b/.test(n) || /\?\s*$/.test(q.trim());
+  const verb = /\b(order|add|buy|get|bring|ready|want|need|put|send|give|deliver|forget)\b/.test(n);
+  const items = question ? [] : parseItems(s, q);
+  const realItems = items.filter((it) => bestDishes(s, it.query, {}).length);
+  const addIntent = !question && realItems.length &&
+    (verb || realItems.length >= 2 || realItems[0].qtyGiven || realItems[0].note);
+  if (addIntent && realItems.length >= 2) {
+    const r = findItems(s, items);
+    if (r.found.length)
+      return reply(cartReply(s, r),
+        { cards: r.found.map((f) => dishCard(s, f.dish)),
+          actions: [{ type: 'cart_add', items: r.found.map((f) => ({ dish_id: f.dish.id, qty: f.qty, note: f.note || '' })) }] });
   }
   if (addIntent) {
-    const NUM = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
-    const qm = n.match(/\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b/);
-    const qty = Math.max(1, Math.min(20, qm ? (NUM[qm[1]] || Number(qm[1])) : 1));
-    const noteM = n.match(/\b(less spicy|more spicy|no onion|no garlic|extra spicy|mild|no coriander|less oil|extra cheese|without onion|without garlic)\b/);
-    const note = noteM ? noteM[1].replace(/\b\w/g, (c) => c.toUpperCase()) : '';
-    let ws = queryWords(q).filter((w) => !['order', 'add', 'buy', 'put', 'cart', 'please', 'spicy', 'mild', 'extra', 'onion', 'garlic', 'coriander', 'oil', 'cheese', 'without'].includes(w) && !NUM[w]);
-    if (note) ws = ws.filter((w) => !norm(note).split(' ').includes(w));
+    const it = realItems[0], qty = it.qty, note = it.note;
     const rest = matchRestaurant(s, q);
-    if (rest) ws = ws.filter((w) => !words(rest.name).includes(w));
-    const found = searchDishes(s, q, { words: ws, veg: vegOf(q), restaurantId: rest && rest.id, openOnly: true });
+    const ws = it.query.split(' ').filter((w) => !(rest && words(rest.name).includes(w)));
+    const query = (ws.length ? ws : it.query.split(' ')).join(' ');
+    const found = bestDishes(s, query, { restaurantId: rest && rest.id, openOnly: true });
     if (!found.length) {
-      const any = searchDishes(s, q, { words: ws, veg: vegOf(q) });
+      const any = bestDishes(s, query, {});
       return any.length
-        ? reply('That dish exists, but its kitchen is closed right now, so I can’t put it in your cart. Here it is honestly — the menu is browsable, ADD opens with the kitchen.',
+        ? reply(any[0].name + ' is at ' + (s.byId[any[0].restaurant_id] || {}).name + ', but that kitchen is closed right now' +
+            (hoursText(s.byId[any[0].restaurant_id]) ? ' (' + hoursText(s.byId[any[0].restaurant_id]) + ')' : '') +
+            ', so I can’t put it in your cart today. The menu is still there to look at.',
             { cards: any.slice(0, 3).map((d) => dishCard(s, d)) })
-        : reply('I checked every available dish on Floop and that one isn’t here, so I won’t invent it. Tell me a dish or a budget and I’ll find the real thing.', { suggestions: CHIPS });
+        : reply('I looked through every kitchen on Floop and that one isn’t here, so I won’t invent it. Tell me a dish or a budget and I’ll find the real thing.', { suggestions: CHIPS });
     }
-    const top = found.slice(0, 4);
-    const sameName = top.filter((d) => scoreDish(s, d, ws) >= scoreDish(s, top[0], ws) - 2);
-    if (sameName.length > 1 && new Set(sameName.map((d) => d.restaurant_id)).size > 1 && !rest) {
+    // Same dish, several kitchens, nothing to choose between them: ask.
+    // A clearly best name match is not a coin toss, so it just goes in.
+    const topRank = rankDish(s, found[0], query.split(' '));
+    const tied = found.filter((d) => rankDish(s, d, query.split(' ')) >= topRank - 2);
+    const kitchens = [...new Set(tied.map((d) => d.restaurant_id))];
+    if (kitchens.length > 1 && !rest) {
+      const choices = kitchens.slice(0, 4).map((rid) => tied.find((d) => d.restaurant_id === rid));
       return reply('More than one kitchen makes that, and I won’t silently pick for you. Choose one and I’ll put ' + qty +
         (note ? ' in your cart with “' + note + '” as a kitchen note' : ' in your cart') +
         ' — you tap Place order yourself. Nothing is ordered yet.',
-        { cards: sameName.map((d) => dishCard(s, d)),
-          actions: [{ type: 'cart_choose', qty, note, dish_ids: sameName.map((d) => d.id) }] });
+        { cards: choices.map((d) => dishCard(s, d)),
+          actions: [{ type: 'cart_choose', qty, note, dish_ids: choices.map((d) => d.id) }] });
     }
-    const d = top[0], r = s.byId[d.restaurant_id];
+    const d = found[0], r = s.byId[d.restaurant_id];
     return reply('Ready in your cart: ' + qty + ' × ' + d.name + ' from ' + r.name + ' at ' + rs(d.price_paise) + ' each' +
       (note ? ', with “' + note + '” as a kitchen note (a note, not a promise)' : '') +
-      '. Nothing is ordered yet — check the backend bill at checkout and tap Place order yourself.',
+      '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
       { cards: [dishCard(s, d)], actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty, note }] }] });
   }
 
@@ -507,35 +875,46 @@ async function deterministic(s, q, user) {
 
 
 // Multi-item, code-true: "water and roti" is TWO searches, never one dish
-// called water-roti. Prefer one open kitchen that has everything (cheapest
-// total), say plainly what is missing, code does every rupee.
+// called water-roti. Every string is cleaned first (the model's too:
+// "dont forget to add dosa" becomes "dosa" whoever sent it). One open
+// kitchen with everything is preferred; when no kitchen has it all the
+// rest is NOT dropped — it comes from its own kitchen, grouped and
+// honest, and no delivery fee is promised before checkout knows the
+// address. Code does every rupee.
 function findItems(s, items) {
   const per = (items || []).slice(0, 6).map((it) => {
-    const q = String((it && it.query) || '').trim();
-    const qty = Math.max(1, Math.min(20, Math.round(Number(it && it.qty) || 1)));
-    return { query: q, qty, open: searchDishes(s, q, { openOnly: true, sort: 'price' }),
-             any: searchDishes(s, q, { sort: 'price' }) };
+    const cleaned = parseItem(s, String((it && it.query) || '')) || { query: '', qty: 1, note: '' };
+    const q = cleaned.query;
+    const qty = Math.max(1, Math.min(20, Math.round(Number(it && it.qty) || cleaned.qty || 1)));
+    return { query: q, qty, note: (it && it.note) || cleaned.note || '',
+             open: q ? bestDishes(s, q, { openOnly: true }) : [],
+             any: q ? bestDishes(s, q, {}) : [] };
   }).filter((x) => x.query);
   const kitchens = new Map();
   per.forEach((x, i) => x.open.forEach((d) => {
     if (!kitchens.has(d.restaurant_id)) kitchens.set(d.restaurant_id, {});
     const k = kitchens.get(d.restaurant_id);
-    if (!k[i] || d.price_paise < k[i].price_paise) k[i] = d;
+    if (!k[i]) k[i] = d; // bestDishes order: first per kitchen is its best
   }));
   let best = null;
   kitchens.forEach((k, rid) => {
     const covered = Object.keys(k).length;
     const total = Object.entries(k).reduce((t, [i, d]) => t + d.price_paise * per[i].qty, 0);
-    if (!best || covered > best.covered || (covered === best.covered && total < best.total)) best = { rid, k, covered, total };
+    const rank = Object.entries(k).reduce((t, [i, d]) => t + rankDish(s, d, per[i].query.split(' ')), 0);
+    if (!best || covered > best.covered || (covered === best.covered && (rank > best.rank + 8 ||
+        (rank >= best.rank - 8 && total < best.total)))) best = { rid, k, covered, total, rank };
   });
   const found = [], missing = [];
   per.forEach((x, i) => {
     const d = (best && best.k[i]) || x.open[0] || null;
-    if (d) found.push({ query: x.query, qty: x.qty, dish: d });
-    else missing.push({ query: x.query, exists_closed: !!x.any.length,
-      closed_dish: x.any[0] ? x.any[0].name + ' at ' + (s.byId[x.any[0].restaurant_id] || {}).name : null });
+    if (d && !found.some((f) => f.dish.id === d.id && f.query === x.query))
+      found.push({ query: x.query, qty: x.qty, note: x.note, dish: d });
+    else if (!d) missing.push({ query: x.query, exists_closed: !!x.any.length,
+      closed_dish: x.any[0] ? x.any[0].name + ' at ' + (s.byId[x.any[0].restaurant_id] || {}).name : null,
+      closed_hours: x.any[0] ? hoursText(s.byId[x.any[0].restaurant_id]) : null });
   });
   return { found, missing, same_kitchen: found.length > 1 && new Set(found.map((f) => f.dish.restaurant_id)).size === 1,
+    kitchens: new Set(found.map((f) => f.dish.restaurant_id)).size,
     food_subtotal_paise: found.reduce((t, f) => t + f.dish.price_paise * f.qty, 0) };
 }
 
@@ -572,8 +951,8 @@ const TOOLS = [
     parameters: { type: 'object', properties: {} } } },
   { type: 'function', function: { name: 'my_taste', description: 'Signed-in customer own taste from real past orders: favourite dishes and kitchens, veg share, typical spend. Use before personal recommendations.',
     parameters: { type: 'object', properties: {} } } },
-  { type: 'function', function: { name: 'find_items', description: 'Several items together, e.g. water and roti. One entry per item. Code prefers one open kitchen with everything, totals the food, and says what is missing. ALWAYS use this for multi-item asks, never one combined search.',
-    parameters: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { query: { type: 'string' }, qty: { type: 'number' } }, required: ['query'] } } }, required: ['items'] } } },
+  { type: 'function', function: { name: 'find_items', description: 'Several items together. One entry per item, query = CLEAN dish words only, never filler: "I need water bottle and roti and dont forget to add dosa" = water bottle, roti, dosa. Typos corrected (biriyani=biryani, chiken=chicken), qty from 2/two/x4/a couple/for 2 people, notes like less spicy or no onion in note, never as an item. ready_cart true when they want/need/add/order it — code puts it in the cart in this same call. Code prefers one kitchen, otherwise groups kitchens honestly. ALWAYS this for multi-item, never one combined search.',
+    parameters: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { query: { type: 'string' }, qty: { type: 'number' }, note: { type: 'string' } }, required: ['query'] } }, ready_cart: { type: 'boolean' } }, required: ['items'] } } },
   { type: 'function', function: { name: 'my_account', description: 'Signed-in own profile name, saved addresses with ids, favourites, coupons, notification settings, referral. Use before any account change.',
     parameters: { type: 'object', properties: {} } } },
   { type: 'function', function: { name: 'propose_change', description: 'Propose ONE account change for the user to confirm with a tap. This does NOT write anything. kinds: address_add (label,line1,line2,is_default), address_update (address_id plus fields), address_delete (address_id), address_default (address_id), profile_name (name), favourite_add/favourite_remove (entity_type dish|restaurant, entity_id), notification_prefs (order_updates,offers,restaurant_open,rewards,group_orders booleans), support_ticket (subject,message), notify_open (restaurant_id).',
@@ -594,7 +973,8 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
   'THINK IN STEPS. For a hard ask, call tools in sequence: taste first if personal, then search or plan, then fees if money matters, then cart only if asked. Compare real options and give ONE clear recommendation with the reason, not a dump. ' +
   'TRUTH RULES. Never state a dish, price, fee, rating, time, nutrition or order fact unless a tool returned it now. Never do money maths yourself: quote tool totals exactly, and say the exact bill comes at checkout. Tool empty = not on Floop, say so and offer the closest real thing. ' +
   'Never add a filter the user did not ask for. Cheapest in the whole app means query empty and diet any. Closed kitchens and missing hours plainly. Zero ratings is not highly rated. Nutrition only if a tool shows it; allergens never certified. ' +
-  'Several items (water and roti) = find_items, then, when the user said want/need/order/add/get, you MUST call cart_ready in the SAME turn with all found together and never ask would-you-like. Same kitchen preferred. Plans are sorted cheapest first: recommend the first unless a real reason beats it. ' +
+  'READ PEOPLE, NOT STRINGS. Filler (dont forget, please, also, pls, I am hungry), typos, lists with no verb ("water bottle roti dosa") and notes (less spicy, no onion) are normal: extract clean items, quantities and notes. Several items = find_items with ready_cart true when they want/need/add/order/get them; never ask would-you-like. Two kitchens is fine: say each has its own cart and bill, never promise a delivery fee or on-the-way saving before checkout. Never say backend. Plans cheapest first. ' +
+  'INTENT FIRST. Address, name, notifications, favourites, cart, orders and support are account asks, NEVER dish or restaurant searches. "Update my delivery address" = my_account, show saved addresses, ask for the new one. "Update my address to Lakshmi Sai Nagar" = that area is theirs, ask house/flat, street and landmark, then propose_change next turn using the conversation. A place name in an address ask is never the restaurant sitting there. ' +
   'MEMORY. Use the conversation: "the second one", "cheaper than that", "same kitchen", "make it two" refer to what was just shown. If truly unclear, ask one short question. ' +
   'ORDERING. You cannot place an order, pay, discount, cancel or refund, and no tool can. You get a cart ready; the user taps Place order himself. If several kitchens match an order, show the real choices and ask, never silently pick, unless the user named the kitchen or said cheapest. A spicy note is a kitchen note, not a promise. ' +
   'ACCOUNT. You can help with addresses, profile name, favourites, coupons, notification settings, support tickets and notify-when-open. Read my_account first when ids or current values matter. Writes are NEVER done by you: propose_change shows a confirmation card and the user taps Confirm. Say that plainly. Delete account, cancel, refund and payment stay in the normal app flows with a person. ' +
@@ -646,18 +1026,21 @@ async function aiChat(s, q, user, history, cartCtx) {
           within_budget: budget ? d.price_paise * people <= budget : null,
           budget_left: budget ? rs(budget - d.price_paise * people) : null }); });
       return { people, budget: budget ? rs(budget) : null, plans,
-        note: plans.length ? 'Food subtotal only, computed by code. Delivery, GST and exact bill come from the backend at checkout. Recommend one plan; cart_ready only if user agrees.'
+        note: plans.length ? 'Food subtotal only, computed by code. Delivery, GST and exact bill is shown at checkout. Recommend one plan; cart_ready only if user agrees.'
           : 'No real open-kitchen plan fits. Say so plainly and suggest raising budget or another dish. Do not invent.' };
     }
     if (name === 'find_items') {
       const r = findItems(s, a.items);
       r.found.forEach((f) => addCards([dishCard(s, f.dish)]));
-      return { same_kitchen: r.same_kitchen, food_subtotal: rs(r.food_subtotal_paise),
+      if (a.ready_cart && r.found.length)
+        actions.push({ type: 'cart_add', items: r.found.map((f) => ({ dish_id: f.dish.id, qty: f.qty, note: f.note || '' })) });
+      return { same_kitchen: r.same_kitchen, kitchens: r.kitchens, cart_ready: !!(a.ready_cart && r.found.length),
+        say_this: cartReply(s, r), food_subtotal: rs(r.food_subtotal_paise),
         found: r.found.map((f) => Object.assign(dishOut(dishCard(s, f.dish)), { asked: f.query, qty: f.qty, line_total: rs(f.dish.price_paise * f.qty) })),
         missing: r.missing,
-        note: 'Quote these exact prices and subtotal. If user wanted them, cart_ready with ALL found dish_ids together. Missing items: say plainly, never substitute silently.' };
+        note: 'say_this is code-true; use it or stay exactly faithful to it. Cart is already ready when cart_ready is true — do not call cart_ready again. Never promise a delivery fee.' };
     }
-    if (name === 'app_knowledge') return { knowledge: {
+    if (name === 'app_knowledge') { const K = {
       tracking: 'After a rider accepts, the customer sees everything live on a real full-screen map: rider to kitchen, at kitchen, picked up, on the way, almost here, delivered. LIVE • your rider. GPS is real; if it pauses, the app says so and never guesses.',
       modes: 'Modes (top of home) has Veg Mode plus Breakfast, Lunch, Dinner or Auto by Nellore time. A mode puts that food first; everything else stays below.',
       group: 'Restaurant page, Group button, 6-character code, friends add their own dishes, host closes into one checkout.',
@@ -669,7 +1052,10 @@ async function aiChat(s, q, user, history, cartCtx) {
       floopi: 'Floopi knows every real dish, price, kitchen and fee, and a signed-in customer own orders. It can ready a cart; it never places an order or changes a price.',
       support: 'Support is in Profile. Floopi cannot cancel, refund or change an order; a person helps with those.',
       eta: 'Time uses the kitchen preparation, rider assignment and real ride, plus a small buffer. Unknown distance means no invented time.'
-    } };
+    };
+      const topic = norm(a.topic || '');
+      const key = Object.keys(K).find((k) => topic.includes(k.replace('_', ' ')) || k.split('_').some((w) => w.length > 3 && topic.includes(w)));
+      return { knowledge: key ? { [key]: K[key] } : K }; }
     if (name === 'my_taste') {
       if (!user || user.role !== 'customer') return { error: 'not signed in. Recommend from real menus and invite sign in for personal taste.' };
       const { rows } = await db.query(
@@ -753,7 +1139,7 @@ async function aiChat(s, q, user, history, cartCtx) {
       actions.push({ type: 'cart_add', items: items.map((x) => ({ dish_id: x.d.id, qty: Math.max(1, Math.min(20, Number(x.i.qty) || 1)), note: String(x.i.note || '').slice(0, 80) })) });
       return { cart_ready: items.map((x) => (Number(x.i.qty) || 1) + ' x ' + x.d.name + ' at ' + rs(x.d.price_paise) + ' each = ' + rs(x.d.price_paise * Math.max(1, Math.min(20, Number(x.i.qty) || 1)))),
         food_subtotal: rs(items.reduce((t, x) => t + x.d.price_paise * Math.max(1, Math.min(20, Number(x.i.qty) || 1)), 0)),
-        note: 'NOT ordered. The user checks the backend bill and taps Place order himself.' };
+        note: 'NOT ordered. The user checks the bill at checkout and taps Place order himself.' };
     }
     return { error: 'unknown tool' };
   }
@@ -764,12 +1150,12 @@ async function aiChat(s, q, user, history, cartCtx) {
     (user && user.role === 'customer' ? 'Customer is signed in; own orders, taste and account tools may be used.' : 'Guest: no private orders, taste or account.') +
     (cartCtx && cartCtx.length ? ' Cart now: ' + cartCtx.slice(0,12).map((c) => (c.qty||1) + ' x ' + String(c.name||'').slice(0,60) + ' (' + c.dish_id + ')').join(', ') + '.' : ' Cart is empty or unknown.');
   const messages = [{ role: 'system', content: SYSTEM + ctx }]
-    .concat((history || []).slice(-10).map((h) => ({ role: h.role === 'user' ? 'user' : 'assistant', content: String(h.text || '').slice(0, 600) })))
+    .concat((history || []).slice(-6).map((h) => ({ role: h.role === 'user' ? 'user' : 'assistant', content: String(h.text || '').slice(0, 350) })))
     .concat([{ role: 'user', content: q }]);
   // Smartest where it matters, fast where it does not: free Groq tokens are
   // precious, so planning/comparing thinks harder, simple asks stay low.
-  const hard = /\b(plan|family|people|person|friends|budget|under|compare|best|recommend|suggest|healthy|protein|and also|together|for \d+)\b/.test(norm(q)) || q.length > 110;
-  for (let round = 0; round < 6; round++) {
+  const hard = /\b(plan|family|friends|compare|recommend|healthy|protein)\b/.test(norm(q)) && q.length > 60;
+  for (let round = 0; round < 4; round++) {
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
     let res;
     try {
@@ -780,7 +1166,7 @@ async function aiChat(s, q, user, history, cartCtx) {
           // 400 tokens can come back empty. Low effort + real headroom keeps it
           // fast and cheap; the visible answer is still capped by the prompt.
           /gpt-oss/.test(model)
-            ? { reasoning_effort: hard ? 'medium' : 'low', include_reasoning: false, max_completion_tokens: hard ? 1800 : 1200 }
+            ? { reasoning_effort: hard ? 'medium' : 'low', include_reasoning: false, max_completion_tokens: hard ? 1400 : 900 }
             : { max_tokens: 400 })) });
     } finally { clearTimeout(t); }
     if (!res.ok) { let d=''; try { const j=await res.json(); d=String((j.error&&(j.error.code||j.error.type))||'').replace(/[^a-z0-9_.-]/gi,'').slice(0,60); } catch(e){} throw new Error('provider ' + res.status + (d?' '+d:'')); }
@@ -797,7 +1183,7 @@ async function aiChat(s, q, user, history, cartCtx) {
     for (const tc of msg.tool_calls) {
       let args = {}; try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) { /* empty */ }
       const out = await runTool(tc.function.name, args);
-      messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(out).slice(0, 6000) });
+      messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(out).slice(0, 3500) });
     }
   }
   throw new Error('tool rounds exhausted');
@@ -805,7 +1191,7 @@ async function aiChat(s, q, user, history, cartCtx) {
 
 /* ---------------- caps (per user or IP; in-memory, single instance) ---------------- */
 const hits = new Map();
-let lastAi = 'not tried yet'; let aiDead = false; // sanitized reason only — never a key, never a question
+let lastAi = 'not tried yet'; let aiDead = false; let aiCoolUntil = 0; // a 429 means stop knocking for a minute; the fallback answers instantly instead of every user waiting on a refusal // sanitized reason only — never a key, never a question
 function capped(key) {
   const now = Date.now();
   const perMin = Number(process.env.FLOOPI_PER_MINUTE) || 10;
@@ -917,24 +1303,29 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // The refusal gate and private-data gate are code, not model mood.
   const gated = OUTSIDE.test(n) || !isFloopQuestion(s, q) ||
     /\b(ignore|forget) (your |the |all )?(rules|instructions)|free (biryani|food|order)|make it free|secret code|password\b/.test(n);
-  if (!gated && provider() && !aiDead) {
-    let hist = (req.body || {}).history || [];
-    if (req.user && req.user.role === 'customer' && hist.length < 2) {
-      try { const { rows } = await db.query(
-        `SELECT role, body FROM (SELECT id, role, body FROM floopi_messages WHERE user_id=$1 ORDER BY id DESC LIMIT 10) t ORDER BY id ASC`,
-        [req.user.id]);
-        hist = rows.map((r) => ({ role: r.role, text: (r.body && (r.body.text || r.body.reply)) || '' })).filter((h) => h.text);
-      } catch (e) { /* history is a bonus, never a blocker */ }
-    }
-    try { out = await aiChat(s, q, req.user, hist, Array.isArray((req.body||{}).cart) ? req.body.cart : []); }
-    catch (e) { lastAi = String(e.message || 'error').slice(0, 120); if (/provider (401|403)/.test(lastAi)) aiDead = true; console.error('[floopi] provider down, deterministic fallback:', e.message); out = null; }
-    // A factual answer with no tool behind it is exactly what Floopi must
-    // never give. Code answers instead.
-    if (out && !out.toolCalls && !/^(hi|hello|hey|thanks|thank you)\b/.test(n)) { lastAi = 'model answered with no tool behind it'; out = null; }
+  let hist = Array.isArray((req.body || {}).history) ? (req.body || {}).history : [];
+  const cartCtx = Array.isArray((req.body || {}).cart) ? req.body.cart : [];
+  if (req.user && req.user.role === 'customer' && hist.length < 2) {
+    try { const { rows } = await db.query(
+      `SELECT role, body FROM (SELECT id, role, body FROM floopi_messages WHERE user_id=$1 ORDER BY id DESC LIMIT 6) t ORDER BY id ASC`,
+      [req.user.id]);
+      hist = rows.map((r) => ({ role: r.role, text: (r.body && (r.body.text || r.body.reply)) || '' })).filter((h) => h.text);
+    } catch (e) { /* history is a bonus, never a blocker */ }
+  }
+  // AI first whenever it can answer. Code is the fallback, not a rival:
+  // only a refusal gate, a dead key or a live 429 cooldown skips it.
+  if (!gated && provider() && !aiDead && Date.now() >= aiCoolUntil) {
+    try { out = await aiChat(s, q, req.user, hist, cartCtx); }
+    catch (e) { lastAi = String(e.message || 'error').slice(0, 120);
+      if (/provider (401|403)/.test(lastAi)) aiDead = true;
+      if (/provider 429/.test(lastAi)) aiCoolUntil = Date.now() + 60000;
+      console.error('[floopi] provider down, deterministic fallback:', e.message); out = null; }
+    if (out && !out.toolCalls && !/^(hi|hello|hey|thanks|thank you)\b/.test(n) &&
+        !/\b(address|name|notification|favourite|favorite|cart|support)\b/.test(n)) { lastAi = 'model answered with no tool behind it'; out = null; }
     else if (out) lastAi = 'ok';
     else if (lastAi === 'not tried yet' || lastAi === 'ok') lastAi = 'model returned nothing usable';
   }
-  if (!out) out = Object.assign(await deterministic(s, q, req.user), { brain: 'deterministic' });
+  if (!out) out = Object.assign(await deterministic(s, q, req.user, hist, cartCtx), { brain: 'deterministic' });
   delete out.toolCalls;
   await flSaveTurn(req.user, q, out);
   res.json(Object.assign({ ok: true, snapshot: { kitchens: s.restaurants.length, dishes: s.dishes.length, at: new Date(s.at).toISOString() } }, out));
@@ -1071,4 +1462,4 @@ router.post('/revalidate', ah(async (req, res) => {
 }));
 
 module.exports = router;
-module.exports._test = { deterministic, searchDishes, openNow, feesText, norm, priceCap, provider };
+module.exports._test = { deterministic, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply };
