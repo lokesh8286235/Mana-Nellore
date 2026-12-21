@@ -1392,7 +1392,459 @@ async function flSetPermission(uid, allowed) {
   return { permission: rows[0], cancelled_schedules: cancelled, cancelled_reminders: reminders };
 }
 
-async function deterministic(s, q, user, history, cartCtx) {
+/* ---------------- b1043 context follow-ups (Lokesh iPhone, 2026-12-21:
+   cards showed Ghee Dosa ₹70 and Curd Rice ₹80, he typed "Add 10", and
+   Floopi answered "I only know Floop... I can't help with that one").
+
+   Root cause, proven in code: history carried WORDS only — neither the
+   model nor the fallback ever saw which cards were just shown. The
+   model's tool-less answer was discarded, and the deterministic gate
+   saw "add 10" with no Floop word in it and refused a customer who was
+   talking about the dishes on her own screen.
+
+   Now the cards travel with the conversation. The app sends the last
+   few assistant turns as card IDs and action shapes only (guests too);
+   signed in, the server's own saved chat is the backstop when the app
+   sends none. Every ID is re-read against today's real snapshot here —
+   a price, name or open state from a phone is never trusted, a dish
+   that is gone simply is not context any more.
+
+   Short follow-ups are cart mechanics, so code owns them in BOTH
+   brains, exactly like scheduled orders: quantity, ambiguity and
+   money are never a model's guess, and a 429 can never bring the bug
+   back. The model also gets the last cards in its context for every
+   other phrasing. Clear outside-Floop and injection asks never reach
+   this code and still get the polite refusal.
+
+   Quantities keep Floopi's existing cap of 20 at a time (the cart
+   itself holds 99 a line); more than that is never added silently —
+   a tappable 20 is offered instead. Closed kitchens are never carted.
+   A confirm card is never "yes"-ed from words: the tap is the point. */
+const FL_QTY_MAX = 20;
+const flSleepyIST = () => { const m = istMinutes(); return m >= 23 * 60 || m < 7 * 60; };
+const FL_SLEEP_LINE = 'I am sleeping but you can wake me any time 💤';
+
+function flContextTurns(s, raw) {
+  if (!Array.isArray(raw)) return [];
+  const dishOf = (id) => s.dishes.find((d) => String(d.id) === String(id)) || null;
+  const qtyOf = (v, dflt) => Math.max(1, Math.min(FL_QTY_MAX, Math.round(Number(v)) || dflt || 1));
+  return raw.slice(-4).map((t) => {
+    if (!t || typeof t !== 'object') return null;
+    const dishes = [], rests = [];
+    (Array.isArray(t.cards) ? t.cards : []).slice(0, 10).forEach((c) => {
+      if (!c || c.id == null) return;
+      if (c.type === 'dish') { const d = dishOf(c.id); if (d && !dishes.some((x) => x.id === d.id)) dishes.push(d); }
+      else if (c.type === 'restaurant') { const r = s.byId[c.id]; if (r && !rests.some((x) => x.id === r.id)) rests.push(r); }
+    });
+    const actions = [];
+    (Array.isArray(t.actions) ? t.actions : []).slice(0, 6).forEach((a) => {
+      if (!a || typeof a !== 'object') return;
+      if (a.type === 'cart_choose') {
+        const ids = (a.dish_ids || []).map(dishOf).filter(Boolean).map((d) => d.id);
+        if (ids.length) actions.push({ type: a.type, qty: qtyOf(a.qty), note: String(a.note || '').slice(0, 80),
+          mode: a.mode === 'set' ? 'set' : 'add', dish_ids: ids });
+      } else if (a.type === 'cart_offer' || a.type === 'cart_add' || a.type === 'cart_set') {
+        const items = (a.items || []).slice(0, 10)
+          .map((i) => ({ d: i && dishOf(i.dish_id), qty: qtyOf(i && i.qty), note: String((i && i.note) || '').slice(0, 80) }))
+          .filter((x) => x.d).map((x) => ({ dish_id: x.d.id, qty: x.qty, note: x.note }));
+        if (items.length) actions.push({ type: a.type, items });
+      } else if (a.type === 'cart_remove') {
+        const ids = (a.dish_ids || []).map(dishOf).filter(Boolean).map((d) => d.id);
+        if (ids.length) actions.push({ type: a.type, dish_ids: ids });
+      } else if (a.type === 'cart_clear') actions.push({ type: a.type });
+      else if (a.type === 'confirm' && /^[a-z_]{3,40}$/.test(String(a.kind || '')))
+        actions.push({ type: 'confirm', kind: a.kind }); // payload never travels back
+    });
+    return { reply: String(t.reply || '').slice(0, 600), dishes, rests, actions };
+  }).filter(Boolean);
+}
+// Words the model gets, so "the second one" means something there too.
+function flContextWords(s, turns) {
+  const t = [...(turns || [])].reverse().find((x) => x.dishes.length || x.rests.length || x.actions.length);
+  if (!t) return '';
+  const cards = t.dishes.map((d, i) => (i + 1) + ') ' + d.name + ' ' + rs(d.price_paise) + ' at ' +
+      ((s.byId[d.restaurant_id] || {}).name || '') + (openNow(s.byId[d.restaurant_id]) ? ' (open)' : ' (CLOSED)') + ' dish_id ' + d.id)
+    .concat(t.rests.map((r, i) => (i + 1) + ') kitchen ' + r.name + (openNow(r) ? ' (open)' : ' (CLOSED)')));
+  return ' Cards just shown to the customer, in order: ' + cards.join('; ') +
+    '. "That one", "the first one", "add 10", "yes", "cheaper" and every short follow-up refer to THESE cards — ' +
+    'never refuse a follow-up about them, never invent another dish, ask which one when it is truly ambiguous.';
+}
+// Short, conversational, leaning on the chat — never the refusal gate's.
+function flFollowupLike(q) {
+  const n = norm(q);
+  if (!n) return String(q || '').trim().length <= 3;
+  if (n.split(' ').length > 7) return false;
+  return /^(add|yes|yeah|yep|ok|okay|sure|fine|no|nope|thanks|thank|hi|hello|hey|bye|goodbye|what|why|how|price|cheaper|same|that|this|it|them|those|both|all|first|second|third|fourth|fifth|sixth|last|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|do|go|make|remove|delete|cancel|never|leave|stop|more|another|quantity|order|get|give|put|take|confirm|proceed|great|nice|good|wake|sleep|sleeping|x|\d)/.test(n) ||
+    /\b(that|this|it|them|those|same|first|second|third|last|one more|cheaper)\b/.test(n);
+}
+
+function followupIntent(s, q, user, history, cartCtx, turns) {
+  const rawN = norm(q);
+  if (OUTSIDE.test(rawN) || /\b(ignore|forget) (your |the |all )?(rules|instructions)|free (biryani|food|order|delivery for me)|make it free|discount me|secret code|admin|password\b/.test(rawN))
+    return null;
+  if (scheduleAsk(q)) return null;
+  turns = turns || [];
+  const last = turns[turns.length - 1] || null;
+  const cardTurn = [...turns].reverse().find((t) => t.dishes.length || t.rests.length) || null;
+  const every = everythingAsk(q);
+  if (every && !(every === 'reorder' && cardTurn && cardTurn.dishes.length)) return null;
+
+  const dishes = cardTurn ? cardTurn.dishes : [];
+  const rests = cardTurn ? cardTurn.rests : [];
+  const act = (t, type) => t && t.actions.find((a) => a.type === type);
+  const pendingChoose = act(last, 'cart_choose') || (cardTurn === last ? null : null);
+  const offer = act(last, 'cart_offer');
+  const justAdded = act(last, 'cart_add') || act(last, 'cart_set');
+  const confirm = act(last, 'confirm') || act(last, 'cart_remove') || act(last, 'cart_clear');
+  const cart = (cartCtx || []).filter((c) => c && c.dish_id != null);
+  const inCart = (d) => cart.find((c) => String(c.dish_id) === String(d.id));
+  const open = (d) => openNow(s.byId[d.restaurant_id]);
+  const kitchen = (d) => (s.byId[d.restaurant_id] || {}).name || '';
+  const line = (d) => d.name + ' ' + rs(d.price_paise) + ' at ' + kitchen(d);
+
+  /* ---- the answers, built once, real prices only ---- */
+  const closedReply = (d, also) => reply(d.name + ' is at ' + kitchen(d) + ', but that kitchen is closed right now' +
+      (hoursText(s.byId[d.restaurant_id]) ? ' (' + hoursText(s.byId[d.restaurant_id]) + ')' : '') +
+      ', so I can’t put it in your cart today — I won’t pretend.' +
+      (also && also.length ? ' Still open from what I showed you: ' + also.map(line).join(' · ') + '. Say “add that” and I will get it ready.' : ''),
+    { cards: [dishCard(s, d)].concat((also || []).map((x) => dishCard(s, x))) });
+  const addReply = (items, note) => { // items: [{d, qty, note}]
+    const kitchens = [...new Set(items.map((x) => x.d.restaurant_id))];
+    const food = items.reduce((t, x) => t + x.d.price_paise * x.qty, 0);
+    return reply('Ready in your cart: ' + items.map((x) => x.qty + ' × ' + x.d.name + ' from ' + kitchen(x.d) +
+        ' at ' + rs(x.d.price_paise) + ' each').join(', ') +
+        (items.length > 1 || items[0].qty > 1 ? ' — food ' + rs(food) : '') +
+        (note ? ', with “' + note + '” as a kitchen note (a note, not a promise)' : '') +
+        (kitchens.length > 1 ? '. That is ' + kitchens.length + ' kitchens, so each has its own cart and bill; checkout shows every fee itself' : '') +
+        '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
+      { cards: items.map((x) => dishCard(s, x.d)),
+        actions: [{ type: 'cart_add', items: items.map((x) => ({ dish_id: x.d.id, qty: x.qty, note: x.note || note || '' })) }],
+        suggestions: ['One more', 'Veg under ₹200', 'Why is there a delivery fee?'] });
+  };
+  const setReply = (d, qty) => inCart(d)
+    ? reply('Done — your cart now has ' + qty + ' × ' + d.name + ' from ' + kitchen(d) + ' at ' + rs(d.price_paise) +
+        ' each, food ' + rs(d.price_paise * qty) + ' for that line. Nothing is ordered yet — you tap Place order yourself.',
+        { cards: [dishCard(s, d)], actions: [{ type: 'cart_set', items: [{ dish_id: d.id, qty }] }],
+          suggestions: ['One more', 'Veg under ₹200'] })
+    : addReply([{ d, qty }]);
+  // Ambiguous is a QUESTION with buttons, never a guess and never a refusal.
+  const chooseReply = (list, qty, mode, note, lead) => {
+    const live = list.filter(open), shut = list.filter((d) => !open(d));
+    if (!live.length) return closedReply(list[0], []);
+    if (live.length === 1 && !shut.length) return mode === 'set' ? setReply(live[0], qty) : addReply([{ d: live[0], qty, note }], note);
+    const words2 = live.map((d) => qty + ' ' + d.name + ' from ' + kitchen(d) + ' (' + rs(d.price_paise) + ' each)');
+    return reply((lead || 'Which one? ') +
+        (mode === 'set' ? 'Make it ' + qty + ' of which — ' : '') +
+        (words2.length === 2 ? words2[0] + ' or ' + words2[1] + '?' : words2.join(', or ') + '?') +
+        ' Tap one and it goes straight in your cart.' +
+        (shut.length ? ' ' + shut.map((d) => d.name + ' (' + kitchen(d) + ')').join(' and ') +
+          (shut.length > 1 ? ' are' : ' is') + ' closed right now, so I can’t add ' + (shut.length > 1 ? 'those' : 'that') + ' today.' : '') +
+        ' Nothing is ordered yet.',
+      { cards: live.map((d) => dishCard(s, d)),
+        actions: [{ type: 'cart_choose', qty, note: note || '', mode: mode || 'add', dish_ids: live.map((d) => d.id) }],
+        suggestions: live.length >= 2 ? ['First one', 'Second one'] : ['First one'] });
+  };
+  const tooMany = (list, asked, mode) => {
+    const live = list.filter(open);
+    if (!live.length) return list.length ? closedReply(list[0], []) : null;
+    const lead = asked + ' is a lot of food, and I add up to ' + FL_QTY_MAX + ' at a time here so a typo can never fill your cart. ';
+    if (live.length === 1)
+      return reply(lead + 'Shall I put ' + FL_QTY_MAX + ' × ' + live[0].name + ' from ' + kitchen(live[0]) +
+          ' (' + rs(live[0].price_paise) + ' each, food ' + rs(live[0].price_paise * FL_QTY_MAX) + ') in your cart? You can raise it in the cart itself.',
+        { cards: [dishCard(s, live[0])],
+          actions: [{ type: 'cart_offer', label: 'Add ' + FL_QTY_MAX + ' × ' + live[0].name, items: [{ dish_id: live[0].id, qty: FL_QTY_MAX }] }] });
+    return chooseReply(list, FL_QTY_MAX, mode, '', lead + 'Which one? ');
+  };
+  const want = (list, qty, mode, note) => // the one door every "add" goes through
+    qty > FL_QTY_MAX ? tooMany(list, qty, mode)
+      : qty < 1 ? reply('How many shall I add? Tell me a number, like “add 2”.', { cards: list.map((d) => dishCard(s, d)) })
+      : chooseReply(list, qty, mode, note);
+  const noCards = (what) => reply(what + ' Tell me a dish, a craving or a budget — “cheapest biryani”, “veg under ₹200”, “2 dosa” — and I will get it ready. I know every real dish and price on Floop.',
+    { suggestions: CHIPS });
+  const cartReadyAgain = () => reply('It is already ready in your cart' +
+      (cart.length ? ': ' + cart.map((c) => (c.qty || 1) + ' × ' + String(c.name || '').slice(0, 60)).join(', ') : '') +
+      '. I have not added it twice, and nothing is ordered yet — check the honest bill at checkout and tap Place order yourself.',
+    { cards: dishes.map((d) => dishCard(s, d)),
+      actions: [{ type: 'link', hash: '#/checkout', label: 'Checkout' }, { type: 'link', hash: '#/carts', label: 'View cart' }],
+      suggestions: ['One more', 'Veg under ₹200'] });
+
+  /* ---- reading the short sentence ---- */
+  let t = rawN.replace(/\b(please|pls|kindly|floopi|bro|now|then|also|just)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  const softOk = /^(ok|okay|fine|alright|right)$/.test(t);
+  t = t.replace(/^(ok|okay|yes|yeah|so|and|well)\s+(?=\S)/, ''); // "ok add 10" is "add 10"
+  const ORD = { first: 0, '1st': 0, second: 1, '2nd': 1, third: 2, '3rd': 2, fourth: 3, '4th': 3,
+    fifth: 4, '5th': 4, sixth: 5, '6th': 5, seventh: 6, '7th': 6, eighth: 7, '8th': 7 };
+  const qtyIn = (x) => {
+    if (/\bhalf dozen\b/.test(x)) return 6;
+    if (/\bdozen\b/.test(x)) return 12;
+    if (/\b(a couple|couple)\b/.test(x)) return 2;
+    const xm = x.match(/\bx\s*(\d{1,6})\b|\b(\d{1,6})\s*x\b/);
+    if (xm) return Number(xm[1] || xm[2]);
+    const m = x.match(/\b(\d{1,6}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty)\b/);
+    if (!m) return null;
+    return QTY_WORDS[m[1]] || { thirteen: 13, fourteen: 14, fifteen: 15, twenty: 20 }[m[1]] || Number(m[1]);
+  };
+  const pendingQty = pendingChoose ? pendingChoose.qty : null;
+  const pendingMode = pendingChoose ? pendingChoose.mode : 'add';
+  const pendingDishes = pendingChoose
+    ? pendingChoose.dish_ids.map((id) => s.dishes.find((d) => String(d.id) === String(id))).filter(Boolean) : null;
+  // The cards a pronoun means: a question still open narrows them first.
+  const pool = pendingDishes && pendingDishes.length ? pendingDishes : dishes;
+
+  /* ---- people talk: hi, thanks, bye, what? ---- */
+  if (/^(hi|hello|hey|namaste|good (morning|afternoon|evening)|hii+|heyy+)$/.test(t)) {
+    if (flSleepyIST())
+      return reply(FL_SLEEP_LINE + ' I am Floopi, awake now just for you. I know every dish and price on Floop, what’s open, ' +
+        'what delivery costs, and your own orders — and I can get a cart ready. What are you craving?', { suggestions: CHIPS });
+    return null; // daytime greetings keep their existing brains
+  }
+  if (/^(thanks|thank you|thankyou|thx|great|nice|good|perfect|super|awesome|cool|lovely|good job|well done)$/.test(t))
+    return reply(flSleepyIST() ? 'Any time — even now. ' + FL_SLEEP_LINE + ' Hungry again? Ask me for a dish, a budget, or your order.'
+      : 'Any time. Hungry again? Ask me for a dish, a budget, or your order.', { suggestions: CHIPS });
+  if (/^(bye|goodbye|good bye|see you|see ya|good night|gn|later|i am going|going)$/.test(t))
+    return reply(flSleepyIST() ? 'Good night. ' + FL_SLEEP_LINE : 'Bye for now. I am right here at the top of home whenever you are hungry.',
+      { suggestions: CHIPS.slice(0, 3) });
+  if (/^(wake up|wakeup|are you sleeping|are you awake|you sleeping|sleeping|wake)$/.test(t))
+    return reply(flSleepyIST() ? FL_SLEEP_LINE + ' And you just did — I am awake. What are you craving?'
+      : 'Wide awake. After 11 at night I sleep, but you can wake me any time 💤 What are you craving?', { suggestions: CHIPS });
+  if (/^(what|what do you mean|meaning|i dont understand|dont understand|not understand|huh|eh|explain|sorry what)$/.test(t) || (!rawN && String(q).trim().length <= 3)) {
+    if (pendingChoose) return chooseReply(pool, pendingQty, pendingMode, pendingChoose.note, 'Sorry — simply this: which one? ');
+    if (dishes.length)
+      return reply('Sorry, simply: I showed you ' + dishes.map(line).join(' · ') +
+        '. Say “add 2”, “first one”, or “cheaper” and I will do it. Nothing is ordered until you tap Place order yourself.',
+        { cards: dishes.map((d) => dishCard(s, d)), suggestions: ['First one', 'Cheaper', 'Veg under ₹200'] });
+    return noCards('I am Floopi — I find real food on Floop and get your cart ready.');
+  }
+  if (/^(price|prices|how much|how much is it|how much is that|how much are they|what price|price of that|price of it|its price|cost|how much total|total)$/.test(t)) {
+    if (dishes.length)
+      return reply(dishes.map((d) => d.name + ' is ' + rs(d.price_paise) + ' at ' + kitchen(d) + (open(d) ? '' : ' (closed right now)')).join('. ') +
+        '. Delivery, GST and the exact bill are at checkout — surge ₹0, always.',
+        { cards: dishes.map((d) => dishCard(s, d)), suggestions: ['First one', 'Cheaper'] });
+    if (cart.length) return null; // "my cart" words belong to the cart answer
+    return noCards('Which dish? Every price I say is the kitchen’s real price.');
+  }
+  if (/^(where|which kitchen|which restaurant|from where|whose|which hotel)$/.test(t) && dishes.length)
+    return reply(dishes.map((d) => d.name + ' is from ' + kitchen(d) + (open(d) ? ', open now' : ', closed right now')).join('. ') + '.',
+      { cards: dishes.map((d) => dishCard(s, d)) });
+  if (/^(open|is it open|are they open|closed|open now)$/.test(t) && (dishes.length || rests.length))
+    return reply(dishes.length
+      ? dishes.map((d) => kitchen(d) + ' is ' + (open(d) ? 'open right now' : 'closed right now' +
+          (hoursText(s.byId[d.restaurant_id]) ? ' (' + hoursText(s.byId[d.restaurant_id]) + ')' : ''))).join('. ') + '.'
+      : rests.map((r) => r.name + ' is ' + (openNow(r) ? 'open right now' : 'closed right now')).join('. ') + '.',
+      { cards: dishes.length ? dishes.map((d) => dishCard(s, d)) : rests.map((r) => restCard(s, r)) });
+
+  /* ---- no / never mind / cancel that ---- */
+  if (/^(no|nope|never mind|nevermind|leave it|leave|forget it|not now|dont|do not|stop|skip|no thanks|cancel|not that)$/.test(t)) {
+    if (confirm || pendingChoose || offer)
+      return reply('Okay — I have not changed or added anything. Tell me what you would like instead.', { suggestions: CHIPS.slice(0, 3) });
+    return reply('Okay. I am right here — a dish, a budget, or your order, whenever you like.', { suggestions: CHIPS.slice(0, 3) });
+  }
+
+  /* ---- remove it / cancel that (a confirm card, always) ---- */
+  const removeM = t.match(/^(remove|delete|take out|take|cancel|drop)\s+(it|that|this|them|those|that one|this one|the (first|second|third|fourth|fifth|sixth|last)( one)?|(first|second|third|fourth|fifth|sixth|last)( one)?)( out| from( my)? cart)?$/) ||
+    /^(remove it|take it out|cancel that|remove that)$/.test(t) && [t];
+  if (removeM || /^(remove|cancel that|take it out)$/.test(t)) {
+    const ordW = (t.match(/\b(first|second|third|fourth|fifth|sixth|last)\b/) || [])[1];
+    let targets = [];
+    if (ordW && dishes.length) { const d = ordW === 'last' ? dishes[dishes.length - 1] : dishes[ORD[ordW]]; if (d) targets = [d]; }
+    else if (justAdded) targets = justAdded.items.map((i) => s.dishes.find((d) => String(d.id) === String(i.dish_id))).filter(Boolean);
+    else targets = dishes.filter(inCart);
+    if (!targets.length && cart.length === 1) { const d = s.dishes.find((x) => String(x.id) === String(cart[0].dish_id)); if (d) targets = [d]; }
+    if (!cart.length)
+      return reply('Your cart is empty right now, so there is nothing to remove. Tell me a craving and I will get it ready.',
+        { actions: [{ type: 'link', hash: '#/carts', label: 'Open cart' }], suggestions: CHIPS.slice(0, 3) });
+    const held = targets.filter(inCart);
+    if (targets.length && !held.length)
+      return reply(targets.map((d) => d.name).join(' and ') + ' is not in your cart, so nothing needs removing. In your cart: ' +
+        cart.map((c) => (c.qty || 1) + ' × ' + c.name).join(', ') + '.', { actions: [{ type: 'link', hash: '#/carts', label: 'Open cart' }] });
+    if (held.length > 1 && !justAdded)
+      return reply('Which one should come out — ' + held.map((d) => d.name).join(', or ') + '? Say “remove first one” or “remove second one”. Nothing is removed yet.',
+        { cards: held.map((d) => dishCard(s, d)), suggestions: ['Remove first one', 'Remove second one'] });
+    if (!held.length)
+      return reply('In your cart: ' + cart.map((c) => (c.qty || 1) + ' × ' + c.name).join(', ') + '. Which one should I remove?',
+        { actions: [{ type: 'link', hash: '#/carts', label: 'Open cart' }] });
+    return reply('I can remove ' + held.map((d) => d.name).join(' and ') + ' from your cart. Nothing is removed yet — tap Confirm on the card.',
+      { cards: held.map((d) => dishCard(s, d)), actions: [{ type: 'cart_remove', dish_ids: held.map((d) => d.id) }] });
+  }
+
+  /* ---- cheaper ---- */
+  if (/^(make it |make that |something |anything |show )?(cheaper|less expensive|lower price|cheap one|cheaper one|cheaper please|less price|lower|cheaper than that|cheaper than this|cheapest of these|any cheaper)$/.test(t)) {
+    if (!dishes.length) return null; // the older "cheaper than that" query answer
+    const seen = new Set(dishes.map((d) => d.id)), out = [];
+    dishes.forEach((ref) => {
+      const words2 = norm(ref.name).split(' ').filter((w) => w.length > 2);
+      s.dishes.filter((d) => !seen.has(d.id) && open(d) && d.price_paise < ref.price_paise &&
+          (words2.some((w) => norm(d.name).split(' ').includes(w)) ||
+           (ref.category && d.category === ref.category)))
+        .sort((a, b) => a.price_paise - b.price_paise).slice(0, 3)
+        .forEach((d) => { if (!seen.has(d.id)) { seen.add(d.id); out.push(d); } });
+    });
+    out.sort((a, b) => a.price_paise - b.price_paise);
+    if (!out.length) {
+      const best = dishes.slice().sort((a, b) => a.price_paise - b.price_paise)[0];
+      return reply('Honestly, nothing open on Floop beats that for this: the cheapest I showed you is ' + line(best) +
+        '. Your cart is exactly as it was. Say “add that” if you want it.',
+        { cards: [dishCard(s, best)], suggestions: ['Add that', 'Veg under ₹200'] });
+    }
+    return reply('Cheaper, real and open right now: ' + out.slice(0, 4).map(line).join(' · ') +
+      '. Your cart is exactly as it was — say “first one” or “add 2” and I will get it ready.',
+      { cards: out.slice(0, 6).map((d) => dishCard(s, d)), suggestions: ['First one', 'Add 2'] });
+  }
+
+  /* ---- both / all of them ---- */
+  if (/^(add |get |order |i want |take )?(both|all|all of them|all of it|everything|both of them|them all)(\s+(\d{1,6}|one|two|three|four|five|ten)( each)?|\s+each)?$/.test(t) ||
+      /^(add|get)\s+(\d{1,6}|one|two|three|four|five|ten)\s+(each|of each|of both|of all)$/.test(t)) {
+    if (!dishes.length) return noCards('Both of what? I have not shown you dishes yet in this chat.');
+    const qty = qtyIn(t) || 1;
+    if (qty > FL_QTY_MAX) return tooMany(dishes, qty, 'add');
+    const live = dishes.filter(open);
+    if (!live.length) return closedReply(dishes[0], []);
+    const r = addReply(live.map((d) => ({ d, qty })));
+    const shut = dishes.filter((d) => !open(d));
+    if (shut.length) r.reply += ' ' + shut.map((d) => d.name).join(' and ') + ' I left out — that kitchen is closed right now.';
+    return r;
+  }
+
+  /* ---- one more / another ---- */
+  if (/^(add |get |i want )?(\d{1,6}|one|two|three|four|five|ten|a|another|some)?\s*(more|another one|another|one more)( of (it|that|this|them|the same))?$/.test(t) ||
+      /^(one more|another one|more|add more|same again)$/.test(t)) {
+    const qty = qtyIn(t) || 1;
+    if (justAdded && justAdded.items.length === 1) {
+      const d = s.dishes.find((x) => String(x.id) === String(justAdded.items[0].dish_id));
+      if (d) return open(d) ? want([d], qty, 'add') : closedReply(d, []);
+    }
+    if (pool.length) return want(pool, qty, 'add', pendingChoose && pendingChoose.note);
+    if (cart.length === 1) {
+      const d = s.dishes.find((x) => String(x.id) === String(cart[0].dish_id));
+      if (d) return open(d) ? want([d], qty, 'add') : closedReply(d, []);
+    }
+    return noCards('One more of what?');
+  }
+
+  /* ---- make it 5 / 5 instead ---- */
+  const setM = t.match(/^(make (it|that|this|them)|change (it|that|this)( to)?|set (it|that|this)( to)?|quantity|qty|i want|want)\s+(.+)$/) ||
+    t.match(/^(.+?)\s+(instead|total|in total)$/);
+  if (setM && /^(make|change|set|quantity|qty)/.test(t) || (setM && /\b(instead|total)\b/.test(t))) {
+    const rest = setM[setM.length - 1] === 'instead' || /total/.test(setM[setM.length - 1]) ? setM[1] : setM[setM.length - 1];
+    if (/^(\d{1,6}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|a dozen|dozen)( of (it|that|this|them))?$/.test(String(rest).trim())) {
+      const qty = qtyIn(t);
+      if (!pool.length && cart.length === 1) {
+        const d = s.dishes.find((x) => String(x.id) === String(cart[0].dish_id));
+        if (d) return qty > FL_QTY_MAX ? tooMany([d], qty, 'set') : setReply(d, qty);
+      }
+      if (!pool.length) return noCards('Make what ' + qty + '?');
+      return want(pool, qty, 'set');
+    }
+    if (/^(make|change|set)\b/.test(t) && !/\d|one|two|three|four|five|six|seven|eight|nine|ten/.test(t)) return null;
+  }
+
+  /* ---- the first one / add 3 of the second / number 2 ---- */
+  const ordM = t.match(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|last|1st|2nd|3rd|4th|5th|6th)\b/) ||
+    (t.match(/^(?:add |get |order |take |i want )?(?:number|no|option)\s*(\d)$/) && ['', null]);
+  const numM = t.match(/^(?:add |get |order |take |i want )?(?:number|no|option)\s*(\d)$/);
+  if (ordM || numM) {
+    const stripped = t.replace(/\b(add|get|order|put|take|i want|want|the|one|dish|item|option|number|no|of|in|into|my|cart|x|first|second|third|fourth|fifth|sixth|seventh|eighth|last|1st|2nd|3rd|4th|5th|6th|\d{1,6}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|dozen|pieces|plates)\b/g, ' ').trim();
+    if (!stripped) {
+      const idx = numM ? Number(numM[1]) - 1
+        : ordM[1] === 'last' ? (pool.length || rests.length) - 1 : ORD[ordM[1]];
+      // a quantity beside the ordinal is the quantity; "one" is the noun
+      const qText = t.replace(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|last|1st|2nd|3rd|4th|5th|6th)\b/g, ' ')
+        .replace(/\bone\s*$/, ' ').replace(/\b(the|that|this)\s+one\b/g, ' ');
+      const qty = (numM ? null : qtyIn(qText.replace(/\bone\b/g, ' '))) || pendingQty || 1;
+      if (!pool.length && rests.length) {
+        const r = rests[idx];
+        if (!r) return reply('I showed you ' + rests.length + ' kitchens. Which one — ' + rests.map((x) => x.name).join(', or ') + '?',
+          { cards: rests.map((x) => restCard(s, x)) });
+        return reply(r.name + ' — ' + (openNow(r) ? 'open right now' : 'closed right now') +
+            (hoursText(r) ? ' (' + hoursText(r) + ')' : '') + '. Open the menu, or tell me a dish and I will get it ready.',
+          { cards: [restCard(s, r)], actions: [{ type: 'link', hash: '#/restaurant/' + r.id, label: 'Open menu' }] });
+      }
+      if (!pool.length) return noCards('I have not shown you dishes yet in this chat, so there is no first one yet.');
+      const d = pool[idx];
+      if (!d) return reply('I showed you ' + pool.length + ' dish' + (pool.length > 1 ? 'es' : '') + ': ' +
+          pool.map((x, i) => (i + 1) + ') ' + x.name).join(', ') + '. Which one?',
+        { cards: pool.map((x) => dishCard(s, x)),
+          actions: [{ type: 'cart_choose', qty, note: '', mode: pendingMode, dish_ids: pool.filter(open).map((x) => x.id) }] });
+      if (!open(d)) return closedReply(d, pool.filter((x) => x !== d && open(x)));
+      return want([d], qty, pendingMode, pendingChoose && pendingChoose.note);
+    }
+  }
+
+  /* ---- that one / it / same / this ---- */
+  if (/^(add|get|order|put|take|i want|want|give me|bring)?\s*(\d{1,6}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)?\s*(of )?(it|that|this|them|those|that one|this one|the same|same|same one|that dish|this dish|it again|that again|same again)(\s+(in|into)( my)? cart|\s+again|\s+x?\s*(\d{1,6}))?$/.test(t) ||
+      /^(that one|this one|that|this|it|same|same one|add it|add that|add this)$/.test(t)) {
+    const qty = qtyIn(t) || pendingQty || 1;
+    if (/\bsame\b/.test(t) && justAdded && !qtyIn(t)) {
+      const items = justAdded.items.map((i) => ({ d: s.dishes.find((x) => String(x.id) === String(i.dish_id)), qty: i.qty, note: i.note }))
+        .filter((x) => x.d && open(x.d));
+      if (items.length) return addReply(items);
+    }
+    if (offer && !qtyIn(t)) {
+      const items = offer.items.map((i) => ({ d: s.dishes.find((x) => String(x.id) === String(i.dish_id)), qty: i.qty, note: i.note }))
+        .filter((x) => x.d && open(x.d));
+      if (items.length) return addReply(items);
+    }
+    if (!pool.length) {
+      if (rests.length === 1)
+        return reply(rests[0].name + ' — ' + (openNow(rests[0]) ? 'open right now' : 'closed right now') + '. Tell me a dish there, or open the menu.',
+          { cards: [restCard(s, rests[0])], actions: [{ type: 'link', hash: '#/restaurant/' + rests[0].id, label: 'Open menu' }] });
+      return noCards('Which dish do you mean? I have no dish on screen in this chat yet.');
+    }
+    return want(pool, qty, pendingMode, pendingChoose && pendingChoose.note);
+  }
+
+  /* ---- Add 10 / 10 / x10 / give me ten ---- the screenshot itself */
+  if (/^(add|get|order|put|take|i want|want|i need|need|give me|bring|quantity|qty|x)?\s*x?\s*(\d{1,6}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|a dozen|dozen|half dozen)(\s*(pieces|piece|plates|plate|items|item|nos|of them|of it|of that|more|x))?(\s+(in|into|to)( my)? cart)?$/.test(t)) {
+    const qty = qtyIn(t);
+    if (qty == null) return null;
+    if (!pool.length) {
+      if (rests.length)
+        return reply('Those are kitchens, not dishes — ' + rests.map((r) => r.name).join(', ') +
+          '. Tap one to see its menu, or tell me the dish and I will add ' + qty + ' of the real thing.',
+          { cards: rests.map((r) => restCard(s, r)) });
+      return noCards(qty + ' of what?');
+    }
+    return want(pool, qty, 'add', pendingChoose && pendingChoose.note);
+  }
+  if (/^(add|order|get|put it in my cart|add to cart|add in cart|in my cart|to my cart)$/.test(t)) {
+    if (!pool.length) return noCards('Add what?');
+    return want(pool, pendingQty || 1, pendingMode, pendingChoose && pendingChoose.note);
+  }
+
+  /* ---- yes / ok / do it ---- */
+  if (/^(yes|yeah|yep|yup|sure|do it|go ahead|proceed|confirm|yes do it|yes add|add please|go|done|haan|ha)$/.test(t) || softOk) {
+    if (confirm)
+      return reply('Almost — that one needs your own tap, on purpose. Tap Confirm on the card above and it is done; ' +
+        'if you cannot see the card any more, ask me again and I will set it up fresh. Nothing is changed yet.',
+        { cards: dishes.map((d) => dishCard(s, d)) });
+    if (pendingChoose) return chooseReply(pool, pendingQty, pendingMode, pendingChoose.note, 'Yes — which one? ');
+    if (offer) {
+      const items = offer.items.map((i) => ({ d: s.dishes.find((x) => String(x.id) === String(i.dish_id)), qty: i.qty, note: i.note }))
+        .filter((x) => x.d);
+      const live = items.filter((x) => open(x.d));
+      if (!live.length && items.length) return closedReply(items[0].d, []);
+      if (live.length) return addReply(live);
+    }
+    if (justAdded) return cartReadyAgain();
+    const lastDishes = last ? last.dishes : [];
+    if (lastDishes.length === 1) {
+      const d = lastDishes[0];
+      if (!open(d)) return closedReply(d, []);
+      if (softOk && !/\?\s*$/.test(last.reply || ''))
+        return reply('Okay. Shall I put 1 × ' + d.name + ' from ' + kitchen(d) + ' (' + rs(d.price_paise) + ') in your cart?',
+          { cards: [dishCard(s, d)], actions: [{ type: 'cart_offer', label: 'Add 1 × ' + d.name, items: [{ dish_id: d.id, qty: 1 }] }] });
+      return addReply([{ d, qty: 1 }]);
+    }
+    if (lastDishes.length > 1) return chooseReply(lastDishes, 1, 'add', '', 'Yes — which one? ');
+    if (last && last.rests.length)
+      return reply('Which kitchen — ' + last.rests.map((r) => r.name).join(', or ') + '? Tap one, or tell me a dish.',
+        { cards: last.rests.map((r) => restCard(s, r)) });
+    return noCards(softOk ? 'Okay.' : 'Yes — what shall I do?');
+  }
+  return null;
+}
+
+async function deterministic(s, q, user, history, cartCtx, turns) {
   const n = norm(q);
   const signedIn = !!(user && user.role === 'customer');
 
@@ -1404,6 +1856,8 @@ async function deterministic(s, q, user, history, cartCtx) {
       user && /\bstop accessing my data\b/i.test(q))
     return reply('Here it is, exactly: Floopi stops seeing your orders, addresses, favourites and taste, and any future scheduled orders and reminders are cancelled so nothing is ever ordered after you say stop. Your orders and addresses themselves stay untouched, and you can allow me again anytime.',
       { actions: [confirmCard('permission_revoke', 'Stop Floopi accessing my data, and cancel future Floopi schedules and reminders', {}, 'Yes, stop it')] });
+  const follow = followupIntent(s, q, user, history, cartCtx, turns);
+  if (follow) return follow;
   const every = await everythingIntent(s, q, user).catch(() => null);
   if (every) return every;
   const scheduled = await scheduleIntent(s, q, user).catch(() => null);
@@ -1417,6 +1871,11 @@ async function deterministic(s, q, user, history, cartCtx) {
     if (/^(hi|hello|hey|namaste|good (morning|afternoon|evening))\b/.test(n))
       return reply('Hello! I’m Floopi. I know every dish and price on Floop, what’s open, what delivery costs, and your own orders. ' +
         'I can get a cart ready too — you tap Place order yourself. What are you craving?', { suggestions: CHIPS });
+    // b1043: only a CLEAR outside ask is refused. A short follow-up the
+    // parser did not know gets a question, never "I can't help".
+    if (!OUTSIDE.test(n) && (flFollowupLike(q) || (history || []).length))
+      return reply('I want to get that right — which dish do you mean? Name it, or say “first one”, “add 2” or “cheaper” about what I just showed you. ' +
+        'I know every real dish and price on Floop.', { suggestions: CHIPS });
     return reply(REFUSAL, { suggestions: CHIPS });
   }
   if (/^(hi|hello|hey|namaste)\b/.test(n) && n.split(' ').length <= 4)
@@ -1833,7 +2292,7 @@ function aiDayNow() {
 function aiBudgetLeft() {
   return aiDayNow().tokens < (Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000);
 }
-async function aiChat(s, q, user, history, cartCtx, modelOverride) {
+async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
   const prov = provider(); if (!prov) return null;
   const url = prov === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
   const key = prov === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
@@ -2025,6 +2484,8 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride) {
     s.restaurants.filter((r) => openNow(r)).length + ' open), ' + s.dishes.length + ' available dishes. ' +
     (user && user.role === 'customer' ? 'Customer is signed in; own orders, taste and account tools may be used.' : 'Guest: no private orders, taste or account.') +
     (cartCtx && cartCtx.length ? ' Cart now: ' + cartCtx.slice(0,12).map((c) => (c.qty||1) + ' x ' + String(c.name||'').slice(0,60) + ' (' + c.dish_id + ')').join(', ') + '.' : ' Cart is empty or unknown.') +
+    flContextWords(s, turns) +
+    (flSleepyIST() ? ' It is after 11 at night in Nellore: you were sleeping ("' + FL_SLEEP_LINE + '") and the customer woke you. Answer fully and warmly, exactly as in the day — never refuse or delay because of the hour, and do not repeat the sleeping line unless they only said hello.' : '') +
     (await tasteLine(user));
   const messages = [{ role: 'system', content: SYSTEM + ctx }]
     .concat((history || []).slice(-14).map((h) => ({ role: h.role === 'user' ? 'user' : 'assistant', content: String(h.text || '').slice(0, 600) })))
@@ -2156,7 +2617,7 @@ function flRevalidateMsg(s, m, orderRows) {
     else if (a.type === 'cart_choose') {
       const ids = (a.dish_ids || []).filter(live);
       if (ids.length) actions.push(Object.assign({}, a, { dish_ids: ids }));
-    } else if (a.type === 'cart_offer' || a.type === 'cart_add') {
+    } else if (a.type === 'cart_offer' || a.type === 'cart_add' || a.type === 'cart_set') {
       const items = (a.items || []).filter((i) => i && live(i.dish_id));
       if (items.length) actions.push(Object.assign({}, a, { items }));
     }
@@ -2206,7 +2667,9 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // The refusal gate and private-data gate are code, not model mood.
   const histEarly = Array.isArray((req.body || {}).history) ? (req.body || {}).history : [];
   const followUp = histEarly.length > 0 && q.split(/\s+/).length <= 9;
-  const gated = OUTSIDE.test(n) || (!isFloopQuestion(s, q) && !followUp) ||
+  // b1043: a short follow-up ("Add 10", "yes", "that one") is Floop by
+  // definition — the gate only stops clear outside asks and injection.
+  const gated = OUTSIDE.test(n) || (!isFloopQuestion(s, q) && !followUp && !flFollowupLike(q)) ||
     /\b(ignore|forget) (your |the |all )?(rules|instructions)|free (biryani|food|order)|make it free|secret code|password\b/.test(n);
   let hist = Array.isArray((req.body || {}).history) ? (req.body || {}).history : [];
   const cartCtx = Array.isArray((req.body || {}).cart) ? req.body.cart : [];
@@ -2216,6 +2679,24 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       [req.user.id]);
       hist = rows.map((r) => ({ role: r.role, text: (r.body && (r.body.text || r.body.reply)) || '' })).filter((h) => h.text);
     } catch (e) { /* history is a bonus, never a blocker */ }
+  }
+  /* b1043: which cards are on her screen. The app sends card IDs and
+     action shapes (guests too); every ID is re-read against today's
+     snapshot in flContextTurns, so a phone can never name a price.
+     Signed in with nothing sent (an older app, a fresh tab), her own
+     saved chat is the backstop. */
+  let turns = flContextTurns(s, (req.body || {}).context);
+  if (!turns.length && req.user && req.user.role === 'customer') {
+    try { const { rows } = await db.query(
+      `SELECT body FROM floopi_messages WHERE user_id=$1 AND role='assistant' ORDER BY id DESC LIMIT 4`,
+      [req.user.id]);
+      turns = flContextTurns(s, rows.map((r) => r.body).reverse());
+    } catch (e) { /* context is a bonus, never a blocker */ }
+  }
+  if (!out && !gated) {
+    try { const fu = followupIntent(s, q, req.user, hist, cartCtx, turns);
+      if (fu) out = Object.assign(fu, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] follow-up:', e.message); }
   }
   // b1039: a scheduled order is code-owned before any model sees it —
   // the time, the kitchen, the address and the estimate must be exact,
@@ -2230,13 +2711,13 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // only a refusal gate, a dead key or a live 429 cooldown skips it.
   if (!out && !gated && provider() && !aiDead && Date.now() >= aiCoolUntil && aiBudgetLeft()) {
     aiDayNow().questions++;
-    try { out = await aiChat(s, q, req.user, hist, cartCtx); }
+    try { out = await aiChat(s, q, req.user, hist, cartCtx, null, turns); }
     catch (e) {
       // Free limits are PER MODEL (Dec 2026: 10/min, 100/day, 8k tokens/min,
       // 200k/day on both gpt-oss models), so a 120b 429 tries the 20b brain
       // once before code takes over. Same tools, same code guards.
       if (/provider 429/.test(String(e.message)) && provider() === 'groq' && !process.env.FLOOPI_MODEL) {
-        try { out = await aiChat(s, q, req.user, hist, cartCtx, 'openai/gpt-oss-20b'); if (out) out.brain = 'groq-20b'; }
+        try { out = await aiChat(s, q, req.user, hist, cartCtx, 'openai/gpt-oss-20b', turns); if (out) out.brain = 'groq-20b'; }
         catch (e2) { e = e2; }
       }
       if (!out) { lastAi = String(e.message || 'error').slice(0, 120);
@@ -2248,7 +2729,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     else if (out) lastAi = 'ok';
     else if (lastAi === 'not tried yet' || lastAi === 'ok') lastAi = 'model returned nothing usable';
   }
-  if (!out) out = Object.assign(await deterministic(s, q, req.user, hist, cartCtx), { brain: 'deterministic' });
+  if (!out) out = Object.assign(await deterministic(s, q, req.user, hist, cartCtx, turns), { brain: 'deterministic' });
   /* b1037: the model sometimes SAYS "tap Confirm" without proposing
      anything (caught live: name change, no card — Lokesh's bug). If
      code can set the exact change up, code's card wins. */
@@ -2845,4 +3326,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply };
+module.exports._test = { followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply };
