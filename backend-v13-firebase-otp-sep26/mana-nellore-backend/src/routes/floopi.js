@@ -170,7 +170,7 @@ function scoreDish(s, d, ws) {
 }
 function queryWords(q) {
   return words(q).filter((w) => w.length > 2 && !STOP.has(w) && !/^\d+(\.\d+)?$/.test(w) &&
-    !['veg', 'vegetarian', 'nonveg', 'non', 'spicy', 'less', 'rupees', 'rs', 'full', 'meal'].includes(w));
+    !['veg','vegetarian','nonveg','non','spicy','less','rupees','rs','full','meal','dinner','lunch','breakfast','ready','family','people','person','friends','plan','combo','light','heavy','something','absolute','wallet','hungry'].includes(w));
 }
 function searchDishes(s, q, opts) {
   opts = opts || {};
@@ -682,7 +682,7 @@ async function aiChat(s, q, user, history) {
     const msg = data.choices && data.choices[0] && data.choices[0].message;
     if (!msg) throw new Error('provider empty');
     if (!msg.tool_calls || !msg.tool_calls.length) {
-      const text = String(msg.content || '').trim();
+      const text = String(msg.content || '').replace(/\*\*/g, '').replace(/^#+\s*/gm, '').trim();
       return text ? { reply: text, cards: cards.slice(0, 8), actions, suggestions: CHIPS.slice(0, 3), brain: prov, toolCalls } : null;
     }
     // Echo back only the standard fields — gpt-oss also returns a reasoning
