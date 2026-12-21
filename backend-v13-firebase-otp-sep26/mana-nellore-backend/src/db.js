@@ -438,6 +438,18 @@ async function migrate() {
     PRIMARY KEY (user_id, key)
   )`);
 
+  // b1033 Floopi remembered chat (Lokesh 2026-12-21): one row per message
+  // the server itself answered for a signed-in customer, capped at the last
+  // 100 in the route, deleted with the account. Additive and idempotent.
+  await q(`CREATE TABLE IF NOT EXISTS floopi_messages (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role text NOT NULL CHECK (role IN ('user','assistant')),
+    body jsonb NOT NULL DEFAULT '{}',
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`);
+  await q('CREATE INDEX IF NOT EXISTS idx_floopi_messages_user ON floopi_messages(user_id, id)');
+
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});

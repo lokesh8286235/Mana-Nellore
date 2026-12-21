@@ -21,7 +21,7 @@
 // English only. Outside Floop: one polite line back to food.
 const express = require('express');
 const db = require('../db');
-const { ah, optionalAuth } = require('../middleware/auth');
+const { ah, optionalAuth, authenticate } = require('../middleware/auth');
 const { loadPricingConfig } = require('../lib/pricing');
 
 const router = express.Router();
@@ -617,6 +617,80 @@ function capped(key) {
   return null;
 }
 
+/* ---------------- remembered chat (Lokesh 2026-12-21: "If i gone back
+   its instantly remove all my chat") ----------------
+   Signed-in customers: the server itself saves each turn it answered
+   (the app never uploads history, so nothing can be forged), last 100
+   messages, own account only, cleared on demand. Restored cards are
+   REVALIDATED against today's snapshot before they leave here: a dish
+   that changed price shows today's price, a dish that is gone says so
+   and carries no ADD, an order card shows the order's status now.
+   Guests keep their chat on their own device only and use /revalidate
+   for the same honesty. Chat text is never logged. */
+const FL_CAP = 100;
+async function flSaveTurn(user, q, out) {
+  if (!user || user.role !== 'customer' || !user.id) return;
+  try {
+    await db.query('INSERT INTO floopi_messages (user_id, role, body) VALUES ($1, $2, $3)',
+      [user.id, 'user', JSON.stringify({ text: q })]);
+    await db.query('INSERT INTO floopi_messages (user_id, role, body) VALUES ($1, $2, $3)',
+      [user.id, 'assistant', JSON.stringify({
+        reply: out.reply || '', cards: out.cards || [],
+        actions: out.actions || [], suggestions: out.suggestions || []
+      })]);
+    await db.query(
+      `DELETE FROM floopi_messages WHERE user_id = $1 AND id NOT IN
+         (SELECT id FROM floopi_messages WHERE user_id = $1 ORDER BY id DESC LIMIT $2)`,
+      [user.id, FL_CAP]);
+  } catch (e) { console.error('[floopi] history save failed:', e.message); }
+}
+function flFreshDish(s, id) {
+  const d = s.dishes.find((x) => x.id === id);
+  return d ? dishCard(s, d) : null;
+}
+function flFreshRest(s, id) {
+  const r = s.byId[id];
+  return r ? restCard(s, r) : null;
+}
+// One stored assistant message, made true again. orderRows: own orders by id.
+function flRevalidateMsg(s, m, orderRows) {
+  if (m.role !== 'assistant') return m;
+  const cards = [];
+  (m.cards || []).forEach((c) => {
+    if (!c || !c.id) return;
+    if (c.type === 'dish') {
+      const f = flFreshDish(s, c.id);
+      cards.push(f || { type: 'dish', id: c.id, name: c.name || '', veg: !!c.veg,
+        image_url: c.image_url || null, restaurant_id: c.restaurant_id || null,
+        restaurant_name: c.restaurant_name || '', unavailable: true, available: false });
+    } else if (c.type === 'restaurant') {
+      const f = flFreshRest(s, c.id);
+      cards.push(f || { type: 'restaurant', id: c.id, name: c.name || '',
+        image_url: c.image_url || null, unavailable: true });
+    } else if (c.type === 'order') {
+      const o = orderRows && orderRows[c.id];
+      if (o) cards.push({ type: 'order', id: o.id, order_number: o.order_number, status: o.status,
+        status_words: STATUS_WORDS[o.status] || o.status, restaurant_name: o.restaurant_name,
+        rider_name: o.rider_name || null, total_paise: o.total_paise, items: (o.items || []).map((i) => ({ name: i.name, qty: i.qty })) });
+      // An order we cannot find under this account is dropped, never shown stale.
+    }
+  });
+  const live = (id) => !!flFreshDish(s, id);
+  const actions = [];
+  (m.actions || []).forEach((a) => {
+    if (!a) return;
+    if (a.type === 'link' && /^#\//.test(String(a.hash || ''))) actions.push(a);
+    else if (a.type === 'cart_choose') {
+      const ids = (a.dish_ids || []).filter(live);
+      if (ids.length) actions.push(Object.assign({}, a, { dish_ids: ids }));
+    } else if (a.type === 'cart_offer' || a.type === 'cart_add') {
+      const items = (a.items || []).filter((i) => i && live(i.dish_id));
+      if (items.length) actions.push(Object.assign({}, a, { items }));
+    }
+  });
+  return Object.assign({}, m, { cards, actions });
+}
+
 /* ---------------- routes ---------------- */
 router.get('/status', ah(async (req, res) => {
   const s = await loadSnapshot();
@@ -651,7 +725,62 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   }
   if (!out) out = Object.assign(await deterministic(s, q, req.user), { brain: 'deterministic' });
   delete out.toolCalls;
+  await flSaveTurn(req.user, q, out);
   res.json(Object.assign({ ok: true, snapshot: { kitchens: s.restaurants.length, dishes: s.dishes.length, at: new Date(s.at).toISOString() } }, out));
+}));
+
+
+// Own remembered chat only (auth, customer), cards revalidated to today.
+router.get('/history', authenticate, ah(async (req, res) => {
+  if (req.user.role !== 'customer') return res.json({ ok: true, messages: [] });
+  const { rows } = await db.query(
+    `SELECT role, body, created_at FROM (
+       SELECT id, role, body, created_at FROM floopi_messages
+        WHERE user_id = $1 ORDER BY id DESC LIMIT $2) t ORDER BY id ASC`,
+    [req.user.id, FL_CAP]);
+  let msgs = rows.map((r) => Object.assign({ role: r.role, at: r.created_at }, r.body || {}));
+  if (msgs.length) {
+    const s = await loadSnapshot();
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const oids = [];
+    msgs.forEach((m) => (m.cards || []).forEach((c) => {
+      if (c && c.type === 'order' && uuid.test(String(c.id || ''))) oids.push(c.id);
+    }));
+    const orderRows = {};
+    if (oids.length) {
+      const o = await db.query(
+        `SELECT o.id, o.order_number, o.status, o.total_paise, r.name AS restaurant_name,
+                ru.name AS rider_name,
+                COALESCE((SELECT json_agg(json_build_object('name',oi.name_snapshot,'qty',oi.qty))
+                            FROM order_items oi WHERE oi.order_id = o.id), '[]') AS items
+           FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+           LEFT JOIN riders rd ON rd.id = o.rider_id LEFT JOIN users ru ON ru.id = rd.user_id
+          WHERE o.customer_id = $1 AND o.id = ANY($2::uuid[])`,
+        [req.user.id, oids]);
+      o.rows.forEach((x) => { orderRows[x.id] = x; });
+    }
+    msgs = msgs.map((m) => flRevalidateMsg(s, m, orderRows));
+  }
+  res.json({ ok: true, messages: msgs, cap: FL_CAP });
+}));
+
+// Clear means clear: this account's rows are deleted, not hidden.
+router.delete('/history', authenticate, ah(async (req, res) => {
+  await db.query('DELETE FROM floopi_messages WHERE user_id = $1', [req.user.id]);
+  res.json({ ok: true, cleared: true });
+}));
+
+// Guests keep chat on their own device; this makes its cards true again
+// (today's price / open state, or null = not available right now).
+// Public menu data only — the same snapshot every guest already sees.
+router.post('/revalidate', ah(async (req, res) => {
+  const b = req.body || {};
+  const ids = (a) => (Array.isArray(a) ? a : []).filter((x) => typeof x === 'string').slice(0, 120);
+  const s = await loadSnapshot();
+  const dishes = {}, restaurants = {};
+  ids(b.dish_ids).forEach((id) => { dishes[id] = flFreshDish(s, id); });
+  ids(b.restaurant_ids).forEach((id) => { restaurants[id] = flFreshRest(s, id); });
+  res.json({ ok: true, dishes, restaurants });
 }));
 
 module.exports = router;
