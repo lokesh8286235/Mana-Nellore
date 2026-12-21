@@ -23,6 +23,7 @@ const express = require('express');
 const db = require('../db');
 const { ah, optionalAuth, authenticate } = require('../middleware/auth');
 const { loadPricingConfig } = require('../lib/pricing');
+const sched = require('../lib/scheduled-orders');
 
 const router = express.Router();
 
@@ -850,15 +851,492 @@ if (/\b(timings?|hours|when do kitchens|opening hours)\b/.test(n) && !matchResta
       { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
   if (/\b(start|create|make) a group\b|\bgroup order with\b/.test(n))
     return reply('Group orders start on the restaurant page: tap Group, share the 6-character code, everyone adds their own dishes, and the host closes it into one checkout. Tell me the kitchen and I will take you there.');
-  if (/\b(schedule|later today|order for (7|8|9|tonight)|pre order|preorder)\b/.test(n) && /\b(order|schedule|pre)/.test(n))
-    return reply('Scheduling lives at checkout, where the kitchen’s real slots are shown — I will not promise a slot in chat. Get the cart ready with me, then choose the time at checkout.',
-      { actions: [{ type: 'link', hash: '#/cart', label: 'Open cart' }] });
   if (/\b(tip|cutlery|for someone else|gift order|apply coupon|use my coupon)\b/.test(n))
     return reply('Tip, cutlery, ordering for someone else and coupons are all at checkout, on the exact bill they change — safer there than in chat. Your best coupon is offered on the bill itself.',
       { actions: [{ type: 'link', hash: '#/cart', label: 'Open cart' }] });
   if (/\b(scratch) (my|the) (card|coupon)\b/.test(n))
     return reply('Scratching is the fun part — it happens on the golden ticket in your passport, not in chat. Profile, then Your passport.',
       { actions: [{ type: 'link', hash: '#/profile', label: 'Your passport' }] });
+  return null;
+}
+
+/* ---------------- scheduled orders (Lokesh 2026-12-21: "if a user wants
+   to order roti @10:00pm can floopi make it" / "if resturant opened @10
+   order me a roti @10:00") ----------------
+   Code owns every part that matters: the time (Nellore IST, in
+   lib/scheduled-orders), the real dish and kitchen, the saved address,
+   the estimated total from the shared pricing engine. The user
+   pre-confirms ONE exact card; the scheduler rechecks open/available/
+   price at that minute and places through real checkout, or does not
+   order and says why. One-time only, cash on delivery, one kitchen. */
+function scheduleAsk(q) {
+  const t = ' ' + String(q || '').toLowerCase() + ' ';
+  if (/\b(pause|hold)\b/.test(t) && /\b(schedul|daily|weekly|every|repeat)\b/.test(t)) return 'pause';
+  if (/\b(resume|restart|continue)\b/.test(t) && /\b(schedul|daily|weekly|every|repeat)\b/.test(t)) return 'resume';
+  if (/\bcancel\b/.test(t) && (/\bschedul/.test(t) || /\b(daily|weekly|every day|repeat)\b/.test(t) || sched.parseScheduleTime(q))) return 'cancel';
+  if (/\b(what|show|list|see|my|any)\b[^.?!]*\bscheduled\b/.test(t) ||
+      /\bscheduled orders?\b/.test(t) && !/\b(cancel|schedule me|schedule a|schedule \d)\b/.test(t)) return 'list';
+  if (/\b(yes|ok|okay|fine|go ahead)\b[^.?!]*\b(new price|that price|order it)\b/.test(t) ||
+      /\border at the new price\b/.test(t)) return 'price';
+  if (/\b(schedul(e|ed|ing)?|scheduel|scedule|schdule)\b/.test(t)) return 'create';
+  if (/\b(every day|daily|everyday|weekly|every week|every (monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/.test(t) && /\b(order|send|deliver|bring|get)\b/.test(t)) return 'create';
+  if (/\b(order|send|deliver|bring|get me|buy)\b/.test(t) && sched.parseScheduleTime(q)) return 'create';
+  if (/\bif\b[^.?!]*\b(open|opened|opens)\b/.test(t) && /\border\b/.test(t)) return 'create';
+  return null;
+}
+function cleanScheduleText(q) {
+  let t = ' ' + String(q || '').toLowerCase().replace(/[’']/g, '') + ' ';
+  // "if the restaurant is open at 10, order a roti at 10" — the condition
+  // is the whole point of the feature, not a dish. Keep what follows the
+  // last ordering verb when a condition leads.
+  if (/\bif\b/.test(t) && /\b(open|opened|opens)\b/.test(t)) {
+    const verbs = [...t.matchAll(/\b(order|schedule|send|deliver|bring)\b/g)];
+    if (verbs.length) t = ' ' + t.slice(verbs[verbs.length - 1].index) + ' ';
+  }
+  t = t.replace(/\b(?:in|after)\s+\d{1,3}\s*(minutes?|mins?|hours?|hrs?)\b/g, ' ')
+    .replace(/(?:\b(?:at|for|by|around)\s*|@\s*)\d{1,2}(?:[:.]\d{2})?\s*(am|pm|o\s*clock)?\b/g, ' ')
+    .replace(/\b\d{1,2}(?:[:.]\d{2})?\s*(am|pm)\b/g, ' ')
+    .replace(/\b\d{1,2}:\d{2}\b/g, ' ')
+    .replace(/\b(?:at|for)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(am|pm|o\s*clock)?\b/g, ' ')
+    .replace(/\b(schedule|scheduled|scheduling|scheduel|scedule|schdule|tonight|tomorrow|today|later|every day|daily|everyday|repeat|weekly|every|days|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night|if|open|opened|opens|restaurant|resturant|kitchen|is|are|the|please|pls|can you|could you|floopi|make it|do it)\b/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+  return t;
+}
+async function myScheduled(userId, statuses) {
+  const { rows } = await db.query(
+    `SELECT s.*, r.name AS live_restaurant_name,
+            a.label AS address_label, a.line1 AS address_line1,
+            o.order_number
+       FROM scheduled_orders s
+       LEFT JOIN restaurants r ON r.id = s.restaurant_id
+       LEFT JOIN addresses a ON a.id = s.address_id
+       LEFT JOIN orders o ON o.id = s.order_id
+      WHERE s.user_id = $1 AND s.status = ANY($2)
+      ORDER BY s.scheduled_for ASC LIMIT 20`,
+    [userId, statuses || ['pending', 'placing', 'price_ask']]);
+  return rows;
+}
+const scheduledWords = (r) => (r.repeat_rule ? (r.repeat_rule === 'daily' ? 'Every day, ' + sched.fmtTimeIST(r.scheduled_for) + ' (next ' + sched.fmtWhenIST(r.scheduled_for) + ')' : 'Every week, ' + sched.fmtWhenIST(r.scheduled_for)) + (r.status === 'paused' ? ' — paused' : '') : sched.fmtWhenIST(r.scheduled_for)) + ' — ' +
+  sched.itemsWords(r.items) + ' from ' + (r.live_restaurant_name || r.restaurant_name || 'the kitchen') +
+  ', about ' + rs(r.status === 'price_ask' && r.new_total_paise ? r.new_total_paise : r.estimated_total_paise) +
+  ', cash on delivery' + (r.status === 'price_ask' ? ' (price went up — waiting for your yes)' : '');
+
+async function scheduleIntent(s, q, user) {
+  const ask = scheduleAsk(q);
+  if (!ask) return null;
+  const signedIn = !!(user && user.role === 'customer');
+  const how = 'Yes, I can do that properly: tell me the food and the time — “order me a roti at 10:00 PM” — ' +
+    'and I will show one exact card to confirm. At that minute I recheck the kitchen is open, the food is ' +
+    'available and the price, then order it cash on delivery. If they are closed, I do not order and I tell you.';
+  if (!signedIn)
+    return reply(how + ' It needs your account and a saved address, so sign in with your mobile number first and ask me again.',
+      { actions: [{ type: 'link', hash: '#/login', label: 'Sign in' }] });
+
+  if (ask === 'list') {
+    const rows = await myScheduled(user.id, ['pending','placing','price_ask','paused']).catch(() => []);
+    if (!rows.length) return reply('Nothing is scheduled right now. ' + how,
+      { suggestions: ['Order me a roti at 10:00 PM', 'Cheapest biryani', 'Where is my order?'] });
+    return reply('Scheduled for you: ' + rows.map(scheduledWords).join(' · ') +
+      '. Cancel any of them before its time, here or in Orders.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }],
+        suggestions: ['Cancel my scheduled order', 'Cheapest biryani'] });
+  }
+  if (ask === 'price') {
+    const rows = (await myScheduled(user.id, ['price_ask']).catch(() => []))
+      .filter((r) => !r.price_ask_until || new Date(r.price_ask_until) > new Date());
+    if (!rows.length) return reply('No scheduled order is waiting on a price from you right now. Nothing is ordered.');
+    const r = rows[0];
+    return reply('Here it is exactly: ' + scheduledWords(r) + '. Tap Confirm and I will order it now at ' +
+      rs(r.new_total_paise) + ' — or leave it and it expires, nothing charged.',
+      { actions: [confirmCard('scheduled_price_accept',
+          'Order now: ' + sched.itemsWords(r.items) + ' from ' + (r.live_restaurant_name || r.restaurant_name) +
+          ' · ' + rs(r.new_total_paise) + ' · cash on delivery',
+          { scheduled_order_id: r.id }, 'Yes, order it')] });
+  }
+  if (ask === 'cancel') {
+    const rows = await myScheduled(user.id, ['pending', 'price_ask']).catch(() => []);
+    if (!rows.length) return reply('You have no scheduled order waiting, so there is nothing to cancel. Nothing was charged.');
+    const food = cleanScheduleText(q).replace(/\b(cancel|my|scheduled|order)\b/g, '').trim();
+    let hits = rows;
+    const hm2 = String(q).toLowerCase().match(/\b(\d{1,2})(?:[:.]\d{2})?\s*(am|pm)\b/) ||
+      String(q).toLowerCase().match(/(?:at|@)\s*(\d{1,2})\b()/) ;
+    if (hm2) {
+      const h = Number(hm2[1]) % 12 + (hm2[2] === 'pm' ? 12 : 0);
+      const byTime = hits.filter((r) => { const p = sched.istParts(r.scheduled_for);
+        return hm2[2] ? p.h === h : p.h % 12 === Number(hm2[1]) % 12; });
+      if (byTime.length) hits = byTime;
+    }
+    if (food) {
+      const w = norm(food).split(' ').filter((x) => x.length > 2).pop();
+      const byFood = w ? hits.filter((r) => (r.items || []).some((i) => norm(i.name).includes(w)) ||
+        norm(r.live_restaurant_name || r.restaurant_name || '').includes(w)) : [];
+      if (byFood.length) hits = byFood;
+    }
+    if (hits.length !== 1)
+      return reply('Which one should I cancel? ' + rows.map(scheduledWords).join(' · ') +
+        '. Say it like “cancel my 10 PM roti”, or cancel it in Orders.',
+        { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
+    const r = hits[0];
+    return reply('Cancel this one? ' + scheduledWords(r) + '. Nothing is charged either way — cash on delivery was the plan.',
+      { actions: [confirmCard('scheduled_cancel', 'Cancel: ' + scheduledWords(r),
+          { scheduled_order_id: r.id }, 'Yes, cancel it')] });
+  }
+
+  if (ask === 'pause' || ask === 'resume') {
+    const rows = await myScheduled(user.id, ask === 'pause' ? ['pending'] : ['paused']).catch(() => []);
+    const hits = ask === 'pause' ? rows.filter((r) => r.repeat_rule) : rows;
+    if (!hits.length) return reply(ask === 'pause'
+      ? 'No daily or weekly order is running, so there is nothing to pause.'
+      : 'Nothing is paused right now.');
+    if (hits.length !== 1) return reply('Which one? ' + hits.map(scheduledWords).join(' · ') + '. You can also do it in Orders.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
+    const r = hits[0];
+    return reply((ask === 'pause' ? 'Pause this repeat? ' : 'Resume this repeat? ') + scheduledWords(r) +
+      (ask === 'pause' ? '. Nothing will be ordered until you resume it.' : '. I will set the next one from today.'),
+      { actions: [confirmCard(ask === 'pause' ? 'scheduled_pause' : 'scheduled_resume',
+          (ask === 'pause' ? 'Pause: ' : 'Resume: ') + scheduledWords(r),
+          { scheduled_order_id: r.id }, ask === 'pause' ? 'Yes, pause it' : 'Yes, resume it')] });
+  }
+
+  /* create */
+  const repeatRule = /\b(every (monday|tuesday|wednesday|thursday|friday|saturday|sunday)|weekly|every week)\b/i.test(q) ? 'weekly'
+    : /\b(every day|daily|everyday)\b/i.test(q) ? 'daily' : null;
+  let t = sched.parseScheduleTime(q);
+  if (repeatRule && t && t.error === 'past' && t.suggestion) t = { at: t.suggestion }; // first occurrence is the next one
+  if (!t || t.error === 'no-time')
+    return reply(how + ' I need the exact time: “at 10:00 PM tonight”, “tomorrow 1 PM”, or “in 2 hours”.');
+  if (t.error === 'past')
+    return reply('That time has already passed in Nellore, so I will not quietly move it. ' +
+      (t.suggestion ? 'The next one is ' + sched.fmtWhenIST(t.suggestion) + ' — ask me with that day and I will set it up.' : 'Give me a time still to come.'));
+  if (t.error === 'too-far')
+    return reply('I schedule up to ' + sched.HORIZON_DAYS + ' days ahead — menus and prices move too much beyond that to promise honestly. Pick a time inside this week.');
+  if (t.error) return reply(how);
+
+  const named = matchRestaurant(s, cleanScheduleText(q)) || matchRestaurant(s, q);
+  let foodText = cleanScheduleText(q);
+  if (named) words(named.name).forEach((w) => { if (w.length > 2) foodText = foodText.replace(new RegExp('\\b' + w + '\\b', 'g'), ' '); });
+  foodText = foodText.replace(/\b(from|at|in)\b\s*$/g, '').replace(/\s+/g, ' ').trim();
+  const wanted = parseItems(s, foodText);
+  if (!wanted.length)
+    return reply('I have the time — ' + sched.fmtWhenIST(t.at) + ' — now tell me the food, like “order me a roti at ' +
+      sched.fmtTimeIST(t.at) + '”.');
+  // One kitchen, one order. A kitchen whose own hours cover the chosen
+  // minute is preferred; missing hours are never invented, the kitchen
+  // toggle decides at fire time exactly as in the app.
+  const per = wanted.map((w) => ({ w, dishes: bestDishes(s, w.query,
+    named ? { restaurantId: named.id } : {}) }));
+  const gone = per.filter((x) => !x.dishes.length);
+  if (gone.length)
+    return reply('I could not find ' + gone.map((x) => x.w.query).join(' or ') + ' on Floop' +
+      (named ? ' at ' + named.name : '') + ', so I will not schedule a guess. Tell me a real dish and I will set it up for ' +
+      sched.fmtWhenIST(t.at) + '.');
+  const kitchens = new Map();
+  per.forEach((x, i) => x.dishes.forEach((d) => {
+    if (!kitchens.has(d.restaurant_id)) kitchens.set(d.restaurant_id, {});
+    const k = kitchens.get(d.restaurant_id); if (!k[i]) k[i] = d;
+  }));
+  let best = null;
+  kitchens.forEach((k, rid) => {
+    const r = s.byId[rid]; if (!r) return;
+    const covered = Object.keys(k).length;
+    const openThen = sched.kitchenOpenAt(Object.assign({ status: 'approved' }, r), t.at) ? 1 : 0;
+    const total = Object.entries(k).reduce((x, [i, d]) => x + d.price_paise * per[i].w.qty, 0);
+    const rank = Object.entries(k).reduce((x, [i, d]) => x + rankDish(s, d, per[i].w.query.split(' ')), 0);
+    const score = covered * 100000 + openThen * 10000 + rank * 10 - total / 1000;
+    if (!best || score > best.score) best = { rid, k, covered, score, r };
+  });
+  if (!best || best.covered < per.length)
+    return reply('A scheduled order is one kitchen, one order — and no single kitchen has all of that together. ' +
+      'Schedule them one kitchen at a time and I will do each one properly for ' + sched.fmtWhenIST(t.at) + '.');
+  const items = per.map((x, i) => ({ menu_item_id: best.k[i].id, name: best.k[i].name,
+    qty: x.w.qty, note: x.w.note || null }));
+
+  const addrs = await ownAddresses(user).catch(() => []);
+  if (!addrs.length)
+    return reply('A scheduled order needs a real delivery address, and you have none saved yet — I never guess where food goes. ' +
+      'Tell me your full address (house or flat, street, landmark) and I will save it, then set this up for ' + sched.fmtWhenIST(t.at) + '.',
+      { actions: [{ type: 'link', hash: '#/addresses', label: 'My addresses' }] });
+  const labelHit = addrs.find((a) => a.label && new RegExp('\\b' + norm(a.label) + '\\b').test(norm(q)) &&
+    /\b(to|at|address|deliver)\b/.test(norm(q)));
+  const addr = labelHit || addrs.find((a) => a.is_default) || addrs[0];
+  const pending = await myScheduled(user.id).catch(() => []);
+  if (pending.length >= sched.MAX_PENDING)
+    return reply('You already have ' + sched.MAX_PENDING + ' scheduled orders waiting — that is my honest limit, so nothing gets lost. ' +
+      'Cancel one in Orders and I will add this.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
+
+  const priced = await sched.priceSchedule(user.id, best.rid, addr.id, items, {});
+  if (priced.error)
+    return reply('I could not price that exactly just now, so I will not show you a made-up total. Try me again in a minute.');
+  const when = sched.fmtWhenIST(t.at);
+  const hoursLine = sched.hoursKnown(priced.restaurant)
+    ? (sched.kitchenOpenAt(priced.restaurant, t.at)
+        ? ' Their listed hours say they should be open then; I still recheck at the minute.'
+        : ' Careful: their listed hours say they may be CLOSED then. If they are, I do not order and I tell you — that is the deal.')
+    : ' They have not listed hours, so their own open switch decides at the minute; I recheck before ordering.';
+  const budgetWarn = await budgetWarning(user.id, priced.total_paise).catch(() => '');
+  const summary = (repeatRule === 'daily' ? 'Every day, ' + sched.fmtTimeIST(t.at) + ' (first: ' + when + ')'
+      : repeatRule === 'weekly' ? 'Every week, ' + when.replace(/^(Today|Tonight|Tomorrow)/, sched.fmtWhenIST(new Date(t.at.getTime() + 7 * 86400000)).split(' ')[0]) + ' (first: ' + when + ')'
+      : when) + ' (Nellore time) · ' + sched.itemsWords(priced.items) + ' from ' + priced.restaurant.name +
+    ' · Deliver to ' + (addr.label || 'Address') + ': ' + addr.line1 + (addr.line2 ? ', ' + addr.line2 : '') +
+    ' · Cash on delivery · About ' + rs(priced.total_paise) + ' — an estimate; I recheck the real price at ' +
+    sched.fmtTimeIST(t.at) + '. Only if the kitchen is open and the food is available. If they are closed, no order and I tell you. ' +
+    'If the price goes up a lot (more than ₹20 and 5%), I ask you first. ' +
+    (repeatRule ? 'Every occurrence is rechecked the same way. Pause or cancel anytime.' : 'Cancel anytime before.');
+  return reply((repeatRule ? 'A real repeat, exactly: ' : 'Here it is, exactly: ') +
+      sched.itemsWords(priced.items) + ' from ' + priced.restaurant.name + ', ' + when + ', to ' +
+      (addr.label || 'your address') + ', about ' + rs(priced.total_paise) + ' cash on delivery.' + hoursLine +
+      budgetWarn + ' Nothing is scheduled yet — tap Confirm and it is my job from there.',
+    { actions: [Object.assign(confirmCard('scheduled_order', summary,
+        { restaurant_id: best.rid, address_id: addr.id, scheduled_for: t.at.toISOString(), repeat_rule: repeatRule,
+          items: priced.items.map((i) => ({ menu_item_id: i.menu_item_id, qty: i.qty, note: i.note })) },
+        'Yes, schedule it'), { title: 'Schedule this order?' })] });
+}
+
+/* ---------------- "Floopi should work everything" (Lokesh 2026-12-21)
+   Reminders, group orders, spend + budget, reorder, late/cold support,
+   real-weather food. Same laws as the rest of Floopi: code owns time
+   and money, every write is a confirm card, own account only, real
+   backend rows or an honest no. ---------------- */
+async function monthSpend(userId, when) {
+  const p = sched.istParts(when || new Date());
+  const from = sched.istDate(p.y, p.mo, 1, 0, 0), to = sched.istDate(p.y, p.mo + 1, 1, 0, 0);
+  const { rows } = await db.query(
+    `SELECT COUNT(*)::int AS n, COALESCE(SUM(total_paise),0)::int AS total FROM orders
+      WHERE customer_id=$1 AND status NOT IN ('cancelled','rejected')
+        AND placed_at >= $2 AND placed_at < $3`, [userId, from.toISOString(), to.toISOString()]);
+  return rows[0];
+}
+async function budgetWarning(userId, addPaise) {
+  const b = (await db.query('SELECT monthly_paise FROM floopi_budgets WHERE user_id=$1', [userId])).rows[0];
+  if (!b) return '';
+  const spent = await monthSpend(userId);
+  if (spent.total + addPaise <= b.monthly_paise) return '';
+  return ' Honest warning: you asked me to keep this month under ' + rs(b.monthly_paise) +
+    ', you are at ' + rs(spent.total) + ' already, and this would cross it. Your call — I never block your own order.';
+}
+let wxCache = null;
+async function nelloreWeather() {
+  if (wxCache && Date.now() - wxCache.at < 20 * 60000) return wxCache.wx;
+  // The exact source the app splash already uses (Open-Meteo, Nellore).
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 4000);
+  try {
+    const r = await fetch('https://api.open-meteo.com/v1/forecast?latitude=14.4426&longitude=79.9865&current=temperature_2m,weather_code,precipitation',
+      { signal: ctl.signal });
+    if (!r.ok) return null;
+    const j = await r.json(); const c = j && j.current;
+    if (!c || c.weather_code == null) return null;
+    const code = Number(c.weather_code);
+    const kind = [51,53,55,61,63,65,80,81,82,95,96,99].includes(code) ? 'rain'
+      : [45,48].includes(code) ? 'fog' : code <= 1 ? 'clear' : 'cloudy';
+    wxCache = { at: Date.now(), wx: { kind, code, temp: Math.round(Number(c.temperature_2m)) } };
+    return wxCache.wx;
+  } catch (e) { return null; } finally { clearTimeout(t); }
+}
+function everythingAsk(q) {
+  const t = ' ' + String(q || '').toLowerCase() + ' ';
+  if (/\bremind(er|ers)?\b/.test(t) || /\bremind me\b/.test(t)) return 'reminder';
+  if (/\b(how much (did i|have i|i) (spend|spent)|my spending|spent this|spend this|spending this|total spent)\b/.test(t)) return 'spend';
+  if (/\b(keep me under|budget of|set (a |my )?budget|monthly budget|under \d+ (a|per|this) month|budget.*month|month.*budget)\b/.test(t) && !/\b(under|below)\s*\d+\b[^.]*\b(biryani|dosa|food|dinner|lunch|people)\b/.test(t)) return 'budget';
+  if (/\b(group order|start a group|create a group|join (a |the )?group|group code|my group)\b/.test(t)) return 'group';
+  if (/\b(weather|raining|rain outside|hot outside|cold outside|foggy)\b/.test(t) && /\b(eat|food|order|dish|suggest|good|what|biryani|dosa|hungry|nellore)\b/.test(t)) return 'weather';
+  if (/\b(rider is late|order is late|running late|still not (here|arrived|delivered)|food was cold|cold food|food is cold|wrong (item|order|food)|missing item|spilled|damaged|bad food|complaint)\b/.test(t)) return 'support';
+  if (/\b(order my last|last order again|same as yesterday|same as last|reorder|repeat my last|order (it|that) again|my usual again)\b/.test(t)) return 'reorder';
+  return null;
+}
+async function everythingIntent(s, q, user) {
+  const ask = everythingAsk(q);
+  if (!ask) return null;
+  const signedIn = !!(user && user.role === 'customer');
+  const t = String(q).toLowerCase();
+
+  if (ask === 'weather') {
+    const wx = await nelloreWeather();
+    if (!wx) return reply('I cannot see Nellore weather right now — the live source did not answer, and I will not invent a sky. The real menu still works: tell me a craving.',
+      { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+    const words2 = wx.kind === 'rain' ? 'raining in Nellore' : wx.kind === 'fog' ? 'foggy in Nellore'
+      : wx.temp >= 34 ? 'hot in Nellore' : wx.kind === 'clear' ? 'clear in Nellore' : 'cloudy in Nellore';
+    const want = wx.kind === 'rain' || wx.kind === 'fog' ? ['biryani', 'dosa', 'chilli', 'soup', 'kebab']
+      : wx.temp >= 34 ? ['lassi', 'juice', 'cool', 'ice', 'curd'] : ['biryani', 'dosa', 'meals', 'idli'];
+    let dishes = [];
+    for (const w of want) { dishes = dishes.concat(bestDishes(s, w, { openOnly: true }).slice(0, 2)); if (dishes.length >= 4) break; }
+    dishes = [...new Map(dishes.map((d) => [d.id, d])).values()].slice(0, 4);
+    if (!dishes.length) dishes = searchDishes(s, '', { words: [], openOnly: true, sort: 'popular' }).slice(0, 4);
+    return reply('It is really ' + words2 + ' right now, ' + wx.temp + '°C (live weather, same source as the app). ' +
+      (wx.kind === 'rain' ? 'Rain food, from kitchens open now — and surge is still ₹0, rain or shine.'
+        : wx.temp >= 34 ? 'Something cool first, from kitchens open now.'
+        : 'Good picks from kitchens open now.'),
+      { cards: dishes.map((d) => dishCard(s, d)) });
+  }
+  if (!signedIn)
+    return reply('I can do that for your own account — sign in with your mobile number first and ask me again. Nothing private is ever shown to a guest.',
+      { actions: [{ type: 'link', hash: '#/login', label: 'Sign in' }] });
+
+  if (ask === 'reminder') {
+    if (/\b(what|show|list|my)\b[^.?!]*\breminders\b/.test(t) || /^reminders/.test(t.trim())) {
+      const { rows } = await db.query(
+        "SELECT * FROM floopi_reminders WHERE user_id=$1 AND status='pending' ORDER BY remind_at LIMIT 20", [user.id]).catch(() => ({ rows: [] }));
+      return reply(rows.length
+        ? 'Your reminders: ' + rows.map((r) => sched.fmtWhenIST(r.remind_at) + ' — ' + r.text).join(' · ') + '. Say “cancel my reminder” and I will set that up.'
+        : 'No reminders waiting. Say “remind me at 7 PM to order dinner” and I will really do it.');
+    }
+    if (/\bcancel\b/.test(t)) {
+      const { rows } = await db.query(
+        "SELECT * FROM floopi_reminders WHERE user_id=$1 AND status='pending' ORDER BY remind_at", [user.id]).catch(() => ({ rows: [] }));
+      if (!rows.length) return reply('No reminder is waiting, so there is nothing to cancel.');
+      if (rows.length !== 1) return reply('Which reminder? ' + rows.map((r) => sched.fmtWhenIST(r.remind_at) + ' — ' + r.text).join(' · '));
+      return reply('Cancel this reminder? ' + sched.fmtWhenIST(rows[0].remind_at) + ' — ' + rows[0].text + '.',
+        { actions: [confirmCard('reminder_cancel', 'Cancel reminder: ' + rows[0].text,
+            { reminder_id: rows[0].id }, 'Yes, cancel it')] });
+    }
+    const when = sched.parseScheduleTime(q);
+    if (!when || when.error === 'no-time')
+      return reply('Tell me the exact time: “remind me at 7 PM to order dinner”, “tomorrow 1 PM”, or “in 2 hours”. I will push you and leave a message here.');
+    if (when.error === 'past')
+      return reply('That time has already passed in Nellore.' + (when.suggestion ? ' The next one is ' + sched.fmtWhenIST(when.suggestion) + ' — ask me with that day.' : ''));
+    if (when.error) return reply('I remind up to ' + sched.HORIZON_DAYS + ' days ahead. Pick a time inside this week.');
+    const text = String(q).replace(/^\s*(please\s+)?remind me\s*/i, '')
+      .replace(/\b(?:at|for|by|around|@)\s*\d{1,2}(?:[:.]\d{2})?\s*(am|pm)?\b/i, ' ')
+      .replace(/\b\d{1,2}(?:[:.]\d{2})?\s*(am|pm)\b/i, ' ')
+      .replace(/\b(?:in|after)\s+\d+\s*(minutes?|mins?|hours?|hrs?)\b/i, ' ')
+      .replace(/\b(tonight|tomorrow|today)\b/i, ' ').replace(/\s+/g, ' ').trim() || 'order food';
+    return reply('Here it is, exactly: ' + sched.fmtWhenIST(when.at) + ' (Nellore time) — “' + text.slice(0, 160) +
+      '”. I will push you and leave a message in this chat. Nothing is set yet — tap Confirm.',
+      { actions: [Object.assign(confirmCard('reminder_add',
+          sched.fmtWhenIST(when.at) + ' · ' + text.slice(0, 160),
+          { text: text.slice(0, 200), remind_at: when.at.toISOString() }, 'Yes, remind me'),
+          { title: 'Set this reminder?' })] });
+  }
+
+  if (ask === 'spend' || ask === 'budget') {
+    const b = (await db.query('SELECT monthly_paise FROM floopi_budgets WHERE user_id=$1', [user.id]).catch(() => ({ rows: [] }))).rows[0];
+    if (ask === 'budget') {
+      const m = t.replace(/,/g, '').match(/(?:under|of|is|to|₹|rs\.?)\s*(\d{3,6})\b/) || t.replace(/,/g, '').match(/\b(\d{3,6})\b/);
+      if (/\b(remove|delete|stop|no)\b[^.?!]*\bbudget\b/.test(t))
+        return b ? reply('Remove your ' + rs(b.monthly_paise) + ' monthly budget? I will stop warning you.',
+            { actions: [confirmCard('budget_clear', 'Remove monthly budget', {}, 'Yes, remove it')] })
+          : reply('You have no monthly budget set.');
+      if (!m) {
+        const spent = await monthSpend(user.id);
+        return reply(b ? 'Your budget is ' + rs(b.monthly_paise) + ' a month. This month: ' + rs(spent.total) +
+            ' across ' + spent.n + ' counted orders (cancelled never count).'
+          : 'Tell me the number: “keep me under ₹3000 this month”. I warn you honestly before a cart or schedule crosses it — I never block your own order.');
+      }
+      const paise = Number(m[1]) * 100;
+      const spent = await monthSpend(user.id);
+      return reply('Here it is, exactly: keep this month and every month under ' + rs(paise) +
+        '. You are at ' + rs(spent.total) + ' this month (' + spent.n + ' counted orders, cancelled excluded). ' +
+        'I will warn you before a cart or scheduled order crosses it, and never block you. Tap Confirm to set it.',
+        { actions: [confirmCard('budget_set', 'Monthly budget: ' + rs(paise), { monthly_paise: paise }, 'Yes, set it')] });
+    }
+    let label = 'this month', spent;
+    if (/\blast month\b/.test(t)) { const p = sched.istParts(new Date()); spent = await monthSpend(user.id, sched.istDate(p.y, p.mo - 1, 15, 12, 0)); label = 'last month'; }
+    else if (/\b(today)\b/.test(t)) {
+      const p = sched.istParts(new Date());
+      const { rows } = await db.query(
+        `SELECT COUNT(*)::int AS n, COALESCE(SUM(total_paise),0)::int AS total FROM orders
+          WHERE customer_id=$1 AND status NOT IN ('cancelled','rejected') AND placed_at >= $2`,
+        [user.id, sched.istDate(p.y, p.mo, p.d, 0, 0).toISOString()]);
+      spent = rows[0]; label = 'today';
+    } else spent = await monthSpend(user.id);
+    return reply('Real numbers from your own orders: ' + rs(spent.total) + ' ' + label + ', across ' + spent.n +
+      ' counted order' + (spent.n === 1 ? '' : 's') + ' (cancelled and rejected excluded, fees and GST included — the totals you actually paid or owe cash).' +
+      (b && label === 'this month' ? ' Your budget is ' + rs(b.monthly_paise) + ', so ' +
+        (spent.total <= b.monthly_paise ? rs(b.monthly_paise - spent.total) + ' is left.' : 'you are ' + rs(spent.total - b.monthly_paise) + ' over — your call, always.') : ''),
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
+  }
+
+  if (ask === 'group') {
+    const code = (String(q).toUpperCase().match(/\b([A-F0-9]{6})\b/) || [])[1];
+    if (code || /\bjoin\b/.test(t)) {
+      if (!code) return reply('Tell me the 6-character group code your host shared, like “join group A1B2C3”, and I will check it for real.');
+      const g = (await db.query('SELECT * FROM group_orders WHERE code=$1', [code]).catch(() => ({ rows: [] }))).rows[0];
+      if (!g) return reply('That code is not a real Floop group — check the 6 characters with your host. I never invent one.');
+      const rest = s.byId[g.restaurant_id];
+      const items = await db.query('SELECT COUNT(*)::int AS n FROM group_order_items WHERE group_id=$1', [g.id]).catch(() => ({ rows: [{ n: 0 }] }));
+      return reply('Group ' + code + ' is real: ' + (rest ? rest.name : 'a Nellore kitchen') + ', hosted by ' +
+        (g.host_name || 'your host') + ', ' + g.status + ', ' + items.rows[0].n + ' dish' + (items.rows[0].n === 1 ? '' : 'es') +
+        ' in it so far. ' + (g.status === 'open' ? 'Open it and add your own dishes; the host closes it into one checkout.' : 'It is not open for new dishes now.'),
+        { actions: [{ type: 'link', hash: '#/group/' + code, label: 'Open group ' + code }] });
+    }
+    const named = matchRestaurant(s, q);
+    if (!named) {
+      const open = s.restaurants.filter((r) => openNow(r)).slice(0, 4);
+      return reply('Which kitchen should host the group? Say “start a group order at ' +
+        (open[0] ? open[0].name : 'a kitchen') + '” and I will make the real 6-character code for your confirmation.',
+        { cards: open.map((r) => restCard(s, r)) });
+    }
+    return reply('Here it is, exactly: a group order at ' + named.name +
+      '. Tap Confirm and Floop makes the real 6-character code — friends add their own dishes, you close it into one checkout.',
+      { actions: [Object.assign(confirmCard('group_start', 'Start a group order at ' + named.name,
+          { restaurant_id: named.id }, 'Yes, start it'), { title: 'Start this group?' })] });
+  }
+
+  if (ask === 'support') {
+    const orders = await myOrders(user.id).catch(() => []);
+    const late = /\b(late|still not|where)\b/.test(t);
+    const o = (late && orders.find((x) => ACTIVE.includes(x.status))) || orders[0];
+    if (!o) return reply('You have no orders on Floop yet, so there is nothing late or wrong to chase. Want me to find something good?');
+    const eta = o.eta_at && ACTIVE.includes(o.status)
+      ? ' The backend time for it was ' + sched.fmtTimeIST(o.eta_at) + ' Nellore time.' : '';
+    const problem = String(q).trim().slice(0, 240);
+    return reply('Real state first: order ' + (o.order_number || '') + ' from ' + o.restaurant_name + ' is ' +
+      (STATUS_WORDS[o.status] || o.status) + (o.rider_name ? ', rider ' + o.rider_name : '') + '.' + eta +
+      ' I will not invent a rider location or promise a refund. If you want a person on it, confirm this ticket and support gets the exact order.',
+      { cards: [{ type: 'order', id: o.id, order_number: o.order_number, status: o.status,
+          status_words: STATUS_WORDS[o.status] || o.status, restaurant_name: o.restaurant_name,
+          rider_name: o.rider_name || null, total_paise: o.total_paise,
+          items: (o.items || []).map((i) => ({ name: i.name, qty: i.qty })) }],
+        actions: [confirmCard('support_ticket', 'Send to support about order ' + (o.order_number || '') + ': “' + problem + '”',
+            { subject: late ? 'Order late' : 'Problem with my order', message: problem, order_id: o.id }, 'Yes, send it'),
+          ...(ACTIVE.includes(o.status) ? [{ type: 'link', hash: '#/tracking/' + o.id, label: 'See live map' }] : [])] });
+  }
+
+  if (ask === 'reorder') {
+    const orders = await myOrders(user.id).catch(() => []);
+    const o = orders.find((x) => !['cancelled', 'rejected'].includes(x.status));
+    if (!o) return reply('You have no counted order to repeat yet. Tell me a craving and we will make the first one good.');
+    const items = [], gone = [];
+    (o.items || []).forEach((i) => {
+      const d = s.dishes.find((x) => x.id === i.menu_item_id);
+      if (d) items.push({ d, qty: i.qty }); else gone.push(i.name);
+    });
+    if (!items.length)
+      return reply('Your last order was from ' + o.restaurant_name + ', but none of those dishes are available now (' +
+        gone.join(', ') + '). I will not substitute food quietly — tell me what you feel like instead.');
+    const when = sched.parseScheduleTime(q);
+    const goneLine = gone.length ? ' Not available now, so left out honestly: ' + gone.join(', ') + '.' : '';
+    if (when && when.at) {
+      const addrs = await ownAddresses(user).catch(() => []);
+      if (!addrs.length) return reply('A scheduled reorder needs a saved address first — tell me your full address and I will save it.');
+      const addr = addrs.find((a) => a.is_default) || addrs[0];
+      const rid = items[0].d.restaurant_id;
+      const same = items.filter((x) => x.d.restaurant_id === rid);
+      const priced = await sched.priceSchedule(user.id, rid, addr.id,
+        same.map((x) => ({ menu_item_id: x.d.id, qty: x.qty })), {});
+      if (priced.error) return reply('I could not price that reorder exactly just now. Try me again in a minute.');
+      return reply('Your last order again, scheduled: ' + sched.itemsWords(priced.items) + ' from ' + priced.restaurant.name +
+        ', ' + sched.fmtWhenIST(when.at) + ', about ' + rs(priced.total_paise) + ' cash on delivery.' + goneLine +
+        ' Tap Confirm and I recheck open, available and price at that minute.',
+        { actions: [Object.assign(confirmCard('scheduled_order',
+            sched.fmtWhenIST(when.at) + ' (Nellore time) · ' + sched.itemsWords(priced.items) + ' from ' + priced.restaurant.name +
+            ' · Deliver to ' + (addr.label || 'Address') + ': ' + addr.line1 + ' · Cash on delivery · About ' + rs(priced.total_paise) +
+            ' — an estimate. Only if the kitchen is open and the food is available. If the price goes up a lot, I ask you first. Cancel anytime before.',
+            { restaurant_id: rid, address_id: addr.id, scheduled_for: when.at.toISOString(),
+              items: same.map((x) => ({ menu_item_id: x.d.id, qty: x.qty })) }, 'Yes, schedule it'),
+            { title: 'Schedule this order?' })] });
+    }
+    const openItems = items.filter((x) => openNow(s.byId[x.d.restaurant_id]));
+    if (!openItems.length)
+      return reply('Your last order (' + items.map((x) => x.qty + ' × ' + x.d.name).join(', ') + ' from ' + o.restaurant_name +
+        ') — that kitchen is closed right now, so I cannot put it in the cart honestly.' + goneLine +
+        ' Say “order my last again at 10 PM” and I will schedule it for when they may be open.');
+    return reply('Your last order again, at today’s real prices: ' +
+      openItems.map((x) => x.qty + ' × ' + x.d.name + ' ' + rs(x.d.price_paise)).join(', ') + ' from ' + o.restaurant_name + '.' +
+      goneLine + ' In your cart now — nothing ordered until you tap Place order.',
+      { cards: openItems.map((x) => dishCard(s, x.d)),
+        actions: [{ type: 'cart_add', items: openItems.map((x) => ({ dish_id: x.d.id, qty: x.qty, note: '' })) }] });
+  }
   return null;
 }
 
@@ -870,6 +1348,10 @@ async function deterministic(s, q, user, history, cartCtx) {
     return reply('I can’t change a price, make anything free, or hand out discounts — no tool for that exists, on purpose. ' +
       'Real offers and your coupons live in Offers, and every price I show comes straight from the kitchen.',
       { actions: [{ type: 'link', hash: '#/offers', label: 'See offers' }] });
+  const every = await everythingIntent(s, q, user).catch(() => null);
+  if (every) return every;
+  const scheduled = await scheduleIntent(s, q, user).catch(() => null);
+  if (scheduled) return scheduled;
   const acct = await accountIntent(s, q, user, history, cartCtx);
   if (acct) return acct;
   const help = await helpIntent(s, q, user, history, cartCtx);
@@ -1232,6 +1714,8 @@ const TOOLS = [
       required: ['kind','summary'] } } },
   { type: 'function', function: { name: 'cart_control', description: 'Clear the cart, or remove dishes from it by dish_id (cart context is in the conversation). User confirms in the app.',
     parameters: { type: 'object', properties: { action: { type: 'string', enum: ['clear','remove'] }, dish_ids: { type: 'array', items: { type: 'string' } } }, required: ['action'] } } },
+  { type: 'function', function: { name: 'scheduled_order', description: 'The user wants food ordered at a future time, or asks what is scheduled, or to cancel a scheduled order, or accepts a new scheduled price. Code parses the Nellore time, real dish, kitchen, saved address and estimate, and shows ONE confirm card. You never compute a time or a total. Call with no arguments; the exact user sentence is used.',
+    parameters: { type: 'object', properties: {} } } },
   { type: 'function', function: { name: 'cart_ready', description: 'Put dishes in cart by dish_id from tool results. NEVER places an order. Only when user asked to order/add, and the kitchen choice is clear.',
     parameters: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { dish_id: { type: 'string' }, qty: { type: 'number' }, note: { type: 'string' } }, required: ['dish_id'] } } }, required: ['items'] } } }
 ];
@@ -1244,7 +1728,7 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
   'READ PEOPLE, NOT STRINGS. Filler (dont forget, please, also, pls, I am hungry), typos, lists with no verb ("water bottle roti dosa") and notes (less spicy, no onion) are normal: extract clean items, quantities and notes. Several items = find_items with ready_cart true when they want/need/add/order/get them; never ask would-you-like. Two kitchens is fine: say each has its own cart and bill, never promise a delivery fee or on-the-way saving before checkout. Never say backend. Plans cheapest first. ' +
   'INTENT FIRST. Address, name, notifications, favourites, cart, orders and support are account asks, NEVER dish or restaurant searches. "Update my delivery address" = my_account, show saved addresses, ask for the new one. "Update my address to Lakshmi Sai Nagar" = that area is theirs, ask house/flat, street and landmark, then propose_change next turn using the conversation. A place name in an address ask is never the restaurant sitting there. ' +
   'MEMORY. Use the conversation: "the second one", "cheaper than that", "same kitchen", "make it two" refer to what was just shown. If truly unclear, ask one short question. ' +
-  'ORDERING. You cannot place an order, pay, discount, cancel or refund, and no tool can. You get a cart ready; the user taps Place order himself. If several kitchens match an order, show the real choices and ask, never silently pick, unless the user named the kitchen or said cheapest. A spicy note is a kitchen note, not a promise. ' +
+  'ORDERING. You cannot place an immediate order, pay, discount, cancel a placed order or refund. You get a cart ready; the user taps Place order himself. ONE exception, scheduled orders: food at a future time, what is scheduled, cancelling a schedule, or accepting a scheduled price = the scheduled_order tool, always. Code owns the time and money and the user pre-confirms one exact card; at that minute Floop rechecks open, available and price, and only then orders cash on delivery, or does not order and tells them. One-time only, no daily repeats yet, up to 7 days ahead. If several kitchens match an order, show the real choices and ask, never silently pick, unless the user named the kitchen or said cheapest. A spicy note is a kitchen note, not a promise. ' +
   'ACCOUNT. You can help with addresses, profile name, favourites, coupons, notification settings, support tickets and notify-when-open. Read my_account first when ids or current values matter. Writes are NEVER done by you: propose_change shows a confirmation card and the user taps Confirm. Say that plainly. Delete account, cancel, refund and payment stay in the normal app flows with a person. ' +
   'MEAL SENSE. NEVER use the cheapest tool to build a meal or a group spread, and never give any person only roti, rice, water or a side: that answer is always wrong. For mixed veg and non-veg people, search a real veg main (biryani, fried rice, curry with bread, dosa, meals) and a real non-veg main separately. A lone roti, water bottle or plain rice is never a meal for a person: pair bread with a real curry or dal, and think portions for the people named. For a group with mixed veg and non-veg, give each person a real complete plate, prefer one open kitchen so one delivery covers it, and only split kitchens when the food truly needs it. Children and elders: gentle, mild, familiar dishes. Sick or tired: light real options like idli or soup only if a tool shows them. NEVER claim oil-free, healthy, high-protein, low-calorie or fresh unless a tool field says it; steamed idli is light by nature, say light, never invent nutrition. Protein and calories only from tool fields. Raw ingredients (onions, vegetables by weight) are never a meal recommendation. On-the-way means a second kitchen near the rider route from the first kitchen to home can join the same delivery for a small flat fee; it is NOT a tracking stage. Each kitchen keeps its own cart and bill. ' +
   'TASTE. If the context or my_taste shows real past orders, use them naturally: their usual kitchen, veg share and typical spend shape the first recommendation, and say why in one short line. No history = never pretend to know them; recommend from real popular dishes and say you will learn as they order. "Same as last time" = my_orders first, then ready that real cart with their new note (less spicy is a kitchen note, not a promise). ' +
@@ -1364,7 +1848,8 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride) {
       closed: 'Closed kitchens stay browsable with ADD off, and back-at time only when the kitchen listed real hours. Notify me can push once when a kitchen opens.',
       notifications: 'One live order card outside the app on Android, sounds only for the big moments, offers are opt-in and never at night or during a live order.',
       sign_in: 'Mobile number plus OTP only. No password for customers.',
-      floopi: 'Floopi knows every real dish, price, kitchen and fee, and a signed-in customer own orders. It can ready a cart; it never places an order or changes a price.',
+      floopi: 'Floopi knows every real dish, price, kitchen and fee, and a signed-in customer own orders. It can ready a cart, and it can schedule one exact order the user pre-confirms (rechecked open, available and price at that minute, cash on delivery). It never changes a price.',
+      scheduled: 'Scheduled orders: tell Floopi the food and time, confirm one exact card, and at that minute Floop rechecks the kitchen is open, the food is available and the price. Closed or unavailable = no order and you are told. Price up a lot = asked first. Cash on delivery, one kitchen, one-time, up to 7 days, cancel anytime before in Floopi or Orders.',
       support: 'Support is in Profile. Floopi cannot cancel, refund or change an order; a person helps with those.',
       on_the_way: 'Order from one kitchen, and a second kitchen on the rider route to your home can join the same delivery for a flat on-the-way fee (the exact flat amount is in the fee rules). Each kitchen keeps its own cart and bill, one rider brings it. Checkout proves the route and fee with your address.',
       payment: 'Cash on delivery is the only live payment today. UPI and online payment are coming soon, not live. Floop has no minimum order.',
@@ -1459,6 +1944,12 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride) {
     if (name === 'cart_control') {
       actions.push(a.action === 'clear' ? { type: 'cart_clear' } : { type: 'cart_remove', dish_ids: (a.dish_ids || []).slice(0, 20) });
       return { proposed: a.action, note: 'NOT cleared or removed yet. You MUST say: Tap Confirm on the card and I will do it. Never say cleared, removed or done.' };
+    }
+    if (name === 'scheduled_order') {
+      const out = await scheduleIntent(s, q, user).catch(() => null);
+      if (!out) return { error: 'no schedule could be read from that sentence; ask for the food and the exact time, like order me a roti at 10:00 PM' };
+      (out.actions || []).forEach((a) => actions.push(a));
+      return { scheduled: out.reply, note: 'Say this in your own short words, keeping every time, price and term exact. NOT scheduled or ordered until the user taps Confirm on the card, when a card is present. Never invent a time or total.' };
     }
     if (name === 'cart_ready') {
       const items = (a.items || []).map((i) => ({ i, d: s.dishes.find((d) => d.id === i.dish_id) }))
@@ -1623,7 +2114,7 @@ router.get('/status', ah(async (req, res) => {
   res.json({ ok: true, name: 'Floopi', brain: (provider() && !aiDead) ? provider() : 'deterministic', ai_configured: provider(), ai_model: modelFor(provider()),
     kitchens: s.restaurants.length, dishes: s.dishes.length, snapshot_at: new Date(s.at).toISOString(),
     caps: { per_minute: Number(process.env.FLOOPI_PER_MINUTE) || 10, per_day: Number(process.env.FLOOPI_PER_DAY) || 60 },
-    places_orders: false, last_ai: lastAi, voice: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3', last: lastVoice, today: voiceDay.day === new Date().toISOString().slice(0,10) ? voiceDay.n : 0, max_seconds: 45, stored: false }, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000 } });
+    places_orders: 'only a user-confirmed schedule, rechecked at its minute', scheduled_orders: { horizon_days: sched.HORIZON_DAYS, max_pending: sched.MAX_PENDING, tick_seconds: 30, price_ask_minutes: sched.PRICE_ASK_MINUTES }, last_ai: lastAi, voice: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3', last: lastVoice, today: voiceDay.day === new Date().toISOString().slice(0,10) ? voiceDay.n : 0, max_seconds: 45, stored: false }, photo: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_PHOTO_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct', last: (typeof lastPhoto !== 'undefined' ? lastPhoto : 'not tried yet'), stored: false }, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000 } });
 }));
 
 router.post('/chat', optionalAuth, ah(async (req, res) => {
@@ -1651,9 +2142,18 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       hist = rows.map((r) => ({ role: r.role, text: (r.body && (r.body.text || r.body.reply)) || '' })).filter((h) => h.text);
     } catch (e) { /* history is a bonus, never a blocker */ }
   }
+  // b1039: a scheduled order is code-owned before any model sees it —
+  // the time, the kitchen, the address and the estimate must be exact,
+  // and a model must never promise a card that does not exist. The AI
+  // also has the same tool for phrasings this gate does not catch.
+  if (everythingAsk(q) || (!gated && scheduleAsk(q))) {
+    try { const sc = (await everythingIntent(s, q, req.user)) || (gated ? null : await scheduleIntent(s, q, req.user));
+      if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] code intent:', e.message); }
+  }
   // AI first whenever it can answer. Code is the fallback, not a rival:
   // only a refusal gate, a dead key or a live 429 cooldown skips it.
-  if (!gated && provider() && !aiDead && Date.now() >= aiCoolUntil && aiBudgetLeft()) {
+  if (!out && !gated && provider() && !aiDead && Date.now() >= aiCoolUntil && aiBudgetLeft()) {
     aiDayNow().questions++;
     try { out = await aiChat(s, q, req.user, hist, cartCtx); }
     catch (e) {
@@ -1700,13 +2200,21 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
           const r = s.restaurants.find((x) => String(x.id) === String(id));
           card = d ? dishCard(s, d) : r ? restCard(s, r) : null; }
         out.cards = card ? [card] : [];
-      } else if (cf.kind !== 'notify_open') out.cards = [];
+      } else if (cf.kind !== 'notify_open' && cf.kind !== 'support_ticket') out.cards = [];
       out.actions = (out.actions || []).filter((a) => a.type === 'confirm' || a.type === 'link');
     } }
   if (out.reply) out.reply = String(out.reply).replace(/[\u00a0\u202f\u2009]/g, ' '); // model narrow spaces looked like TapConfirmon (b1037)
   if (out.reply) out.reply = out.reply
     .replace(/\s*\(?[0-9a-f]{8}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{12}\)?/gi, '')
     .replace(/\s+([.,!?])/g, '$1').replace(/ {2,}/g, ' '); // an id is never words for a person (b1038)
+  if (req.user && req.user.role === 'customer' && (out.actions || []).some((a) => a && a.type === 'cart_add')) {
+    try { const add = (out.actions || []).filter((a) => a.type === 'cart_add')
+        .flatMap((a) => a.items || []).reduce((x, i) => {
+          const d = s.dishes.find((y) => y.id === i.dish_id); return x + (d ? d.price_paise * (i.qty || 1) : 0); }, 0);
+      const warn = await budgetWarning(req.user.id, add);
+      if (warn) out.reply = String(out.reply || '') + warn;
+    } catch (e) { /* warning only */ }
+  }
   delete out.toolCalls;
   await flSaveTurn(req.user, q, out);
   res.json(Object.assign({ ok: true, snapshot: { kitchens: s.restaurants.length, dishes: s.dishes.length, at: new Date(s.at).toISOString() } }, out));
@@ -1779,8 +2287,13 @@ router.post('/confirm', authenticate, ah(async (req, res) => {
   }
   if (kind === 'support_ticket') {
     if (!txt(a.message, 1000)) return res.status(400).json({ error: 'Tell me the problem first' });
-    const { rows } = await db.query('INSERT INTO support_tickets (user_id,subject,message) VALUES ($1,$2,$3) RETURNING id',
-      [uid, txt(a.subject, 120) || 'Help from Floopi', txt(a.message, 1000)]);
+    let orderId = null;
+    if (uuid.test(String(a.order_id || ''))) {
+      const own = await db.query('SELECT id FROM orders WHERE id=$1 AND customer_id=$2', [a.order_id, uid]);
+      if (own.rows[0]) orderId = own.rows[0].id;
+    }
+    const { rows } = await db.query('INSERT INTO support_tickets (user_id,order_id,subject,message) VALUES ($1,$2,$3,$4) RETURNING id',
+      [uid, orderId, txt(a.subject, 120) || 'Help from Floopi', txt(a.message, 1000)]);
     return res.json({ ok: true, message: 'Done. Support ticket created. A person will help you.', ticket_id: rows[0].id });
   }
   if (kind === 'notify_open') {
@@ -1788,8 +2301,207 @@ router.post('/confirm', authenticate, ah(async (req, res) => {
     await db.query('INSERT INTO restaurant_open_alerts (user_id,restaurant_id) VALUES ($1,$2) ON CONFLICT (user_id,restaurant_id) DO NOTHING', [uid, a.restaurant_id]);
     return res.json({ ok: true, message: 'Done. We will notify you when they open.' });
   }
+  if (kind === 'reminder_add') {
+    const at = new Date(a.remind_at);
+    if (!txt(a.text, 200) || isNaN(at) || at <= new Date())
+      return res.status(400).json({ error: 'That reminder time has passed. Ask Floopi again.' });
+    if (at.getTime() - Date.now() > sched.HORIZON_DAYS * 86400000 + 60000)
+      return res.status(400).json({ error: 'Floopi reminds up to ' + sched.HORIZON_DAYS + ' days ahead.' });
+    const c = await db.query("SELECT COUNT(*)::int AS n FROM floopi_reminders WHERE user_id=$1 AND status='pending'", [uid]);
+    if (c.rows[0].n >= 20) return res.status(400).json({ error: 'You already have 20 reminders waiting. Cancel one first.' });
+    const { rows } = await db.query(
+      'INSERT INTO floopi_reminders (user_id,text,remind_at) VALUES ($1,$2,$3) RETURNING *',
+      [uid, txt(a.text, 200), at.toISOString()]);
+    return res.json({ ok: true, reminder: rows[0],
+      message: 'Done. ' + sched.fmtWhenIST(at) + ' — I will remind you: ' + rows[0].text + '.' });
+  }
+  if (kind === 'reminder_cancel') {
+    if (!uuid.test(String(a.reminder_id || ''))) return res.status(400).json({ error: 'Which reminder?' });
+    const { rows } = await db.query(
+      "UPDATE floopi_reminders SET status='cancelled' WHERE id=$1 AND user_id=$2 AND status='pending' RETURNING id",
+      [a.reminder_id, uid]);
+    if (!rows[0]) return res.status(409).json({ error: 'That reminder is no longer waiting.' });
+    return res.json({ ok: true, message: 'Done. Reminder cancelled.' });
+  }
+  if (kind === 'budget_set' || kind === 'budget_clear') {
+    if (kind === 'budget_clear') {
+      await db.query('DELETE FROM floopi_budgets WHERE user_id=$1', [uid]);
+      return res.json({ ok: true, message: 'Done. No monthly budget — I will stop warning you.' });
+    }
+    const paise = Math.round(Number(a.monthly_paise));
+    if (!Number.isFinite(paise) || paise < 10000 || paise > 100000000)
+      return res.status(400).json({ error: 'Give me a real monthly amount, like ₹3000.' });
+    await db.query(
+      `INSERT INTO floopi_budgets (user_id,monthly_paise) VALUES ($1,$2)
+       ON CONFLICT (user_id) DO UPDATE SET monthly_paise=$2, updated_at=now()`, [uid, paise]);
+    return res.json({ ok: true, monthly_paise: paise,
+      message: 'Done. ' + rs(paise) + ' a month. I will warn you honestly before a cart or schedule crosses it.' });
+  }
+  if (kind === 'group_start') {
+    if (!uuid.test(String(a.restaurant_id || ''))) return res.status(400).json({ error: 'Which kitchen?' });
+    // The REAL group system, with the caller's own token — same checks,
+    // same 6-character code. Floopi never invents a code.
+    const port = process.env.PORT || 8080;
+    const prof = await db.query('SELECT name FROM users WHERE id=$1', [uid]);
+    const r = await fetch('http://127.0.0.1:' + port + '/api/group-orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: req.headers.authorization || '' },
+      body: JSON.stringify({ restaurant_id: a.restaurant_id, host_name: (prof.rows[0] && prof.rows[0].name) || 'Host' })
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok || !body.group)
+      return res.status(400).json({ error: String(body.error || 'That kitchen cannot host a group right now.') });
+    return res.json({ ok: true, group: { code: body.group.code, restaurant_id: body.group.restaurant_id },
+      message: 'Done. Your group code is ' + body.group.code + ' — share it, friends add their own dishes, you close it into one checkout.' });
+  }
+  if (kind === 'scheduled_order') {
+    // The card's payload is a request, never truth: everything is
+    // re-read and re-priced here, and the time must still be to come.
+    if (!uuid.test(String(a.restaurant_id || '')) || !uuid.test(String(a.address_id || '')) ||
+        !Array.isArray(a.items) || !a.items.length || a.items.length > 6 ||
+        a.items.some((i) => !i || !uuid.test(String(i.menu_item_id || ''))))
+      return res.status(400).json({ error: 'That schedule is not complete. Ask Floopi again.' });
+    const at = new Date(a.scheduled_for);
+    if (isNaN(at) || at <= new Date())
+      return res.status(400).json({ error: 'That time has already passed in Nellore. Ask Floopi for a time still to come.' });
+    if (at.getTime() - Date.now() > sched.HORIZON_DAYS * 86400000 + 60000)
+      return res.status(400).json({ error: 'Floopi schedules up to ' + sched.HORIZON_DAYS + ' days ahead.' });
+    const pending = await db.query(
+      "SELECT COUNT(*)::int AS n FROM scheduled_orders WHERE user_id=$1 AND status IN ('pending','placing','price_ask')", [uid]);
+    if (pending.rows[0].n >= sched.MAX_PENDING)
+      return res.status(400).json({ error: 'You already have ' + sched.MAX_PENDING + ' scheduled orders waiting. Cancel one in Orders first.' });
+    const priced = await sched.priceSchedule(uid, a.restaurant_id, a.address_id,
+      a.items.map((i) => ({ menu_item_id: i.menu_item_id, qty: i.qty, note: txt(i.note, 80) || null })), {});
+    if (priced.error) return res.status(400).json({ error: 'That kitchen, dish or address is no longer there. Nothing was scheduled.' });
+    const { rows } = await db.query(
+      `INSERT INTO scheduled_orders (user_id, restaurant_id, restaurant_name, address_id, items,
+              scheduled_for, estimated_total_paise, repeat_rule, series_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [uid, a.restaurant_id, priced.restaurant.name, a.address_id, JSON.stringify(priced.items),
+       at.toISOString(), priced.total_paise,
+       ['daily','weekly'].includes(a.repeat_rule) ? a.repeat_rule : null,
+       ['daily','weekly'].includes(a.repeat_rule) ? require('crypto').randomUUID() : null]);
+    return res.json({ ok: true, scheduled: scheduledOut(rows[0]),
+      message: 'Done. ' + sched.fmtWhenIST(at) + ' — ' + sched.itemsWords(priced.items) + ' from ' +
+        priced.restaurant.name + ', about ' + rs(priced.total_paise) + ', cash on delivery. ' +
+        'I will recheck they are open at that minute. It is in your Orders already, and you can cancel anytime before.' });
+  }
+  if (kind === 'scheduled_pause' || kind === 'scheduled_resume') {
+    if (!uuid.test(String(a.scheduled_order_id || ''))) return res.status(400).json({ error: 'Which scheduled order?' });
+    const out = kind === 'scheduled_pause' ? await pauseScheduled(uid, a.scheduled_order_id)
+      : await resumeScheduled(uid, a.scheduled_order_id);
+    return res.status(out.code).json(out.body);
+  }
+  if (kind === 'scheduled_cancel' || kind === 'scheduled_price_accept') {
+    if (!uuid.test(String(a.scheduled_order_id || ''))) return res.status(400).json({ error: 'Which scheduled order?' });
+    const out = kind === 'scheduled_cancel'
+      ? await cancelScheduled(uid, a.scheduled_order_id)
+      : await acceptScheduledPrice(uid, a.scheduled_order_id);
+    return res.status(out.code).json(out.body);
+  }
   return res.status(400).json({ error: 'That change is not available in Floopi' });
 }));
+
+/* b1039: own scheduled orders only, shared by Floopi confirm + Orders. */
+function scheduledOut(r) {
+  return { id: r.id, restaurant_id: r.restaurant_id,
+    restaurant_name: r.live_restaurant_name || r.restaurant_name,
+    items: r.items || [], scheduled_for: r.scheduled_for,
+    when: sched.fmtWhenIST(r.scheduled_for), status: r.status,
+    estimated_total_paise: r.estimated_total_paise, new_total_paise: r.new_total_paise,
+    price_ask_until: r.price_ask_until, placed_total_paise: r.placed_total_paise,
+    order_id: r.order_id, order_number: r.order_number || null,
+    failure_reason: r.failure_reason,
+    repeat_rule: r.repeat_rule || null, address_label: r.address_label || null, address_line1: r.address_line1 || null };
+}
+async function cancelScheduled(uid, id) {
+  const { rows } = await db.query(
+    `UPDATE scheduled_orders SET status='cancelled', updated_at=now()
+      WHERE id=$1 AND user_id=$2 AND status IN ('pending','price_ask','paused') RETURNING *`, [id, uid]);
+  if (!rows[0]) return { code: 409, body: { error: 'That scheduled order is no longer waiting — it may have just been placed. Check Orders.' } };
+  return { code: 200, body: { ok: true, scheduled: scheduledOut(rows[0]),
+    message: 'Done. Cancelled — ' + sched.itemsWords(rows[0].items) + ' will not be ordered. Nothing was charged.' } };
+}
+async function acceptScheduledPrice(uid, id) {
+  const { rows } = await db.query(
+    `UPDATE scheduled_orders SET status='placing', updated_at=now()
+      WHERE id=$1 AND user_id=$2 AND status='price_ask' AND price_ask_until > now() RETURNING *`, [id, uid]);
+  if (!rows[0]) return { code: 409, body: { error: 'That price question has expired or was already answered. Nothing was ordered.' } };
+  const out = await sched.fireScheduled(rows[0], { acceptedPaise: rows[0].new_total_paise });
+  const fresh = (await db.query('SELECT * FROM scheduled_orders WHERE id=$1', [id])).rows[0];
+  return { code: 200, body: { ok: out.status === 'placed', scheduled: scheduledOut(fresh),
+    message: out.status === 'placed'
+      ? 'Done. Ordered now, cash on delivery — it is in your Orders.'
+      : out.status === 'price_ask'
+        ? 'The price moved again, so I still have not ordered. Check Orders for the new total.'
+        : 'I could not order it — Floopi has told you exactly why. Nothing was charged.' } };
+}
+
+async function pauseScheduled(uid, id) {
+  const { rows } = await db.query(
+    `UPDATE scheduled_orders SET status='paused', updated_at=now()
+      WHERE id=$1 AND user_id=$2 AND status='pending' AND repeat_rule IS NOT NULL RETURNING *`, [id, uid]);
+  if (!rows[0]) return { code: 409, body: { error: 'That repeat is not running right now.' } };
+  return { code: 200, body: { ok: true, scheduled: scheduledOut(rows[0]),
+    message: 'Done. Paused — nothing will be ordered until you resume it in Orders or tell me.' } };
+}
+async function resumeScheduled(uid, id) {
+  const cur = (await db.query(
+    "SELECT * FROM scheduled_orders WHERE id=$1 AND user_id=$2 AND status='paused'", [id, uid])).rows[0];
+  if (!cur) return { code: 409, body: { error: 'That repeat is not paused.' } };
+  const step = cur.repeat_rule === 'weekly' ? 7 * 86400000 : 86400000;
+  let at = new Date(cur.scheduled_for);
+  while (at <= new Date()) at = new Date(at.getTime() + step);
+  const { rows } = await db.query(
+    `UPDATE scheduled_orders SET status='pending', scheduled_for=$1, updated_at=now()
+      WHERE id=$2 AND user_id=$3 AND status='paused' RETURNING *`, [at.toISOString(), id, uid]);
+  return { code: 200, body: { ok: true, scheduled: scheduledOut(rows[0]),
+    message: 'Done. Running again — next is ' + sched.fmtWhenIST(at) + ', rechecked open and available at that minute.' } };
+}
+
+// Orders screen: waiting schedules first, then the last two days of
+// outcomes, so a closed kitchen is visible, never a silent nothing.
+router.get('/scheduled', authenticate, ah(async (req, res) => {
+  if (req.user.role !== 'customer') return res.json({ ok: true, scheduled: [] });
+  const { rows } = await db.query(
+    `SELECT s.*, r.name AS live_restaurant_name, a.label AS address_label,
+            a.line1 AS address_line1, o.order_number
+       FROM scheduled_orders s
+       LEFT JOIN restaurants r ON r.id = s.restaurant_id
+       LEFT JOIN addresses a ON a.id = s.address_id
+       LEFT JOIN orders o ON o.id = s.order_id
+      WHERE s.user_id = $1
+        AND (s.status IN ('pending','placing','price_ask','paused')
+             OR (s.status = 'failed' AND s.updated_at > now() - interval '2 days'))
+      ORDER BY CASE WHEN s.status IN ('pending','placing','price_ask','paused') THEN 0 ELSE 1 END,
+               s.scheduled_for ASC LIMIT 20`, [req.user.id]).catch(() => ({ rows: [] }));
+  res.json({ ok: true, scheduled: rows.map(scheduledOut) });
+}));
+router.post('/scheduled/:id/cancel', authenticate, ah(async (req, res) => {
+  if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customers only' });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id))
+    return res.status(400).json({ error: 'Which scheduled order?' });
+  const out = await cancelScheduled(req.user.id, req.params.id);
+  res.status(out.code).json(out.body);
+}));
+router.post('/scheduled/:id/pause', authenticate, ah(async (req, res) => {
+  if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customers only' });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) return res.status(400).json({ error: 'Which scheduled order?' });
+  const out = await pauseScheduled(req.user.id, req.params.id); res.status(out.code).json(out.body);
+}));
+router.post('/scheduled/:id/resume', authenticate, ah(async (req, res) => {
+  if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customers only' });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) return res.status(400).json({ error: 'Which scheduled order?' });
+  const out = await resumeScheduled(req.user.id, req.params.id); res.status(out.code).json(out.body);
+}));
+router.post('/scheduled/:id/price-accept' , authenticate, ah(async (req, res) => {
+  if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customers only' });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id))
+    return res.status(400).json({ error: 'Which scheduled order?' });
+  const out = await acceptScheduledPrice(req.user.id, req.params.id);
+  res.status(out.code).json(out.body);
+}));
+
 
 // Own remembered chat only (auth, customer), cards revalidated to today.
 router.get('/history', authenticate, ah(async (req, res) => {
@@ -1958,5 +2670,95 @@ router.post('/voice', optionalAuth,
     res.json({ ok: true, text: text.slice(0, 500), heard: !!text, seconds: Math.round(duration * 10) / 10 });
   }));
 
+/* ---------------- photo dish (Lokesh 2026-12-21, "work everything") --
+   Groq vision (Llama 4 Scout, preview, $0.11/$0.34 per 1M tokens)
+   names only the KIND of food in the photo. Code then matches that
+   against the real menu; cards come from backend dish IDs, so a dish
+   or price can never be invented. The image is never written to disk,
+   never stored, never logged — request memory only. If the model is
+   unsure or it is not food, Floopi says so. Caps on top of chat caps. */
+const photoHits = new Map(); const photoDay = { day: '', n: 0 };
+let lastPhoto = 'not tried yet';
+function photoCapped(key) {
+  const now = Date.now(); const d = new Date().toISOString().slice(0, 10);
+  if (photoDay.day !== d) { photoDay.day = d; photoDay.n = 0; }
+  if (photoDay.n >= (Number(process.env.FLOOPI_PHOTO_GLOBAL_PER_DAY) || 2000)) return 'global';
+  const perDay = String(key).startsWith('ip:') ? 10 : (Number(process.env.FLOOPI_PHOTO_PER_DAY) || 30);
+  let h = photoHits.get(key);
+  if (!h || now - h.dayAt > 86400000) { h = { dayAt: now, day: 0, min: [] }; photoHits.set(key, h); }
+  h.min = h.min.filter((t) => now - t < 60000);
+  if (h.min.length >= 4) return 'minute';
+  if (h.day >= perDay) return 'day';
+  h.min.push(now); h.day++; photoDay.n++;
+  if (photoHits.size > 5000) photoHits.clear();
+  return null;
+}
+const PHOTO_TYPES = {
+  'image/jpeg': (b) => b[0] === 0xff && b[1] === 0xd8,
+  'image/png': (b) => b[0] === 0x89 && b.toString('ascii', 1, 4) === 'PNG',
+  'image/webp': (b) => b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP'
+};
+const rawPhoto = express.raw({ type: () => true, limit: 4 * 1024 * 1024 });
+router.post('/photo', optionalAuth,
+  (req, res, next) => rawPhoto(req, res, (e) => e
+    ? res.status(413).json({ error: 'That photo was too big. Try a normal phone photo.' }) : next()),
+  ah(async (req, res) => {
+    if (!process.env.GROQ_API_KEY)
+      return res.status(503).json({ error: 'Photo matching is not switched on right now. Type the dish and I will find it.' });
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!PHOTO_TYPES[type] || buf.length < 1000 || !PHOTO_TYPES[type](buf))
+      return res.status(400).json({ error: 'That photo could not be read. Try a JPEG or PNG of the food.' });
+    const who = req.user && req.user.id ? 'u:' + req.user.id
+      : 'ip:' + (req.headers['x-forwarded-for'] || req.ip || 'unknown').toString().split(',')[0].trim();
+    const cap = photoCapped(who);
+    if (cap) return res.status(429).json({ error: cap === 'minute'
+      ? 'One moment — a lot of photos at once. Try again in a minute.'
+      : 'Floopi has looked at a lot of photos today. Typing still works.' });
+    let j;
+    try {
+      const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST', signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.GROQ_API_KEY },
+        body: JSON.stringify({
+          model: process.env.FLOOPI_PHOTO_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct',
+          temperature: 0, max_completion_tokens: 120,
+          messages: [{ role: 'user', content: [
+            { type: 'text', text: 'This photo may show Indian food. Reply ONLY with compact JSON: {"food":true or false,"dish":"short generic dish words like chicken biryani, masala dosa, roti, idli, paneer curry, fried rice, or empty","sure":true or false}. Never a brand, restaurant, price or person. If it is not food, food=false.' },
+            { type: 'image_url', image_url: { url: 'data:' + type + ';base64,' + buf.toString('base64') } }
+          ] }]
+        })
+      });
+      if (!r.ok) { lastPhoto = 'provider ' + r.status; throw new Error(lastPhoto); }
+      j = await r.json();
+    } catch (e) {
+      console.error('[floopi] photo provider down:', lastPhoto);
+      return res.status(503).json({ error: 'I could not look at that photo just now. Type the dish and I will find it right away.' });
+    }
+    lastPhoto = 'ok';
+    const raw = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '');
+    let seen = null;
+    try { seen = JSON.parse((raw.match(/\{[^}]*\}/) || ['null'])[0]); } catch (e) { /* honest below */ }
+    const s = await loadSnapshot();
+    if (!seen || !seen.food || !String(seen.dish || '').trim())
+      return res.json({ ok: true, reply: 'I could not see a dish I am sure about in that photo, so I will not guess. A clear photo of the plate works best — or type the dish.',
+        cards: [], actions: [], suggestions: CHIPS.slice(0, 3) });
+    const dishWords = String(seen.dish).toLowerCase().replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    let dishes = bestDishes(s, dishWords, { openOnly: true }).slice(0, 4);
+    const closedOnly = !dishes.length;
+    if (closedOnly) dishes = bestDishes(s, dishWords, {}).slice(0, 4);
+    if (!dishes.length)
+      return res.json({ ok: true, reply: 'That looks like ' + dishWords + ', but no kitchen on Floop has it right now — I will not invent one. Tell me a craving and I will find the closest real thing.',
+        cards: [], actions: [], suggestions: CHIPS.slice(0, 3), seen: dishWords });
+    const out = { ok: true, seen: dishWords,
+      reply: 'That looks like ' + dishWords + (seen.sure ? '' : ' — my best read of the photo, not a promise') +
+        '. Real matches on Floop' + (closedOnly ? ' (those kitchens are closed right now)' : ', open now') +
+        ': ' + dishes.slice(0, 3).map((d) => d.name + ' ' + rs(d.price_paise) + ' at ' + (s.byId[d.restaurant_id] || {}).name).join(' · ') +
+        '. Your photo was not saved.',
+      cards: dishes.map((d) => dishCard(s, d)), actions: [], suggestions: CHIPS.slice(0, 3) };
+    await flSaveTurn(req.user, '📷 Photo of ' + dishWords, out).catch(() => {});
+    res.json(out);
+  }));
+
 module.exports = router;
-module.exports._test = { deterministic, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply };
+module.exports._test = { scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply };

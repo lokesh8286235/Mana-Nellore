@@ -80,6 +80,7 @@ initDb()
   .then(() => {
     dbStatus.ready = true;
     try { require('./lib/open-alerts').startOpenAlertScheduler(); } catch (e) { console.error('[open-alerts] scheduler', e.message); }
+    try { require('./lib/scheduled-orders').startScheduledOrderScheduler(); } catch (e) { console.error('[scheduled] scheduler', e.message); }
   })
   .catch((e) => {
     dbStatus.phase = e.phase || 'unknown';

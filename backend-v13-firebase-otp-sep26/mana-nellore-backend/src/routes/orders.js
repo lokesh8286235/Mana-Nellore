@@ -763,7 +763,7 @@ router.post(
     }
     const { restaurant_id, address_id, items, coupon_code, payment_method, lat, lng, delivery_label,
             order_type, table_id, delivery_note, no_cutlery, tip_paise,
-            recipient_name, recipient_phone, groups, group_code } = req.body;
+            recipient_name, recipient_phone, groups, group_code, scheduled_order_id } = req.body;
     // b848 pickup is chosen on one restaurant page: a multi-restaurant
     // pickup must fail loudly, never silently become a delivery order.
     if (order_type === 'pickup' && Array.isArray(groups) && groups.length > 1) {
@@ -790,6 +790,18 @@ router.post(
       const payMethod = normalizePaymentMethod(payment_method);
       if (payMethod === null) throw { status: 400, message: 'Invalid payment_method' };
 
+      // b1039: a Floopi scheduled order places through this exact path.
+      // The id is honoured only for the caller's own schedule, mid-fire;
+      // the unique index on orders.scheduled_order_id then makes a
+      // second placement of the same schedule impossible.
+      let scheduledId = null;
+      if (scheduled_order_id) {
+        const sc = await client.query(
+          "SELECT id FROM scheduled_orders WHERE id = $1 AND user_id = $2 AND status IN ('placing','price_ask')",
+          [scheduled_order_id, req.user.id]).catch(() => ({ rows: [] }));
+        if (!sc.rows[0]) throw { status: 409, message: 'That scheduled order is no longer waiting to be placed' };
+        scheduledId = sc.rows[0].id;
+      }
       const rRes = await client.query(
         "SELECT * FROM restaurants WHERE id = $1 AND status = 'approved' AND COALESCE(is_coming_soon, false) = false",
         [restaurant_id]
@@ -888,9 +900,9 @@ router.post(
             delivery_note, no_cutlery, recipient_name, recipient_phone,
             payment_method, payment_status, timeline, eta_at, share_token,
             order_number, delivery_otp_hash, delivery_otp_plain, delivery_lat, delivery_lng, delivery_label, group_code,
-            customer_name, customer_phone, customer_address)
+            customer_name, customer_phone, customer_address, scheduled_order_id)
          VALUES ($1,$2,$3,'placed',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'pending',$19::jsonb,
-                 CASE WHEN $20::text IS NULL THEN NULL ELSE now() + ($20 || ' minutes')::interval END, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+                 CASE WHEN $20::text IS NULL THEN NULL ELSE now() + ($20 || ' minutes')::interval END, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
          RETURNING *`,
         [req.user.id, restaurant_id, (dineIn || pickup) ? null : address_id, dineIn ? 'dinein' : pickup ? 'pickup' : 'delivery',
          dineIn ? table_id : null,
@@ -899,7 +911,7 @@ router.post(
          delivery_note || null, !!no_cutlery, recipient_name || null, recipient_phone || null,
          payMethod, JSON.stringify(timeline), etaMinutes == null ? null : String(etaMinutes), shareToken,
          orderNumber, deliveryOtpHash, deliveryOtp, pinValid ? pinLat : null, pinValid ? pinLng : null, pinValid ? (delivery_label || null) : null, groupCode,
-         snap.name, snap.phone, snap.address]
+         snap.name, snap.phone, snap.address, scheduledId]
       );
       const order = oRes.rows[0];
 

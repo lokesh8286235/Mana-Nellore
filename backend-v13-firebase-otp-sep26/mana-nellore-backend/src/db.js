@@ -450,6 +450,53 @@ async function migrate() {
   )`);
   await q('CREATE INDEX IF NOT EXISTS idx_floopi_messages_user ON floopi_messages(user_id, id)');
 
+  // b1039 Floopi scheduled orders (Lokesh 2026-12-21: "order me a roti
+  // @10:00"): one row per pre-confirmed order. Additive and idempotent.
+  // items is the exact confirmed snapshot; prices are rechecked from the
+  // database at fire time, never trusted from the row. The unique
+  // scheduled_order_id on orders makes double-placement impossible.
+  await q(`CREATE TABLE IF NOT EXISTS scheduled_orders (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    restaurant_id uuid NOT NULL,
+    restaurant_name text,
+    address_id uuid NOT NULL,
+    items jsonb NOT NULL DEFAULT '[]',
+    scheduled_for timestamptz NOT NULL,
+    status text NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending','placing','placed','failed','cancelled','price_ask','paused')),
+    estimated_total_paise integer NOT NULL,
+    new_total_paise integer,
+    price_ask_until timestamptz,
+    placed_total_paise integer,
+    order_id uuid,
+    failure_reason text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`);
+  await q('CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_orders(status, scheduled_for)');
+  await q('CREATE INDEX IF NOT EXISTS idx_scheduled_user ON scheduled_orders(user_id, scheduled_for)');
+  await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS scheduled_order_id uuid');
+  await q('CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_scheduled_once ON orders(scheduled_order_id) WHERE scheduled_order_id IS NOT NULL');
+  await q('ALTER TABLE scheduled_orders ADD COLUMN IF NOT EXISTS repeat_rule text');
+  await q('ALTER TABLE scheduled_orders ADD COLUMN IF NOT EXISTS series_id uuid');
+  await q('CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduled_series_once ON scheduled_orders(series_id, scheduled_for) WHERE series_id IS NOT NULL');
+  // b1039 reminders + monthly budget (Lokesh: "Floopi should work everything")
+  await q(`CREATE TABLE IF NOT EXISTS floopi_reminders (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    text text NOT NULL,
+    remind_at timestamptz NOT NULL,
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','cancelled')),
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`);
+  await q('CREATE INDEX IF NOT EXISTS idx_reminders_due ON floopi_reminders(status, remind_at)');
+  await q(`CREATE TABLE IF NOT EXISTS floopi_budgets (
+    user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    monthly_paise integer NOT NULL CHECK (monthly_paise > 0),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`);
+
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
