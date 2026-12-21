@@ -271,7 +271,7 @@ const FILLER = new Set(('dont don do not forget please pls kindly also then plus
   'add adding get getting bring can could you u order ordering buy put putting in into cart some something anything just only ' +
   'make sure remember include including throw give send deliver ready keep have will shall hey hi hello floopi bro thanks thank ' +
   'ok okay yeah yes and with for to the a an of it that this those these there here am is are hungry feeling feel craving crave ' +
-  'extra more one dinner lunch breakfast tonight today morning evening tasty hot fresh good nice yummy full home office' ).split(' '));
+  'extra more one under below within upto rs rupees budget total dinner lunch breakfast tonight today morning evening tasty hot fresh good nice yummy full home office' ).split(' '));
 // NOTE: "one" is filler only after quantities are read (parseItem does qty first).
 const TYPOS = { biriyani: 'biryani', biriani: 'biryani', briyani: 'biryani', biryanni: 'biryani', biriyani2: 'biryani',
   chiken: 'chicken', chickn: 'chicken', chikken: 'chicken', chicken2: 'chicken', panner: 'paneer', paner: 'paneer',
@@ -424,7 +424,7 @@ function bestDishes(s, query, opts) {
   const list = searchDishes(s, query, Object.assign({}, opts || {}, { words: ws }));
   return list.sort((a, b) => rankDish(s, b, ws) - rankDish(s, a, ws) || a.price_paise - b.price_paise);
 }
-function cartReply(s, r) {
+function cartReply(s, r, cap) {
   const groups = [];
   r.found.forEach((f) => {
     let g = groups.find((x) => x.rid === f.dish.restaurant_id);
@@ -437,7 +437,8 @@ function cartReply(s, r) {
     : 'Ready for you. ' + groups.map((g) => 'From ' + g.name + ': ' + g.items.map(line).join(', ') + '.').join(' ') +
       ' That is ' + groups.length + ' kitchens, so each has its own cart and bill. If a kitchen is on your rider’s route, ' +
       'checkout will show that saving itself — I won’t promise a delivery fee before checkout has your address.';
-  text += ' Food total ' + rs(r.food_subtotal_paise) + '.';
+  text += ' Food total ' + rs(r.food_subtotal_paise) +
+    (cap ? (r.food_subtotal_paise <= cap ? ' — under your ' + rs(cap) + ', proven.' : ' — that is over your ' + rs(cap) + '.') : '') + '.';
   (r.missing || []).forEach((m) => {
     text += m.exists_closed
       ? ' ' + m.closed_dish + ' is closed right now' + (m.closed_hours ? ' (' + m.closed_hours + ')' : '') + ', so I could not add ' + m.query + ' today.'
@@ -936,16 +937,24 @@ async function deterministic(s, q, user, history, cartCtx) {
      roti dosa", "roti x4, dal, and something sweet". A list of real
      dishes, or a dish with a quantity or a kitchen note, is an order
      ask unless it is plainly a question. */
-  const question = /\b(cheapest|cheap|best|popular|show|which|what|list|under|below|suggest|recommend|how much|price of|do you have|is there|any)\b/.test(n) || /\?\s*$/.test(q.trim());
-  const verb = /\b(order|add|buy|get|bring|ready|want|need|put|send|give|deliver|forget)\b/.test(n);
+  const capOrder = priceCap(q);
+  const nVerb = n.replace(/\b(dont|do not|never) (add|put|give|include)\b/g, ' ');
+  const verb = /\b(order|add|buy|get|bring|ready|want|need|put|send|give|deliver|forget)\b/.test(nVerb);
+  const question = /\b(cheapest|cheap|best|popular|show|which|what|list|suggest|recommend|how much|price of|do you have|is there|any)\b/.test(n) ||
+    (/\b(under|below)\b/.test(n) && !verb) || /\?\s*$/.test(q.trim());
   const items = question ? [] : parseItems(s, q);
   const realItems = items.filter((it) => bestDishes(s, it.query, {}).length);
   const addIntent = !question && realItems.length &&
     (verb || realItems.length >= 2 || realItems[0].qtyGiven);
   if (addIntent && realItems.length >= 2) {
-    const r = findItems(s, items);
+    const r = findItems(s, items, capOrder);
+    if (r.over_budget)
+      return reply('I know every price, and honestly that cannot fit ' + rs(capOrder) + ': the cheapest real way is ' +
+        r.found.map((f) => f.qty + ' × ' + f.dish.name + ' ' + rs(f.dish.price_paise)).join(' + ') +
+        ' = ' + rs(r.food_subtotal_paise) + ' for food alone. I have not put it in your cart. Raise the budget or drop an item and I will do it instantly.',
+        { cards: r.found.map((f) => dishCard(s, f.dish)) });
     if (r.found.length)
-      return reply(cartReply(s, r),
+      return reply(cartReply(s, r, capOrder),
         { cards: r.found.map((f) => dishCard(s, f.dish)),
           actions: [{ type: 'cart_add', items: r.found.map((f) => ({ dish_id: f.dish.id, qty: f.qty, note: f.note || '' })) }] });
   }
@@ -954,7 +963,7 @@ async function deterministic(s, q, user, history, cartCtx) {
     const rest = matchRestaurant(s, q);
     const ws = it.query.split(' ').filter((w) => !(rest && words(rest.name).includes(w)));
     const query = (ws.length ? ws : it.query.split(' ')).join(' ');
-    const found = bestDishes(s, query, { restaurantId: rest && rest.id, openOnly: true });
+    const found = bestDishes(s, query, { restaurantId: rest && rest.id, openOnly: true, maxPaise: capOrder ? Math.floor(capOrder / qty) : null });
     if (!found.length) {
       const any = bestDishes(s, query, {});
       return any.length
@@ -1102,7 +1111,7 @@ async function deterministic(s, q, user, history, cartCtx) {
 // rest is NOT dropped — it comes from its own kitchen, grouped and
 // honest, and no delivery fee is promised before checkout knows the
 // address. Code does every rupee.
-function findItems(s, items) {
+function findItems(s, items, cap) {
   const per = (items || []).slice(0, 6).map((it) => {
     const cleaned = parseItem(s, String((it && it.query) || '')) || { query: '', qty: 1, note: '' };
     const q = cleaned.query;
@@ -1134,7 +1143,16 @@ function findItems(s, items) {
       closed_dish: x.any[0] ? x.any[0].name + ' at ' + (s.byId[x.any[0].restaurant_id] || {}).name : null,
       closed_hours: x.any[0] ? hoursText(s.byId[x.any[0].restaurant_id]) : null });
   });
-  return { found, missing, same_kitchen: found.length > 1 && new Set(found.map((f) => f.dish.restaurant_id)).size === 1,
+  let over_budget = false;
+  if (cap && found.reduce((x, f) => x + f.dish.price_paise * f.qty, 0) > cap) {
+    // Choice matters now: the cheapest real dish for every item.
+    const cheap = per.map((x) => x.open.slice().sort((a, b) => a.price_paise - b.price_paise)[0]).filter(Boolean);
+    if (cheap.length === found.length) {
+      cheap.forEach((d, i) => { found[i].dish = d; });
+    }
+    over_budget = found.reduce((x, f) => x + f.dish.price_paise * f.qty, 0) > cap;
+  }
+  return { found, missing, over_budget, same_kitchen: found.length > 1 && new Set(found.map((f) => f.dish.restaurant_id)).size === 1,
     kitchens: new Set(found.map((f) => f.dish.restaurant_id)).size,
     food_subtotal_paise: found.reduce((t, f) => t + f.dish.price_paise * f.qty, 0) };
 }
@@ -1173,7 +1191,7 @@ const TOOLS = [
   { type: 'function', function: { name: 'my_taste', description: 'Signed-in customer own taste from real past orders: favourite dishes and kitchens, veg share, typical spend. Use before personal recommendations.',
     parameters: { type: 'object', properties: {} } } },
   { type: 'function', function: { name: 'find_items', description: 'Several items together. One entry per item, query = CLEAN dish words only, never filler: "I need water bottle and roti and dont forget to add dosa" = water bottle, roti, dosa. Typos corrected (biriyani=biryani, chiken=chicken), qty from 2/two/x4/a couple/for 2 people, notes like less spicy or no onion in note, never as an item. ready_cart true when they want/need/add/order it — code puts it in the cart in this same call. Code prefers one kitchen, otherwise groups kitchens honestly. ALWAYS this for multi-item, never one combined search.',
-    parameters: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { query: { type: 'string' }, qty: { type: 'number' }, note: { type: 'string' } }, required: ['query'] } }, ready_cart: { type: 'boolean' } }, required: ['items'] } } },
+    parameters: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { query: { type: 'string' }, qty: { type: 'number' }, note: { type: 'string' } }, required: ['query'] } }, ready_cart: { type: 'boolean' }, budget_rupees: { type: 'number', description: 'total food budget if the user gave one, e.g. under 1000' } }, required: ['items'] } } },
   { type: 'function', function: { name: 'my_account', description: 'Signed-in own profile name, saved addresses with ids, favourites, coupons, notification settings, referral. Use before any account change.',
     parameters: { type: 'object', properties: {} } } },
   { type: 'function', function: { name: 'propose_change', description: 'Propose ONE account change for the user to confirm with a tap. This does NOT write anything. kinds: address_add (label,line1,line2,is_default), address_update (address_id plus fields), address_delete (address_id), address_default (address_id), profile_name (name), favourite_add/favourite_remove (entity_type dish|restaurant, entity_id), notification_prefs (order_updates,offers,restaurant_open,rewards,group_orders booleans), support_ticket (subject,message), notify_open (restaurant_id).',
@@ -1251,12 +1269,12 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride) {
           : 'No real open-kitchen plan fits. Say so plainly and suggest raising budget or another dish. Do not invent.' };
     }
     if (name === 'find_items') {
-      const r = findItems(s, a.items);
+      const r = findItems(s, a.items, a.budget_rupees ? Math.round(a.budget_rupees * 100) : null);
       r.found.forEach((f) => addCards([dishCard(s, f.dish)]));
-      if (a.ready_cart && r.found.length)
+      if (a.ready_cart && r.found.length && !r.over_budget)
         actions.push({ type: 'cart_add', items: r.found.map((f) => ({ dish_id: f.dish.id, qty: f.qty, note: f.note || '' })) });
       return { same_kitchen: r.same_kitchen, kitchens: r.kitchens, cart_ready: !!(a.ready_cart && r.found.length),
-        say_this: cartReply(s, r), food_subtotal: rs(r.food_subtotal_paise),
+        over_budget: !!r.over_budget, say_this: r.over_budget ? 'That cannot fit the budget: cheapest real food total is ' + rs(r.food_subtotal_paise) + '. Not put in cart. Say so plainly with the numbers.' : cartReply(s, r, a.budget_rupees ? Math.round(a.budget_rupees * 100) : null), food_subtotal: rs(r.food_subtotal_paise),
         found: r.found.map((f) => Object.assign(dishOut(dishCard(s, f.dish)), { asked: f.query, qty: f.qty, line_total: rs(f.dish.price_paise * f.qty) })),
         missing: r.missing,
         note: 'say_this is code-true; use it or stay exactly faithful to it. Cart is already ready when cart_ready is true — do not call cart_ready again. Never promise a delivery fee.' };
