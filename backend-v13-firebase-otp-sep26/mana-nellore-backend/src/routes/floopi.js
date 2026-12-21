@@ -1674,6 +1674,15 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     else if (lastAi === 'not tried yet' || lastAi === 'ok') lastAi = 'model returned nothing usable';
   }
   if (!out) out = Object.assign(await deterministic(s, q, req.user, hist, cartCtx), { brain: 'deterministic' });
+  /* b1037: the model sometimes SAYS "tap Confirm" without proposing
+     anything (caught live: name change, no card — Lokesh's bug). If
+     code can set the exact change up, code's card wins. */
+  if (!(out.actions || []).some((a) => a && a.type === 'confirm')) {
+    try { const det = await accountIntent(s, q, req.user, hist, cartCtx);
+      if (det && (det.actions || []).some((a) => a && a.type === 'confirm'))
+        out = Object.assign(det, { brain: out.brain || 'deterministic' });
+    } catch (e) { /* guard only */ }
+  }
   { const cf = (out.actions || []).find((a) => a && a.type === 'confirm');
     if (cf) {
       if (cf.kind === 'favourite_add' || cf.kind === 'favourite_remove') {
