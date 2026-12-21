@@ -495,6 +495,16 @@ async function accountIntent(s, q, user, history, cartCtx) {
   const lastAssistant = [...hist].reverse().find((h) => h.role !== 'user');
   const lastUser = [...hist].reverse().find((h) => h.role === 'user');
 
+  /* Name flow already open: Floopi asked what name, so a short plain
+     reply IS the name ("change my name" -> "Priya Sharma"). b1037. */
+  if (signedIn && lastAssistant && /what name/i.test(lastAssistant.text) &&
+      /^[A-Za-z][A-Za-z .]{1,60}$/.test(q.trim()) &&
+      !/\b(cancel|never mind|leave|stop|biryani|dosa|idli|roti|order|cart|cheapest|veg|hungry|menu|address|notifications|favourites|favorites|yes|no|ok|okay|hi|hello)\b/.test(n)) {
+    const name = titleCase(q.trim().replace(/\b(please|pls)\b/i, '').trim());
+    return reply('I will change your name to ' + name + '. Nothing is changed yet — tap Confirm and it is done.',
+      { actions: [confirmCard('profile_name', 'Your name becomes: ' + name, { name }, 'Yes, do it')] });
+  }
+
   /* A flow already open wins over everything: "House 12, near the
      temple" is the second half of an address, not a new question. */
   if (signedIn && lastAssistant && /address/i.test(lastAssistant.text) &&
@@ -605,7 +615,7 @@ async function accountIntent(s, q, user, history, cartCtx) {
     if (!signedIn) return signInFirst('your favourites');
     const remove = /\b(remove|delete|un)\b/.test(n);
     const rest = matchRestaurant(s, q);
-    const cleaned = q.replace(/\b(add|save|remove|make|put|to|my|favourites?|favorites?|heart|please|pls|the|restaurant|kitchen)\b/gi, ' ');
+    const cleaned = q.replace(/\b(add|save|remove|make|put|to|from|my|favourites?|favorites?|heart|please|pls|the|restaurant|kitchen)\b/gi, ' ');
     const dish = !rest ? bestDishes(s, parseItem(s, cleaned) ? parseItem(s, cleaned).query : cleaned, {})[0] : null;
     const target = rest ? { type: 'restaurant', id: rest.id, name: rest.name }
       : dish ? { type: 'dish', id: dish.id, name: dish.name } : null;
@@ -1664,6 +1674,18 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     else if (lastAi === 'not tried yet' || lastAi === 'ok') lastAi = 'model returned nothing usable';
   }
   if (!out) out = Object.assign(await deterministic(s, q, req.user, hist, cartCtx), { brain: 'deterministic' });
+  { const cf = (out.actions || []).find((a) => a && a.type === 'confirm');
+    if (cf) {
+      if (cf.kind === 'favourite_add' || cf.kind === 'favourite_remove') {
+        const id = cf.payload && cf.payload.entity_id;
+        let card = (out.cards || []).find((c) => String(c.id) === String(id));
+        if (!card) { const d = s.dishes.find((x) => String(x.id) === String(id));
+          const r = s.restaurants.find((x) => String(x.id) === String(id));
+          card = d ? dishCard(s, d) : r ? restCard(s, r) : null; }
+        out.cards = card ? [card] : [];
+      } else if (cf.kind !== 'notify_open') out.cards = [];
+      out.actions = (out.actions || []).filter((a) => a.type === 'confirm' || a.type === 'link');
+    } }
   delete out.toolCalls;
   await flSaveTurn(req.user, q, out);
   res.json(Object.assign({ ok: true, snapshot: { kitchens: s.restaurants.length, dishes: s.dishes.length, at: new Date(s.at).toISOString() } }, out));
@@ -1707,8 +1729,9 @@ router.post('/confirm', authenticate, ah(async (req, res) => {
   }
   if (kind === 'profile_name') {
     if (!txt(a.name, 80)) return res.status(400).json({ error: 'Name is required' });
-    await db.query('UPDATE users SET name=$1 WHERE id=$2', [txt(a.name, 80), uid]);
-    return res.json({ ok: true, message: 'Done. I will call you ' + txt(a.name, 80) + '.' });
+    const { rows } = await db.query('UPDATE users SET name=$1 WHERE id=$2 RETURNING name', [txt(a.name, 80), uid]);
+    if (!rows[0]) return res.status(404).json({ error: 'Account not found' });
+    return res.json({ ok: true, name: rows[0].name, message: 'Done. I will call you ' + rows[0].name + '. It is on your profile already.' });
   }
   if (kind === 'favourite_add' || kind === 'favourite_remove') {
     if (!['dish','restaurant'].includes(a.entity_type) || !uuid.test(String(a.entity_id || '')))
@@ -1717,10 +1740,11 @@ router.post('/confirm', authenticate, ah(async (req, res) => {
       const ex = await db.query(a.entity_type === 'dish' ? 'SELECT 1 FROM menu_items WHERE id=$1' : 'SELECT 1 FROM restaurants WHERE id=$1', [a.entity_id]);
       if (!ex.rows[0]) return res.status(404).json({ error: 'Item not found' });
       await db.query('INSERT INTO favorites (customer_id,entity_type,entity_id) VALUES ($1,$2,$3) ON CONFLICT (customer_id,entity_type,entity_id) DO NOTHING', [uid, a.entity_type, a.entity_id]);
-      return res.json({ ok: true, message: 'Done. Saved to your favourites.' });
+      return res.json({ ok: true, entity_type: a.entity_type, entity_id: a.entity_id,
+        message: 'Done. Saved to your favourites — open Favourites and it is there.' });
     }
     await db.query('DELETE FROM favorites WHERE customer_id=$1 AND entity_type=$2 AND entity_id=$3', [uid, a.entity_type, a.entity_id]);
-    return res.json({ ok: true, message: 'Done. Removed from favourites.' });
+    return res.json({ ok: true, entity_type: a.entity_type, entity_id: a.entity_id, message: 'Done. Removed from favourites.' });
   }
   if (kind === 'notification_prefs') {
     const KEYS = ['order_updates','offers','restaurant_open','rewards','group_orders'];
