@@ -1703,6 +1703,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       } else if (cf.kind !== 'notify_open') out.cards = [];
       out.actions = (out.actions || []).filter((a) => a.type === 'confirm' || a.type === 'link');
     } }
+  if (out.reply) out.reply = String(out.reply).replace(/[\u00a0\u202f\u2009]/g, ' '); // model narrow spaces looked like TapConfirmon (b1037)
   delete out.toolCalls;
   await flSaveTurn(req.user, q, out);
   res.json(Object.assign({ ok: true, snapshot: { kitchens: s.restaurants.length, dishes: s.dishes.length, at: new Date(s.at).toISOString() } }, out));
