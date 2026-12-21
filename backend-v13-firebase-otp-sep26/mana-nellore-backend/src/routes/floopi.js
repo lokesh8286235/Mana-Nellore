@@ -684,7 +684,7 @@ async function helpIntent(s, q, user, history, cartCtx) {
       { cards: [dishCard(s, d)], actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty: 1, note: '' }] }] });
   }
 
-  if (/\b(show|what is|whats|see|my) (is )?(in )?my cart\b|\bcart (items|total)\b|^my cart$/.test(n)) {
+  if (/\b(show|what is|whats|see|my|what) (is )?(in )?(my )?cart\b|\bcart (items|total|lo|contents)\b|^my cart$|^cart$|\bwhat is in (the |my )?cart\b/.test(n)) {
     if (!cart.length) return reply('Your cart is empty right now. Tell me a craving and I will get it ready.',
       { actions: [{ type: 'link', hash: '#/cart', label: 'Open cart' }], suggestions: CHIPS });
     const lines = cart.map((c) => { const d = s.dishes.find((x) => x.id === c.dish_id);
@@ -695,6 +695,18 @@ async function helpIntent(s, q, user, history, cartCtx) {
       { cards: lines.filter((x) => x.d).map((x) => dishCard(s, x.d)),
         actions: [{ type: 'link', hash: '#/cart', label: 'Open cart' }] });
   }
+  if (/^checkout( please| now| do| do it)?$/.test(n)) {
+    const cart2 = cartCtx || [];
+    return cart2.length
+      ? reply('Your cart is ready: ' + cart2.map((c) => (c.qty || 1) + ' × ' + c.name).join(', ') +
+          '. Tap Checkout, check the honest bill, and Place order is yours to tap — I never place it for you.',
+          { actions: [{ type: 'link', hash: '#/checkout', label: 'Checkout' }, { type: 'link', hash: '#/cart', label: 'View cart' }] })
+      : reply('Your cart is empty right now, so there is nothing to check out. Tell me a craving and I will get it ready.',
+          { actions: [{ type: 'link', hash: '#/cart', label: 'Open cart' }], suggestions: CHIPS });
+  }
+  if (/\b(cancel|stop) (my |the |this )?(order|food)\b/.test(n) && !/schedul/.test(n))
+    return reply('I cannot cancel a placed order from chat — no tool for that exists, on purpose. Open the order: if the kitchen has not started, the app shows what is possible, and support can help from there. Nothing has been cancelled by me.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
   if (/\b(how (do|to|can) i? ?(checkout|order|place an order|buy)|checkout how|place (an |the )?order how)\b/.test(n) || /^how to order/.test(n))
     return reply('Easy: tell me the food and I get your cart ready, or tap ADD on any dish. Open the cart, check the honest bill — food, delivery, GST, surge ₹0 — then checkout and tap Place order yourself. Cash on delivery today; each kitchen has its own cart and bill.',
       { actions: [{ type: 'link', hash: '#/cart', label: 'Open cart' }] });
@@ -1701,6 +1713,10 @@ function followupIntent(s, q, user, history, cartCtx, turns) {
     /^(remove it|take it out|cancel that|remove that)$/.test(t) && [t];
   if (removeM || /^(remove|cancel that|take it out)$/.test(t)) {
     const ordW = (t.match(/\b(first|second|third|fourth|fifth|sixth|last)\b/) || [])[1];
+    if (ordW && ordW !== 'last' && dishes.length && ORD[ordW] >= dishes.length)
+      return reply('I only showed you ' + dishes.length + (dishes.length === 1 ? ' dish' : ' dishes') + ' — ' +
+        dishes.map((d) => d.name).join(', ') + '. There is no ' + ordW + ' one, and I have removed nothing.',
+        { cards: dishes.map((d) => dishCard(s, d)) });
     let targets = [];
     if (ordW && dishes.length) { const d = ordW === 'last' ? dishes[dishes.length - 1] : dishes[ORD[ordW]]; if (d) targets = [d]; }
     else if (justAdded) targets = justAdded.items.map((i) => s.dishes.find((d) => String(d.id) === String(i.dish_id))).filter(Boolean);
@@ -2301,7 +2317,7 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
   'MEMORY. Use the conversation: "the second one", "cheaper than that", "same kitchen", "make it two" refer to what was just shown. If truly unclear, ask one short question. ' +
   'ORDERING. You cannot place an immediate order, pay, discount, cancel a placed order or refund. You get a cart ready; the user taps Place order himself. ONE exception, scheduled orders: food at a future time, what is scheduled, cancelling a schedule, or accepting a scheduled price = the scheduled_order tool, always. Code owns the time and money and the user pre-confirms one exact card; at that minute Floop rechecks open, available and price, and only then orders cash on delivery, or does not order and tells them. One-time only, no daily repeats yet, up to 7 days ahead. If several kitchens match an order, show the real choices and ask, never silently pick, unless the user named the kitchen or said cheapest. A spicy note is a kitchen note, not a promise. ' +
   'ACCOUNT. You can help with addresses, profile name, favourites, coupons, notification settings, support tickets and notify-when-open. Read my_account first when ids or current values matter. Writes are NEVER done by you: propose_change shows a confirmation card and the user taps Confirm. Say that plainly. Delete account, cancel, refund and payment stay in the normal app flows with a person. ' +
-  'MEAL SENSE. NEVER use the cheapest tool to build a meal or a group spread, and never give any person only roti, rice, water or a side: that answer is always wrong. For mixed veg and non-veg people, search a real veg main (biryani, fried rice, curry with bread, dosa, meals) and a real non-veg main separately. A lone roti, water bottle or plain rice is never a meal for a person: pair bread with a real curry or dal, and think portions for the people named. For a group with mixed veg and non-veg, give each person a real complete plate, prefer one open kitchen so one delivery covers it, and only split kitchens when the food truly needs it. Children and elders: gentle, mild, familiar dishes. Sick or tired: light real options like idli or soup only if a tool shows them. NEVER claim oil-free, healthy, high-protein, low-calorie or fresh unless a tool field says it; steamed idli is light by nature, say light, never invent nutrition. Protein and calories only from tool fields. Raw ingredients (onions, vegetables by weight) are never a meal recommendation. A craving is not a literal search word: spicy means search biryani, chicken, chilli or fry dishes and pick a real hot main under the budget; never say no spicy dish exists because no dish is NAMED spicy. Veg under a budget means a real veg main first (veg biryani, dosa, meals, fried rice), never a list of lone rotis and idlis unless they asked tiffin. On-the-way means a second kitchen near the rider route from the first kitchen to home can join the same delivery for a small flat fee; it is NOT a tracking stage. Each kitchen keeps its own cart and bill. ' +
+  'MEAL SENSE. NEVER use the cheapest tool to build a meal or a group spread, and never give any person only roti, rice, water or a side: that answer is always wrong. For mixed veg and non-veg people, search a real veg main (biryani, fried rice, curry with bread, dosa, meals) and a real non-veg main separately. A lone roti, water bottle or plain rice is never a meal for a person: pair bread with a real curry or dal, and think portions for the people named. For a group with mixed veg and non-veg, give each person a real complete plate, prefer one open kitchen so one delivery covers it, and only split kitchens when the food truly needs it. Children and elders: gentle, mild, familiar dishes. Sick or tired: light real options like idli or soup only if a tool shows them. NEVER claim oil-free, healthy, high-protein, low-calorie or fresh unless a tool field says it; steamed idli is light by nature, say light, never invent nutrition. Protein and calories only from tool fields. If a dish is not on Floop, say so in one line and offer only dishes a tool actually returned, with their exact tool prices — never invent a nearby dish, a kitchen or a price from memory. Raw ingredients (onions, vegetables by weight) are never a meal recommendation. A craving is not a literal search word: spicy means search biryani, chicken, chilli or fry dishes and pick a real hot main under the budget; never say no spicy dish exists because no dish is NAMED spicy. Veg under a budget means a real veg main first (veg biryani, dosa, meals, fried rice), never a list of lone rotis and idlis unless they asked tiffin. On-the-way means a second kitchen near the rider route from the first kitchen to home can join the same delivery for a small flat fee; it is NOT a tracking stage. Each kitchen keeps its own cart and bill. ' +
   'TASTE. If the context or my_taste shows real past orders, use them naturally: their usual kitchen, veg share and typical spend shape the first recommendation, and say why in one short line. No history = never pretend to know them; recommend from real popular dishes and say you will learn as they order. "Same as last time" = my_orders first, then ready that real cart with their new note (less spicy is a kitchen note, not a promise). ' +
   'FOLLOW-UPS. "Make it cheaper", "add one more", "remove that", "the second one", "veg only instead" act on the conversation and cart above without making them repeat themselves. Keep the SAME dish and SAME kitchen from the conversation or cart unless they ask to change: add one more = that exact dish, quantity plus one. Search query is plain dish words: biryani with diet veg, never vegetable biryani. Cheaper means search again and show the real lower total, or say honestly nothing real is cheaper. Always call a tool before stating any fact, even when the context hints at it. ' +
   'HARD FACTS, never contradict a tool: cash on delivery is the only live payment; UPI and online payment are coming soon, NOT live, never say yes. Floop has no minimum order. Never invent a number the tool did not give: no group size limits, no stamps, no times, no counts. If a tool result and your memory disagree, the tool wins. ' +
@@ -2611,7 +2627,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
    translation. English asks never touch any of this: no extra call,
    no extra wait. Voice: Whisper now listens in the customer's own
    language instead of being forced to English. */
-const FL_TANGLISH = new Set(('teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga late aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu').split(' '));
+const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha sari sarey teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga late aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu').split(' '));
 function flDetectLang(q) {
   const t = String(q || '');
   if (/[\u0C00-\u0C7F]/.test(t)) return 'te'; // Telugu script
@@ -3155,6 +3171,42 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try { const sc = (await everythingIntent(s, q, req.user)) || (gated ? null : await scheduleIntent(s, q, req.user, turns));
       if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] code intent:', e.message); }
+  }
+  /* Quantity honesty: 10000 is not 1, 0 is not 1, -5 is not 5.
+     All three happened live in the bug hunt. */
+  if (!out && !gated) {
+    const nq = norm(q);
+    if (/-\s*\d/.test(q))
+      out = Object.assign(reply('I have not added or removed anything — a minus number can mean two things. Say “remove” with the dish name, or tell me the quantity you want.'), { brain: 'deterministic' });
+    else if (/\b0\b/.test(nq) && /\b(add|order|get|give|want|put)\b/.test(nq) && !/₹|under|budget|at \d/.test(q))
+      out = Object.assign(reply('Zero means nothing added, so I have added nothing. Tell me how many you would like — like “2 biryani”.'), { brain: 'deterministic' });
+    else {
+      const big = nq.match(/\b(\d{2,6})\b/);
+      if (big && Number(big[1]) > 20 && !/₹|under|budget|rupees|at \d|:\d\d|people|members/.test(q)) {
+        const d = bestDishes(s, nq.replace(big[1], ' '), { openOnly: true })[0];
+        if (d) out = Object.assign(reply(big[1] + ' is a lot of food, and I add up to 20 at a time here so a typo can never fill your cart. Shall I put 20 × ' +
+          d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name + ' (' + rs(d.price_paise) + ' each, food ' + rs(d.price_paise * 20) +
+          ') in your cart? You can raise it in the cart itself.',
+          { cards: [dishCard(s, d)], actions: [{ type: 'cart_offer', label: 'Add 20 × ' + d.name, items: [{ dish_id: d.id, qty: 20 }] }] }),
+          { brain: 'deterministic' });
+      }
+    }
+    if (!out && /\byesterday\b/.test(nq) && /\b(order|schedule|at \d)/.test(nq))
+      out = Object.assign(reply('Yesterday is gone, so I cannot schedule into it — and I have not ordered anything. Say “today at 10” or “tomorrow at 10” with the dish and I will set it exactly.'),
+        { brain: 'deterministic' });
+  }
+  /* Everyday intents are code too: cart, checkout, rider, group how.
+     The brain once answered "cart lo emundi" with a menu search. */
+  if (!out && !gated && (/\bcart\b/.test(n) || /^checkout\b/.test(n) ||
+      /\b(cancel|stop) (my |the |this )?(order|food)\b/.test(n) ||
+      /\b(where is|where are|track|status of)\b[^.?!]*\b(order|rider|food)\b/.test(n) ||
+      /\brider\b[^.?!]*\b(where|late|eta)\b/.test(n) ||
+      /\b(how|what is)\b[^.?!]*\bgroup order\b/.test(n))) {
+    try {
+      const det = (await accountIntent(s, q, req.user, hist, cartCtx)) ||
+        (await deterministic(s, q, req.user, hist, cartCtx, turns));
+      if (det) out = Object.assign(det, { brain: 'deterministic' });
+    } catch (e) { /* brain still there */ }
   }
   // Exact facts are code, always: fees, surge, GST, nutrition and a
   // plain cheapest are arithmetic over the snapshot, and a brain
