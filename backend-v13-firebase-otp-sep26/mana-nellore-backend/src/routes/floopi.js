@@ -500,6 +500,7 @@ async function accountIntent(s, q, user, history, cartCtx) {
   if (signedIn && lastAssistant && /address/i.test(lastAssistant.text) &&
       /(house|flat|street|landmark|full address|new address|tell me)/i.test(lastAssistant.text) &&
       !/\b(cancel|never mind|leave it|stop|biryani|dosa|idli|roti|order|cart|cheapest|veg|under|fee|fees|price|hungry|menu|kitchen|restaurant|show|what|which|how|offers|coupon|notifications)\b/.test(n) &&
+      !/\b(update|change|add|delete|remove|new|edit|set)\b[^.]*\b(address|location)\b|\b(address|location)\s+(to|is)\b/.test(n) &&
       (addressComplete(q) || q.trim().split(/\s+/).length >= 3)) {
     const areaM = lastAssistant.text.match(/Got it — (.+?)\. What is/);
     const prevArea = areaM ? areaM[1] : null;
