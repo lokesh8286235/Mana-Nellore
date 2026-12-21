@@ -495,6 +495,13 @@ function provider() {
   if (p === 'openai') return process.env.OPENAI_API_KEY ? 'openai' : null;
   return process.env.OPENAI_API_KEY ? 'openai' : (process.env.GROQ_API_KEY ? 'groq' : null);
 }
+function modelFor(prov) {
+  if (!prov) return null;
+  // llama-3.3-70b-versatile is gone from Groq's free tier (live 2026-12-21:
+  // provider 404 model_not_found). openai/gpt-oss-120b is Groq's production
+  // tool-calling model. FLOOPI_MODEL still overrides everything.
+  return process.env.FLOOPI_MODEL || (prov === 'groq' ? 'openai/gpt-oss-120b' : 'gpt-4o-mini');
+}
 const TOOLS = [
   { type: 'function', function: { name: 'search_dishes', description: 'Search real available Floop dishes by words, veg, budget (rupees) or kitchen. Returns real dishes with prices.',
     parameters: { type: 'object', properties: { query: { type: 'string' }, veg: { type: 'boolean' }, max_rupees: { type: 'number' }, sort: { type: 'string', enum: ['price', 'popular'] } } } } },
@@ -523,7 +530,7 @@ async function aiChat(s, q, user, history) {
   const prov = provider(); if (!prov) return null;
   const url = prov === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
   const key = prov === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
-  const model = process.env.FLOOPI_MODEL || (prov === 'groq' ? 'llama-3.3-70b-versatile' : 'gpt-4o-mini');
+  const model = modelFor(prov);
   const cards = [], actions = []; let toolCalls = 0;
   const addCards = (cs) => cs.forEach((c) => { if (!cards.some((x) => x.type === c.type && x.id === c.id)) cards.push(c); });
 
@@ -580,7 +587,13 @@ async function aiChat(s, q, user, history) {
     try {
       res = await fetch(url, { method: 'POST', signal: ctl.signal,
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-        body: JSON.stringify({ model, messages, tools: TOOLS, temperature: 0.2, max_tokens: 400 }) });
+        body: JSON.stringify(Object.assign({ model, messages, tools: TOOLS, temperature: 0.2 },
+          // gpt-oss thinks before answering and the thinking counts as output:
+          // 400 tokens can come back empty. Low effort + real headroom keeps it
+          // fast and cheap; the visible answer is still capped by the prompt.
+          /gpt-oss/.test(model)
+            ? { reasoning_effort: 'low', include_reasoning: false, max_completion_tokens: 1200 }
+            : { max_tokens: 400 })) });
     } finally { clearTimeout(t); }
     if (!res.ok) { let d=''; try { const j=await res.json(); d=String((j.error&&(j.error.code||j.error.type))||'').replace(/[^a-z0-9_.-]/gi,'').slice(0,60); } catch(e){} throw new Error('provider ' + res.status + (d?' '+d:'')); }
     const data = await res.json();
@@ -590,7 +603,9 @@ async function aiChat(s, q, user, history) {
       const text = String(msg.content || '').trim();
       return text ? { reply: text, cards: cards.slice(0, 8), actions, suggestions: CHIPS.slice(0, 3), brain: prov, toolCalls } : null;
     }
-    messages.push(msg);
+    // Echo back only the standard fields — gpt-oss also returns a reasoning
+    // field, and sending provider extras back can 400 the next round.
+    messages.push({ role: 'assistant', content: msg.content || null, tool_calls: msg.tool_calls });
     for (const tc of msg.tool_calls) {
       let args = {}; try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) { /* empty */ }
       const out = await runTool(tc.function.name, args);
@@ -694,7 +709,7 @@ function flRevalidateMsg(s, m, orderRows) {
 /* ---------------- routes ---------------- */
 router.get('/status', ah(async (req, res) => {
   const s = await loadSnapshot();
-  res.json({ ok: true, name: 'Floopi', brain: (provider() && !aiDead) ? provider() : 'deterministic', ai_configured: provider(),
+  res.json({ ok: true, name: 'Floopi', brain: (provider() && !aiDead) ? provider() : 'deterministic', ai_configured: provider(), ai_model: modelFor(provider()),
     kitchens: s.restaurants.length, dishes: s.dishes.length, snapshot_at: new Date(s.at).toISOString(),
     caps: { per_minute: Number(process.env.FLOOPI_PER_MINUTE) || 10, per_day: Number(process.env.FLOOPI_PER_DAY) || 60 },
     places_orders: false, last_ai: lastAi });
