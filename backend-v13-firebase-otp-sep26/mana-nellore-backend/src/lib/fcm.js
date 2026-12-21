@@ -13,6 +13,7 @@
 // stop trying it. No credential value is ever logged or returned.
 const crypto = require('crypto');
 const db = require('../db');
+const { policyFor, marketingGate, preferenceGate, routeFor } = require('./notification-policy');
 
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'floop-d2ffa';
 const FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
@@ -136,31 +137,69 @@ async function getAccessToken() {
   return accessToken.token;
 }
 
-// ---- single-token send (awaited; returns a plain result, never throws) ----
-// data values must be strings for FCM; coerce defensively.
-async function sendToToken(token, { title, body, data }) {
-  const sa = loadServiceAccount();
-  if (sa.error) return { ok: false, skipped: true, reason: sa.error };
-  let access;
-  try {
-    access = await getAccessToken();
-  } catch (e) {
-    console.error('[fcm] access token failed:', e.message);
-    return { ok: false, error: e.message };
+// ---- message shapes (2026-12-20 notification discipline) ----
+// An order event is TWO things at most: (1) a data-only live-card sync the
+// Android service turns into the ONE silent ongoing card (or removes it at
+// delivered/cancelled), and (2) only for the sound moments (accepted,
+// almost here, delivered, cancelled/rejected, pickup-ready) a tray alert
+// whose tag replaces the previous alert for that order. Silent statuses
+// never buzz and never stack. Offers live on their own channel.
+function cleanDataOf(payload, pol) {
+  const out = {};
+  for (const [k, v] of Object.entries((payload && payload.data) || {})) {
+    if (v != null && v !== '') out[String(k)] = String(v);
   }
-  if (!access) return { ok: false, skipped: true, reason: 'no access token' };
+  out.route = routeFor(out);
+  out.channel = pol.channel;
+  out.sound = pol.sound ? '1' : '0';
+  return out;
+}
+function fcmMessages(token, payload) {
+  const pol = policyFor(payload);
+  const data = cleanDataOf(payload, pol);
+  const alert = {
+    token,
+    notification: { title: payload.title, body: payload.body },
+    data,
+    android: {
+      priority: (pol.category === 'order' || pol.category === 'work') ? 'high' : 'normal',
+      ...(pol.collapseKey ? { collapse_key: pol.collapseKey } : {}),
+      ttl: pol.category === 'offers' ? '86400s' : '3600s',
+      notification: {
+        channel_id: pol.channel,
+        ...(pol.tag ? { tag: pol.tag } : {}),
+        color: '#F4510B',
+        default_sound: pol.sound,
+        default_vibrate_timings: pol.sound,
+        notification_priority: pol.sound ? 'PRIORITY_HIGH' : 'PRIORITY_LOW',
+        visibility: 'PUBLIC',
+        sticky: false,
+      },
+    },
+    apns: { payload: { aps: pol.sound ? { sound: 'default' } : {} } },
+  };
+  if (pol.category === 'order' && data.order_id) {
+    const live = {
+      token,
+      data: { ...data, floop_live_sync: '1', title: String(payload.title || ''), body: String(payload.body || '') },
+      android: { priority: 'high', collapse_key: 'floop-live-' + data.order_id, ttl: '3600s' },
+    };
+    return pol.sound ? [live, alert] : [live];
+  }
+  if (pol.silentLive) { // order update with no id: never a tray buzz
+    return [{ token, data: { ...data, floop_live_sync: '1', title: String(payload.title || ''), body: String(payload.body || '') },
+      android: { priority: 'high', ttl: '3600s' } }];
+  }
+  return [alert];
+}
 
-  const cleanData = {};
-  for (const [k, v] of Object.entries(data || {})) cleanData[String(k)] = String(v == null ? '' : v);
-
+async function sendOneMessage(access, token, message) {
   let res;
   try {
     res = await fetchWithTimeout(fcmSendUrl(), {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: { token, notification: { title, body }, data: cleanData },
-      }),
+      body: JSON.stringify({ message }),
     }, FETCH_TIMEOUT_MS);
   } catch (e) {
     console.error('[fcm] send failed:', e.message);
@@ -175,44 +214,153 @@ async function sendToToken(token, { title, body, data }) {
     detail = JSON.stringify(j.error || j).slice(0, 300);
     fcmStatus = (j.error && j.error.status) || null;
   } catch (_) { /* keep raw text */ }
-  // Permanent token errors: the token will never deliver again. Delete it
-  // so we stop retrying it forever. Anything else (quota, 5xx, auth) is
-  // transient or config-level and the token is kept.
   const permanent = ['UNREGISTERED', 'INVALID_ARGUMENT', 'SENDER_ID_MISMATCH'];
   if (permanent.includes(fcmStatus) || /UNREGISTERED/.test(errText)) {
-    try {
-      await db.query('DELETE FROM push_tokens WHERE token = $1', [token]);
-    } catch (e) { console.error('[fcm] dead-token cleanup failed:', e.message); }
+    try { await db.query('DELETE FROM push_tokens WHERE token = $1', [token]); }
+    catch (e) { console.error('[fcm] dead-token cleanup failed:', e.message); }
     return { ok: false, unregistered: fcmStatus === 'UNREGISTERED' || /UNREGISTERED/.test(errText), error: detail };
   }
   console.error('[fcm] send error:', res.status, detail);
   return { ok: false, error: detail };
 }
 
-// ---- send to all of one user's tokens (awaited) ----
-async function sendToUser(userId, payload) {
+// ---- single-token send (awaited; returns a plain result, never throws) ----
+async function sendToToken(token, payload) {
   const sa = loadServiceAccount();
-  if (sa.error) {
-    return { configured: false, reason: sa.error, tokens: 0, sent: 0, failed: 0, results: [] };
+  if (sa.error) return { ok: false, skipped: true, reason: sa.error };
+  let access;
+  try { access = await getAccessToken(); }
+  catch (e) { console.error('[fcm] access token failed:', e.message); return { ok: false, error: e.message }; }
+  if (!access) return { ok: false, skipped: true, reason: 'no access token' };
+  let last = { ok: false, error: 'no message' };
+  for (const m of fcmMessages(token, payload)) {
+    last = await sendOneMessage(access, token, m);
+    if (!last.ok && (last.unregistered || /INVALID_ARGUMENT|SENDER_ID_MISMATCH/.test(last.error || ''))) break;
+  }
+  return last;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Real order fields for the customer's own card — never invented: ETA only
+// when eta_at is in the future, rider name/photo only when really assigned.
+// COD cancelled says plainly that no money was taken; a refund line is only
+// ever the exact backend payment_status.
+async function enrichOrder(userId, payload) {
+  const d = (payload && payload.data) || {};
+  if (!d.order_id || !UUID_RE.test(String(d.order_id))) return payload;
+  try {
+    const { rows } = await db.query(
+      `SELECT o.customer_id, o.order_number, o.order_type, o.status AS db_status,
+              o.eta_at, o.payment_method, o.payment_status, o.restaurant_id,
+              r.name AS restaurant_name, ru.name AS rider_name, rd.profile_photo AS rider_photo
+         FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+         LEFT JOIN riders rd ON rd.id = o.rider_id
+         LEFT JOIN users ru ON ru.id = rd.user_id
+        WHERE o.id = $1`, [d.order_id]);
+    const o = rows[0];
+    if (!o || String(o.customer_id) !== String(userId)) return payload;
+    const etaMin = o.eta_at ? Math.ceil((new Date(o.eta_at).getTime() - Date.now()) / 60000) : null;
+    let itemSummary = '';
+    try {
+      const items = (await db.query(
+        'SELECT name_snapshot FROM order_items WHERE order_id = $1 ORDER BY id LIMIT 4', [d.order_id])).rows;
+      if (items.length) itemSummary = items[0].name_snapshot + (items.length > 1 ? ' +' + (items.length - 1) + ' more' : '');
+    } catch (_) {}
+    let body = payload.body;
+    const st = String(d.status || '');
+    if ((st === 'cancelled' || st === 'rejected') && !/no money was taken/i.test(body || '')) {
+      if (o.payment_method === 'cod' || o.payment_status === 'void' || o.payment_status === 'pending') {
+        body = String(body || '').replace(/\s*Your (payment will be refunded|refund is being processed)\.?/i, '') + ' No money was taken.';
+      } else if (o.payment_status === 'refunded' && !/refunded/i.test(body || '')) body += ' Your payment was refunded.';
+      else if (o.payment_status === 'refund_pending' && !/refund/i.test(body || '')) body += ' Your refund is pending.';
+    }
+    return { ...payload, body, data: { ...d,
+      order_number: o.order_number || '', order_type: o.order_type || '',
+      restaurant_id: o.restaurant_id || '', restaurant_name: o.restaurant_name || '',
+      rider_name: o.rider_name || '', rider_photo: o.rider_photo || '',
+      eta_minutes: etaMin != null && etaMin > 0 ? String(etaMin) : '',
+      eta_at: o.eta_at ? new Date(o.eta_at).toISOString() : '',
+      payment_method: o.payment_method || '', payment_status: o.payment_status || '',
+      item_summary: itemSummary } };
+  } catch (e) { console.error('[fcm] enrich failed:', e.message); return payload; }
+}
+
+async function prefsFor(userId) {
+  try {
+    const { rows } = await db.query('SELECT * FROM notification_preferences WHERE user_id = $1', [userId]);
+    return rows[0] || { order_updates: true, offers: false, restaurant_open: true, rewards: true, group_orders: true };
+  } catch (_) { return null; } // table not migrated yet: order pushes fail open
+}
+
+// Scratch-ready: when a delivered order completes a real milestone, say so
+// once (dedupe row), with the real rules from pricing_config. Best-effort.
+async function maybeScratchReady(userId) {
+  try {
+    const tr = require('./ticket-rewards');
+    const [rules, count] = await Promise.all([tr.loadRules(db), tr.countTickets(db, userId)]);
+    const m = Math.floor(count / rules.milestone) * rules.milestone;
+    if (!m) return;
+    const claimed = await db.query(
+      `INSERT INTO notification_dedupe (user_id, key) VALUES ($1, $2)
+       ON CONFLICT (user_id, key) DO NOTHING RETURNING key`, [userId, 'scratch_ready_' + m]);
+    if (!claimed.rows[0]) return;
+    const title = 'Your Nellore ticket is ready to scratch';
+    const body = 'Order ' + m + ' collected. Scratch it in Your tickets.';
+    await db.query('INSERT INTO notifications (user_id, title, body) VALUES ($1, $2, $3)', [userId, title, body]).catch(() => {});
+    pushToUser(userId, { title, body, data: { type: 'scratch_ready', milestone: String(m) } });
+  } catch (e) { console.error('[fcm] scratch-ready failed:', e.message); }
+}
+
+// ---- send to all of one user's tokens (awaited) ----
+// Customer preferences and the offers discipline are enforced HERE, so no
+// call site (admin included) can bypass them. Work pushes (new order, rider
+// offer) and non-customers are never gated.
+async function sendToUser(userId, payloadIn) {
+  const sa = loadServiceAccount();
+  if (sa.error) return { configured: false, reason: sa.error, tokens: 0, sent: 0, failed: 0, results: [] };
+  let payload = await enrichOrder(userId, payloadIn);
+  const pol = policyFor(payload);
+  try {
+    const u = (await db.query('SELECT role FROM users WHERE id = $1', [userId])).rows[0];
+    if (u && u.role === 'customer' && pol.category !== 'work') {
+      const prefs = await prefsFor(userId);
+      let reason = preferenceGate(pol.category, pol.status, prefs);
+      if (!reason && pol.category === 'offers') {
+        const live = (await db.query(
+          `SELECT 1 FROM orders WHERE customer_id = $1 AND status IN
+           ('placed','accepted','preparing','ready','picked_up','on_way') LIMIT 1`, [userId])).rows[0];
+        const sent = (await db.query(
+          `SELECT COUNT(*)::int AS n FROM push_send_log
+            WHERE user_id = $1 AND category = 'offers' AND created_at > now() - interval '7 days'`,
+          [userId])).rows[0];
+        reason = marketingGate({ prefs: prefs || { offers: false }, now: new Date(),
+          hasLiveOrder: !!live, sentLast7Days: sent ? sent.n : 0 });
+      }
+      if (reason) return { configured: true, tokens: 0, sent: 0, failed: 0, suppressed: reason, results: [] };
+    }
+  } catch (e) {
+    // Offers fail CLOSED (never spam on a broken check); order pushes open.
+    if (pol.category === 'offers') return { configured: true, tokens: 0, sent: 0, failed: 0, suppressed: 'check_failed', results: [] };
+    console.error('[fcm] preference check failed:', e.message);
   }
   let rows;
-  try {
-    rows = (await db.query('SELECT token FROM push_tokens WHERE user_id = $1', [userId])).rows;
-  } catch (e) {
+  try { rows = (await db.query('SELECT token FROM push_tokens WHERE user_id = $1', [userId])).rows; }
+  catch (e) {
     console.error('[fcm] token lookup failed:', e.message);
     return { configured: true, tokens: 0, sent: 0, failed: 0, error: e.message, results: [] };
   }
-  let sent = 0;
-  let failed = 0;
-  const results = [];
+  let sent = 0; let failed = 0; const results = [];
   for (const r of rows) {
     const res = await sendToToken(r.token, payload);
     if (res.ok) sent++;
-    else {
-      failed++;
-      results.push({ error: res.unregistered ? 'unregistered (token removed)' : (res.error || 'send failed') });
-    }
+    else { failed++; results.push({ error: res.unregistered ? 'unregistered (token removed)' : (res.error || 'send failed') }); }
   }
+  if (sent > 0 && pol.category === 'offers') {
+    await db.query('INSERT INTO push_send_log (user_id, category, type) VALUES ($1, $2, $3)',
+      [userId, 'offers', pol.type]).catch(() => {});
+  }
+  if (pol.category === 'order' && pol.status === 'delivered') maybeScratchReady(userId);
   return { configured: true, tokens: rows.length, sent, failed, results };
 }
 
@@ -223,4 +371,4 @@ function pushToUser(userId, payload) {
   sendToUser(userId, payload).catch((e) => console.error('[fcm] push failed:', e.message));
 }
 
-module.exports = { isConfigured, configError, sendToToken, sendToUser, pushToUser };
+module.exports = { isConfigured, configError, sendToToken, sendToUser, pushToUser, fcmMessages };

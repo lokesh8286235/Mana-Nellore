@@ -6,6 +6,12 @@ const db = require('../db');
 const { authenticate, ah } = require('../middleware/auth');
 const { resolveRestaurantCoords } = require('../lib/geocode');
 const { haversineKm } = require('../lib/pricing');
+const { pushToUser } = require('../lib/fcm');
+async function groupNotify(userId, title, body, code) {
+  if (!userId) return;
+  await db.query('INSERT INTO notifications (user_id, title, body) VALUES ($1, $2, $3)', [userId, title, body]).catch(() => {});
+  pushToUser(userId, { title, body, data: { type: 'group_order', group_code: code } });
+}
 
 // Group orders only start at restaurants inside the Nellore service area
 // (same 50 km cut as the group picker): a group is a shared delivery, and
@@ -121,6 +127,11 @@ router.post(
       [group.id, dish_id, Math.max(1, Math.min(20, qty || 1)), String(person_name).slice(0, 50),
        caller ? caller.id : null]
     );
+    // Host hears (once per add, real name + dish) when someone else adds.
+    if (!caller || String(caller.id) !== String(group.host_user_id)) {
+      groupNotify(group.host_user_id, 'Group order update',
+        String(person_name).slice(0, 50) + ' added ' + dish.rows[0].name + '.', group.code).catch(() => {});
+    }
     res.json({ ok: true, item: inserted[0] });
   })
 );
@@ -185,6 +196,16 @@ router.post(
        WHERE gi.group_id = $1`,
       [g.id]
     );
+    // Signed-in participants (guests have no account to push) hear it closed.
+    try {
+      const people = await db.query(
+        `SELECT DISTINCT added_by_user_id FROM group_order_items
+          WHERE group_id = $1 AND added_by_user_id IS NOT NULL AND added_by_user_id <> $2`, [g.id, g.host_user_id]);
+      for (const person of people.rows) {
+        groupNotify(person.added_by_user_id, 'Group order closed',
+          'The host closed the group and is checking out.', g.code).catch(() => {});
+      }
+    } catch (e) { console.error('[group] close notify failed:', e.message); }
     res.json({ group: closed.rows[0], items: items.rows });
   })
 );

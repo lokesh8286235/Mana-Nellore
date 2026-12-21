@@ -736,7 +736,7 @@ async function placeMultiGroupOrder(req, res) {
     pushToUser(req.user.id, {
       title: 'Thanks for your order! 🙏',
       body: 'Your restaurants got the orders and kitchens are firing up! 🔥',
-      data: { type: 'order_status', status: 'placed' },
+      data: { type: 'order_status', status: 'placed', order_id: orders[0] && orders[0].order && orders[0].order.id },
     });
 
     res.status(201).json({

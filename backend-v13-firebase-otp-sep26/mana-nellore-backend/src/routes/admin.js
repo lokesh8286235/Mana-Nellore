@@ -254,19 +254,18 @@ async function sendToAllCustomers(payload) {
   if (!isConfigured()) {
     return { configured: false, reason: configError(), tokens: 0, sent: 0, failed: 0, results: [] };
   }
-  const { rows } = await db.query("SELECT token FROM push_tokens WHERE role = 'customer'");
-  let sent = 0;
-  let failed = 0;
-  const results = [];
+  // Per USER through sendToUser, never raw tokens: offers opt-in, max 2 a
+  // week, quiet hours and live-order suppression cannot be bypassed here.
+  const { sendToUser } = require('../lib/fcm');
+  const { rows } = await db.query("SELECT DISTINCT user_id FROM push_tokens WHERE role = 'customer'");
+  let sent = 0; let failed = 0; let tokens = 0; let suppressed = 0; const results = [];
   for (const r of rows) {
-    const res = await sendToToken(r.token, payload);
-    if (res.ok) sent++;
-    else {
-      failed++;
-      results.push({ error: res.unregistered ? 'unregistered (token removed)' : (res.error || 'send failed') });
-    }
+    const res = await sendToUser(r.user_id, payload);
+    sent += res.sent || 0; failed += res.failed || 0; tokens += res.tokens || 0;
+    if (res.suppressed) suppressed++;
+    for (const x of res.results || []) results.push(x);
   }
-  return { configured: true, tokens: rows.length, sent, failed, results };
+  return { configured: true, tokens, users: rows.length, sent, failed, suppressed, results };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

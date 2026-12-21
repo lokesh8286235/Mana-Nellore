@@ -254,14 +254,9 @@ router.put(
     );
     // Reopening pings everyone waiting on "notify me when open"
     if (wantOpen && was.rows[0] && !was.rows[0].is_open) {
-      const subs = await db.query(
-        'SELECT user_id FROM restaurant_open_alerts WHERE restaurant_id = $1', [id]
-      );
-      for (const sub of subs.rows) {
-        await notify(db, sub.user_id, `🔔 ${rows[0].name} is OPEN now!`,
-          'Your favorites are waiting — order before the rush! 🍽️');
-      }
-      await db.query('DELETE FROM restaurant_open_alerts WHERE restaurant_id = $1', [id]);
+      // Real push + in-app, claimed once (see lib/open-alerts.js).
+      try { await require('../lib/open-alerts').fireOpenAlerts(id, rows[0].name); }
+      catch (e) { console.error('[open-alerts] flip failed:', e.message); }
     }
     res.json({ restaurant: rows[0] });
   })

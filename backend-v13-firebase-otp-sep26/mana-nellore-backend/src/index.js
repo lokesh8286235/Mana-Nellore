@@ -78,6 +78,7 @@ if (!process.env.JWT_SECRET) {
 initDb()
   .then(() => {
     dbStatus.ready = true;
+    try { require('./lib/open-alerts').startOpenAlertScheduler(); } catch (e) { console.error('[open-alerts] scheduler', e.message); }
   })
   .catch((e) => {
     dbStatus.phase = e.phase || 'unknown';

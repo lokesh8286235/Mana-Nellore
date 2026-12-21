@@ -145,6 +145,31 @@ router.delete(
   })
 );
 
+// ---- Notification preferences: REAL switches, enforced in lib/fcm.js ----
+// Offers are opt-in (default off), max 2 a week, never 10pm-8am IST, never
+// during a live order. Cancelled/rejected always reach the customer.
+const PREF_KEYS = ['order_updates', 'offers', 'restaurant_open', 'rewards', 'group_orders'];
+const PREF_DEFAULTS = { order_updates: true, offers: false, restaurant_open: true, rewards: true, group_orders: true };
+router.get('/notification-preferences', ah(async (req, res) => {
+  const { rows } = await db.query('SELECT * FROM notification_preferences WHERE user_id = $1', [req.user.id]);
+  const p = { ...PREF_DEFAULTS };
+  if (rows[0]) for (const k of PREF_KEYS) p[k] = rows[0][k] === true;
+  res.json({ preferences: p, offers_rules: { max_per_week: 2, quiet_hours_ist: '22:00-08:00', never_during_live_order: true } });
+}));
+router.put('/notification-preferences', ah(async (req, res) => {
+  const cur = (await db.query('SELECT * FROM notification_preferences WHERE user_id = $1', [req.user.id])).rows[0];
+  const p = { ...PREF_DEFAULTS, ...(cur || {}) };
+  for (const k of PREF_KEYS) if (typeof (req.body || {})[k] === 'boolean') p[k] = req.body[k];
+  await db.query(
+    `INSERT INTO notification_preferences (user_id, order_updates, offers, restaurant_open, rewards, group_orders, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6, now())
+     ON CONFLICT (user_id) DO UPDATE SET order_updates=$2, offers=$3, restaurant_open=$4,
+       rewards=$5, group_orders=$6, updated_at=now()`,
+    [req.user.id, p.order_updates, p.offers, p.restaurant_open, p.rewards, p.group_orders]);
+  const out = {}; for (const k of PREF_KEYS) out[k] = p[k] === true;
+  res.json({ ok: true, preferences: out });
+}));
+
 // ---- Support tickets (any authenticated role; users see only their own) ----
 // Photo-aware version (kept); the older no-photo duplicate was removed so
 // ticket photos actually reach the server.

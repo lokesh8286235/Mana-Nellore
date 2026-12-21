@@ -1318,6 +1318,12 @@ router.put(
     await db.query('UPDATE orders SET timeline = $1::jsonb WHERE id = $2', [
       JSON.stringify(timeline), detail.id
     ]);
+    // Silent live-card state only (no buzz, no in-app clutter).
+    pushToUser(detail.customer_id, {
+      title: 'Your rider is at the kitchen',
+      body: 'Picking up your order now.',
+      data: { type: 'order_status', order_id: detail.id, status: 'at_kitchen' },
+    });
     res.json({ ok: true });
   })
 );
@@ -1386,6 +1392,7 @@ router.put(
     if (!detail) return res.status(404).json({ error: 'Delivery not found' });
     if (detail.status !== 'picked_up') return res.status(409).json({ error: `Invalid status ${detail.status}` });
     await transition(detail.id, 'on_way', 'rider');
+    await notify(detail.customer_id, 'On the way', 'Your order is on its way to you.');
     pushToUser(detail.customer_id, {
       title: 'On the way 🛵',
       body: 'Your order is on its way to you.',

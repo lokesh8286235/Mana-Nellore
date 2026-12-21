@@ -411,6 +411,33 @@ async function migrate() {
   )`);
   await q('CREATE INDEX IF NOT EXISTS idx_ticket_rewards_user ON ticket_rewards(user_id)');
 
+  // Notifications (2026-12-20): real customer preferences (offers OPT-IN,
+  // default off), the offers cap log (max 2 / rolling 7 days), and one-time
+  // dedupe keys (scratch-ready). All additive and idempotent.
+  await q(`CREATE TABLE IF NOT EXISTS notification_preferences (
+    user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    order_updates boolean NOT NULL DEFAULT true,
+    offers boolean NOT NULL DEFAULT false,
+    restaurant_open boolean NOT NULL DEFAULT true,
+    rewards boolean NOT NULL DEFAULT true,
+    group_orders boolean NOT NULL DEFAULT true,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`);
+  await q(`CREATE TABLE IF NOT EXISTS push_send_log (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    category text NOT NULL,
+    type text,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`);
+  await q('CREATE INDEX IF NOT EXISTS idx_push_send_log_user ON push_send_log(user_id, category, created_at)');
+  await q(`CREATE TABLE IF NOT EXISTS notification_dedupe (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, key)
+  )`);
+
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
