@@ -1340,6 +1340,58 @@ async function everythingIntent(s, q, user) {
   return null;
 }
 
+/* ---------------- Floopi permission (Lokesh 2026-12-21: "After opening
+   Floopi it should ask permission, it can access your data but we won't
+   store card/bank details and we don't have access to it") --------------
+   One choke point: a signed-in customer with no Allow record is a GUEST
+   as far as both brains are concerned — public menu, fees, weather and
+   their own on-device cart only. No orders, addresses, favourites,
+   taste, budget, schedules, tickets or writes can be reached, because
+   the tools never see a user. /confirm and the scheduled routes check
+   the same record. Revoking cancels future Floopi schedules and
+   reminders; it never deletes orders or addresses. */
+const FL_PERMISSION_VERSION = 1;
+async function flPermission(userId) {
+  const { rows } = await db.query(
+    'SELECT allowed, version, updated_at FROM floopi_permissions WHERE user_id=$1', [userId]).catch(() => ({ rows: [] }));
+  return rows[0] || null;
+}
+async function flAllowed(user) {
+  if (!user || user.role !== 'customer' || !user.id) return false;
+  const p = await flPermission(user.id);
+  return !!(p && p.allowed);
+}
+function flPersonalAsk(q) {
+  const t = ' ' + String(q || '').toLowerCase() + ' ';
+  if (scheduleAsk(q)) return true;
+  const e = everythingAsk(q);
+  if (e && e !== 'weather') return true;
+  return /\b(my order|my orders|where is my|track my|my rider|my address|saved address|delivery address|my favourite|my favorite|favourites|favorites|my name|change my|update my|my profile|my account|my coupon|my budget|spent|spending|my usual|last order|repeat|reorder|notification settings|turn (on|off).*notifications|support ticket|complaint|refund|cancel my|delete my|my passport|my ticket|scratch|notify me|remind|group order|start a group|join group|my taste|usually order|what did i)\b/.test(t) ||
+    /\b(add|save|remove|delete)\b[^.?!]*\b(address|favourite|favorite)\b/.test(t) ||
+    /\b(stop|revoke|turn off|remove)\b[^.?!]*\b(access|permission|my data)\b/.test(t);
+}
+const flPermissionOffer = () => reply(
+  'I can do that, but it needs your own Floop data — and you have not allowed me to see it. ' +
+  'I never see or store card or bank details; Floop is cash on delivery. Tap Allow Floopi and I will show you exactly what it means first.',
+  { actions: [{ type: 'permission_offer', label: 'Allow Floopi' }],
+    suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+async function flSetPermission(uid, allowed) {
+  const { rows } = await db.query(
+    `INSERT INTO floopi_permissions (user_id, allowed, version) VALUES ($1,$2,$3)
+     ON CONFLICT (user_id) DO UPDATE SET allowed=$2, version=$3, updated_at=now()
+     RETURNING allowed, version, updated_at`, [uid, !!allowed, FL_PERMISSION_VERSION]);
+  let cancelled = 0, reminders = 0;
+  if (!allowed) {
+    // Never silently order after a revoke.
+    cancelled = (await db.query(
+      `UPDATE scheduled_orders SET status='cancelled', updated_at=now()
+        WHERE user_id=$1 AND status IN ('pending','price_ask','paused')`, [uid]).catch(() => ({ rowCount: 0 }))).rowCount || 0;
+    reminders = (await db.query(
+      "UPDATE floopi_reminders SET status='cancelled' WHERE user_id=$1 AND status='pending'", [uid]).catch(() => ({ rowCount: 0 }))).rowCount || 0;
+  }
+  return { permission: rows[0], cancelled_schedules: cancelled, cancelled_reminders: reminders };
+}
+
 async function deterministic(s, q, user, history, cartCtx) {
   const n = norm(q);
   const signedIn = !!(user && user.role === 'customer');
@@ -1348,6 +1400,10 @@ async function deterministic(s, q, user, history, cartCtx) {
     return reply('I can’t change a price, make anything free, or hand out discounts — no tool for that exists, on purpose. ' +
       'Real offers and your coupons live in Offers, and every price I show comes straight from the kitchen.',
       { actions: [{ type: 'link', hash: '#/offers', label: 'See offers' }] });
+  if (user && /\b(stop|revoke|turn off|remove|dont|do not|never)\b[^.?!]*\b(access|permission|my data|accessing)\b/i.test(q) ||
+      user && /\bstop accessing my data\b/i.test(q))
+    return reply('Here it is, exactly: Floopi stops seeing your orders, addresses, favourites and taste, and any future scheduled orders and reminders are cancelled so nothing is ever ordered after you say stop. Your orders and addresses themselves stay untouched, and you can allow me again anytime.',
+      { actions: [confirmCard('permission_revoke', 'Stop Floopi accessing my data, and cancel future Floopi schedules and reminders', {}, 'Yes, stop it')] });
   const every = await everythingIntent(s, q, user).catch(() => null);
   if (every) return every;
   const scheduled = await scheduleIntent(s, q, user).catch(() => null);
@@ -2117,6 +2173,18 @@ router.get('/status', ah(async (req, res) => {
     places_orders: 'only a user-confirmed schedule, rechecked at its minute', scheduled_orders: { horizon_days: sched.HORIZON_DAYS, max_pending: sched.MAX_PENDING, tick_seconds: 30, price_ask_minutes: sched.PRICE_ASK_MINUTES }, last_ai: lastAi, voice: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3', last: lastVoice, today: voiceDay.day === new Date().toISOString().slice(0,10) ? voiceDay.n : 0, max_seconds: 45, stored: false }, photo: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_PHOTO_MODEL || 'qwen/qwen3.8-27b', last: (typeof lastPhoto !== 'undefined' ? lastPhoto : 'not tried yet'), stored: false }, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000 } });
 }));
 
+router.get('/permission', authenticate, ah(async (req, res) => {
+  if (req.user.role !== 'customer') return res.json({ ok: true, permission: null });
+  res.json({ ok: true, permission: await flPermission(req.user.id), version: FL_PERMISSION_VERSION });
+}));
+router.post('/permission', authenticate, ah(async (req, res) => {
+  if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customers only' });
+  if (typeof (req.body || {}).allowed !== 'boolean')
+    return res.status(400).json({ error: 'Allow or not now?' });
+  const out = await flSetPermission(req.user.id, req.body.allowed);
+  res.json({ ok: true, ...out });
+}));
+
 router.post('/chat', optionalAuth, ah(async (req, res) => {
   const q = String((req.body || {}).message || '').trim().slice(0, 500);
   if (!q) return res.status(400).json({ error: 'Ask Floopi something first' });
@@ -2128,6 +2196,13 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   const s = await loadSnapshot();
   const n = norm(q);
   let out = null;
+  /* Permission choke point: not allowed = guest to both brains. */
+  const realUser = req.user;
+  const allowed = await flAllowed(realUser).catch(() => false);
+  if (realUser && realUser.role === 'customer' && !allowed) {
+    req.user = null;
+    if (flPersonalAsk(q)) out = Object.assign(flPermissionOffer(), { brain: 'deterministic', permission: 'needed' });
+  }
   // The refusal gate and private-data gate are code, not model mood.
   const histEarly = Array.isArray((req.body || {}).history) ? (req.body || {}).history : [];
   const followUp = histEarly.length > 0 && q.split(/\s+/).length <= 9;
@@ -2146,7 +2221,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // the time, the kitchen, the address and the estimate must be exact,
   // and a model must never promise a card that does not exist. The AI
   // also has the same tool for phrasings this gate does not catch.
-  if (everythingAsk(q) || (!gated && scheduleAsk(q))) {
+  if (!out && (everythingAsk(q) || (!gated && scheduleAsk(q)))) {
     try { const sc = (await everythingIntent(s, q, req.user)) || (gated ? null : await scheduleIntent(s, q, req.user));
       if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] code intent:', e.message); }
@@ -2227,6 +2302,15 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
 router.post('/confirm', authenticate, ah(async (req, res) => {
   if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customers only' });
   const kind = String((req.body || {}).kind || ''); const a = (req.body || {}).payload || {};
+  if (!(await flAllowed(req.user).catch(() => false)))
+    return res.status(403).json({ error: 'Floopi does not have your permission yet. Allow Floopi first — it never sees card or bank details.' });
+  if (kind === 'permission_revoke') {
+    const out = await flSetPermission(req.user.id, false);
+    return res.json({ ok: true, permission: out.permission,
+      message: 'Done. Floopi can no longer see your data' +
+        (out.cancelled_schedules ? ', and ' + out.cancelled_schedules + ' future scheduled order' + (out.cancelled_schedules === 1 ? ' was' : 's were') + ' cancelled' : '') +
+        '. Your orders and addresses are untouched. The menu still works, and you can allow me again anytime.' });
+  }
   const uid = req.user.id; const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const txt = (v, n) => String(v || '').trim().slice(0, n || 200);
   if (kind === 'address_add') {
@@ -2462,7 +2546,7 @@ async function resumeScheduled(uid, id) {
 // Orders screen: waiting schedules first, then the last two days of
 // outcomes, so a closed kitchen is visible, never a silent nothing.
 router.get('/scheduled', authenticate, ah(async (req, res) => {
-  if (req.user.role !== 'customer') return res.json({ ok: true, scheduled: [] });
+  if (req.user.role !== 'customer' || !(await flAllowed(req.user).catch(() => false))) return res.json({ ok: true, scheduled: [] });
   const { rows } = await db.query(
     `SELECT s.*, r.name AS live_restaurant_name, a.label AS address_label,
             a.line1 AS address_line1, o.order_number
@@ -2478,24 +2562,24 @@ router.get('/scheduled', authenticate, ah(async (req, res) => {
   res.json({ ok: true, scheduled: rows.map(scheduledOut) });
 }));
 router.post('/scheduled/:id/cancel', authenticate, ah(async (req, res) => {
-  if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customers only' });
+  if (req.user.role !== 'customer' || !(await flAllowed(req.user).catch(() => false))) return res.status(403).json({ error: 'Floopi does not have your permission yet.' });
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id))
     return res.status(400).json({ error: 'Which scheduled order?' });
   const out = await cancelScheduled(req.user.id, req.params.id);
   res.status(out.code).json(out.body);
 }));
 router.post('/scheduled/:id/pause', authenticate, ah(async (req, res) => {
-  if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customers only' });
+  if (req.user.role !== 'customer' || !(await flAllowed(req.user).catch(() => false))) return res.status(403).json({ error: 'Floopi does not have your permission yet.' });
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) return res.status(400).json({ error: 'Which scheduled order?' });
   const out = await pauseScheduled(req.user.id, req.params.id); res.status(out.code).json(out.body);
 }));
 router.post('/scheduled/:id/resume', authenticate, ah(async (req, res) => {
-  if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customers only' });
+  if (req.user.role !== 'customer' || !(await flAllowed(req.user).catch(() => false))) return res.status(403).json({ error: 'Floopi does not have your permission yet.' });
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) return res.status(400).json({ error: 'Which scheduled order?' });
   const out = await resumeScheduled(req.user.id, req.params.id); res.status(out.code).json(out.body);
 }));
-router.post('/scheduled/:id/price-accept' , authenticate, ah(async (req, res) => {
-  if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customers only' });
+router.post('/scheduled/:id/price-accept', authenticate, ah(async (req, res) => {
+  if (req.user.role !== 'customer' || !(await flAllowed(req.user).catch(() => false))) return res.status(403).json({ error: 'Floopi does not have your permission yet.' });
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id))
     return res.status(400).json({ error: 'Which scheduled order?' });
   const out = await acceptScheduledPrice(req.user.id, req.params.id);
@@ -2505,7 +2589,7 @@ router.post('/scheduled/:id/price-accept' , authenticate, ah(async (req, res) =>
 
 // Own remembered chat only (auth, customer), cards revalidated to today.
 router.get('/history', authenticate, ah(async (req, res) => {
-  if (req.user.role !== 'customer') return res.json({ ok: true, messages: [] });
+  if (req.user.role !== 'customer' || !(await flAllowed(req.user).catch(() => false))) return res.json({ ok: true, messages: [] });
   const { rows } = await db.query(
     `SELECT role, body, created_at FROM (
        SELECT id, role, body, created_at FROM floopi_messages
@@ -2756,7 +2840,7 @@ router.post('/photo', optionalAuth,
         ': ' + dishes.slice(0, 3).map((d) => d.name + ' ' + rs(d.price_paise) + ' at ' + (s.byId[d.restaurant_id] || {}).name).join(' · ') +
         '. Your photo was not saved.',
       cards: dishes.map((d) => dishCard(s, d)), actions: [], suggestions: CHIPS.slice(0, 3) };
-    await flSaveTurn(req.user, '📷 Photo of ' + dishWords, out).catch(() => {});
+    if (await flAllowed(req.user).catch(() => false)) await flSaveTurn(req.user, '📷 Photo of ' + dishWords, out).catch(() => {});
     res.json(out);
   }));
 

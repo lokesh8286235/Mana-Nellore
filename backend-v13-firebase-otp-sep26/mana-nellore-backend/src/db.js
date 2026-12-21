@@ -491,6 +491,12 @@ async function migrate() {
     created_at timestamptz NOT NULL DEFAULT now()
   )`);
   await q('CREATE INDEX IF NOT EXISTS idx_reminders_due ON floopi_reminders(status, remind_at)');
+  await q(`CREATE TABLE IF NOT EXISTS floopi_permissions (
+    user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    allowed boolean NOT NULL,
+    version integer NOT NULL DEFAULT 1,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`);
   await q(`CREATE TABLE IF NOT EXISTS floopi_budgets (
     user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     monthly_paise integer NOT NULL CHECK (monthly_paise > 0),
