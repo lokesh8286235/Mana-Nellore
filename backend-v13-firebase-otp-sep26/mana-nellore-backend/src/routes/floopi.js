@@ -1660,6 +1660,36 @@ function followupIntent(s, q, user, history, cartCtx, turns) {
     return reply('Okay. I am right here — a dish, a budget, or your order, whenever you like.', { suggestions: CHIPS.slice(0, 3) });
   }
 
+  /* ---- remove a NAMED dish ("plain biryani teseyi", "remove plain
+     biryani") — code, before any brain can read a dish name as an add ---- */
+  if (/\b(remove|delete|take out|drop)\b/.test(t) &&
+      !/\b(favourite|favorite|address|account|budget|scheduled|schedule|access|permission|notification)\b/.test(t)) {
+    const named = (list) => list.map((d) => {
+      const dn = norm(d.name);
+      const score = t.includes(dn) ? 100 + dn.length
+        : dn.split(' ').filter((w) => w.length > 2 && t.split(' ').includes(w)).length * 10;
+      return { d, score };
+    }).filter((x) => x.score >= 10).sort((a, b) => b.score - a.score);
+    const cartDishes = cart.map((c) => s.dishes.find((x) => String(x.id) === String(c.dish_id))).filter(Boolean);
+    const hit = named(cartDishes);
+    if (hit.length) {
+      const best = hit.filter((x) => x.score === hit[0].score);
+      if (best.length > 1)
+        return reply('Which one should come out — ' + best.map((x) => x.d.name + ' at ' + kitchen(x.d)).join(', or ') + '? Nothing is removed yet.',
+          { cards: best.map((x) => dishCard(s, x.d)) });
+      return reply('I can remove ' + hit[0].d.name + ' from your cart. Nothing is removed yet — tap Confirm on the card.',
+        { cards: [dishCard(s, hit[0].d)], actions: [{ type: 'cart_remove', dish_ids: [hit[0].d.id] }] });
+    }
+    const known = named(dishes.length ? dishes : s.dishes);
+    if (known.length && known[0].score >= 100)
+      return reply(known[0].d.name + ' is not in your cart, so there is nothing to remove — I have not added it.' +
+        (cart.length ? ' In your cart: ' + cart.map((c) => (c.qty || 1) + ' × ' + c.name).join(', ') + '.' : ' Your cart is empty right now.'),
+        { actions: [{ type: 'link', hash: '#/carts', label: 'Open cart' }] });
+    if (!cart.length && /\b(remove|delete|take out|drop)\b/.test(t) && t.split(' ').length > 1)
+      return reply('Your cart is empty right now, so there is nothing to remove — I have not added anything.',
+        { actions: [{ type: 'link', hash: '#/carts', label: 'Open cart' }], suggestions: CHIPS.slice(0, 3) });
+  }
+
   /* ---- remove it / cancel that (a confirm card, always) ---- */
   const removeM = t.match(/^(remove|delete|take out|take|cancel|drop)\s+(it|that|this|them|those|that one|this one|the (first|second|third|fourth|fifth|sixth|last)( one)?|(first|second|third|fourth|fifth|sixth|last)( one)?)( out| from( my)? cart)?$/) ||
     /^(remove it|take it out|cancel that|remove that)$/.test(t) && [t];
@@ -2569,7 +2599,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
    translation. English asks never touch any of this: no extra call,
    no extra wait. Voice: Whisper now listens in the customer's own
    language instead of being forced to English. */
-const FL_TANGLISH = new Set(('naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu').split(' '));
+const FL_TANGLISH = new Set(('teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga late aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu').split(' '));
 function flDetectLang(q) {
   const t = String(q || '');
   if (/[\u0C00-\u0C7F]/.test(t)) return 'te'; // Telugu script
@@ -2645,6 +2675,17 @@ function flTePrepare(raw) {
     .replace(/\b(\d{3,6})\s+lo\b/gi, ' under ₹$1 ')
     .replace(/\b(\d{1,2})\s*(?:members?|mandi|vallu|vaallu|manushulu|janam)\b/gi, ' $1 people ')
     .replace(/(\d{1,2})\s*మంది/g, ' $1 people ');
+  // verbs, every spelling Nellore types (Lokesh: "plain biryani
+  // teseyi" was ADDED, because teseyi was not in the book)
+  t = t.replace(/\b(?:teseyi|teeseyi|tesey|teesey|teseyyi|teeseyyi|theesey|thisey|thiseyi|tisei|teseyandi|teeseyandi|teesi\s*vey|teesi\s*veyyi)\b/gi, ' remove ')
+    .replace(/(?:తీసేయి|తీసేయండి|తీసెయ్|తీయి|తీసేయ్)/g, ' remove ')
+    .replace(/\b(?:cart\s*)?(?:motham|mottham|anni)\s*(?:khali|kali|clear)\b|\bkhali\s*chey\w*\b/gi, ' clear my cart ')
+    .replace(/\b(?:oddhu|oddu|vaddu|vaddhu)\b/gi, ' I do not want it ')
+    .replace(/(?:వద్దు|ఒద్దు)/g, ' I do not want it ')
+    .replace(/\b(?:aapu|aapandi|apu|apandi|aapey)\b/gi, ' cancel ')
+    .replace(/(?:ఆపు|ఆపండి)/g, ' cancel ')
+    .replace(/\b(?:pampinchu|pampandi|pampichu|techu|tecchi|teesukura|thisukura)\b/gi, ' deliver ')
+    .replace(/\b(?:thakkuva|takuva)\b/gi, ' takkuva ');
   // days and repeats
   const days = { somavaram:'Monday', mangalavaram:'Tuesday', budhavaram:'Wednesday', guruvaram:'Thursday', sukravaram:'Friday', shukravaram:'Friday', sanivaram:'Saturday', aadivaram:'Sunday', adivaram:'Sunday',
     'సోమవారం':'Monday', 'మంగళవారం':'Tuesday', 'బుధవారం':'Wednesday', 'గురువారం':'Thursday', 'శుక్రవారం':'Friday', 'శనివారం':'Saturday', 'ఆదివారం':'Sunday' };
@@ -2682,6 +2723,7 @@ async function flTranslateOut(out, lang) {
   });
   (out.suggestions || []).forEach((s, i) => take(() => s, (x) => { out.suggestions[i] = x; }));
   if (!fields.length) return out;
+  lang = 'tanglish'; // Telugu in, Tanglish out — his rule, how Nellore reads
   const style = lang === 'te'
     ? 'natural spoken Telugu written in TELUGU SCRIPT (\u0C00-\u0C7F), the way a Nellore friend talks, never textbook Telugu and NEVER Telugu in English letters. Every Telugu word must be Telugu script; only dish names, restaurant names, Floop, Floopi, numbers, ₹ and button names stay Latin. Example of the exact style: "Plain Biryani, Asli Nellore \u0C28\u0C41\u0C02\u0C1A\u0C3F, ₹140 \u0C2E\u0C3E\u0C24\u0C4D\u0C30\u0C2E\u0C47. ADD \u0C28\u0C4A\u0C15\u0C4D\u0C15\u0C02\u0C21\u0C3F, cart \u0C32\u0C4B \u0C2A\u0C46\u0C21\u0C24\u0C3E\u0C28\u0C41." If a line has no Telugu script it is wrong.'
     : 'Tanglish: Telugu in English letters exactly the way Nellore people type on WhatsApp, never Telugu script, simple and warm. The WHOLE line is Tanglish, never an English sentence: not "Tap ADD to put it in your cart" but "ADD nokkandi, cart lo pedathanu"; not "the exact bill will be shown at checkout" but "exact bill checkout lo chupistha". Only dish and restaurant names, numbers, ₹ and button names stay as they are. Example: "Plain Biryani, Asli Nellore nunchi, ₹140 matrame. ADD nokkandi, cart lo pedathanu."';
