@@ -2369,7 +2369,13 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
         restaurantId: rest && rest.id, openOnly: !!a.open_only,
         sort: name === 'cheapest' ? 'price' : (a.sort === 'popular' ? 'popular' : 'price') });
       if (!/onion|ingredient|vegetable/.test(norm(a.query || '')))
-        list = list.filter((d) => !/^(onions?|tomatoes?|potatoes?|garlic|ginger|chillies|chilies|lemons?|vegetables?)$/i.test(String(d.name).trim()));
+        list = list.filter((d) => !/\b(onions?|tomatoes?|potatoes?|garlic|ginger|lemons?)\b/i.test(String(d.name)) || /biryani|rice|curry|dosa|fry|chicken|paneer/i.test(String(d.name)));
+      // "veg food under 200" is a meal, not the six cheapest objects in
+      // Nellore. No real dish words + a budget = substantial mains first.
+      if (name === 'search_dishes' && a.max_rupees && !norm(a.query || '').replace(/\b(food|veg|non veg|meal|something|dish|dishes|item|items|spicy|hot|good|best|tasty)\b/g, '').trim()) {
+        const mains = list.filter((d) => /biryani|dosa|meals?|fried rice|curry|paneer|thali|combo|chicken|mutton|fish|egg|noodles|pizza|burger/i.test(String(d.name)));
+        if (mains.length) list = mains;
+      }
       if (a.sort === 'protein') list = list.filter((d) => Number(d.protein_g) > 0 || d.calories > 0)
         .sort((x, y) => (Number(y.protein_g) || 0) - (Number(x.protein_g) || 0));
       const cs = list.slice(0, name === 'cheapest' ? 4 : 6).map((d) => dishCard(s, d)); addCards(cs);
