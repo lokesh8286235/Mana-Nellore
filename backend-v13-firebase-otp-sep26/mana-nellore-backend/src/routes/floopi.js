@@ -1677,6 +1677,14 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   /* b1037: the model sometimes SAYS "tap Confirm" without proposing
      anything (caught live: name change, no card — Lokesh's bug). If
      code can set the exact change up, code's card wins. */
+  { const pn = (out.actions || []).find((a) => a && a.type === 'confirm' && a.kind === 'profile_name');
+    if (pn && !norm(q).includes(norm((pn.payload || {}).name || '###'))) {
+      /* "change my name" with no new name: the model once confirmed the
+         CURRENT name back (caught live b1037). Ask, never guess. */
+      const det = await accountIntent(s, q, req.user, hist, cartCtx).catch(() => null);
+      out = det ? Object.assign(det, { brain: out.brain || 'deterministic' })
+        : Object.assign(reply('What name should Floop use for you? Tell me like this: my name is Priya.'), { brain: out.brain });
+    } }
   if (!(out.actions || []).some((a) => a && a.type === 'confirm')) {
     try { const det = await accountIntent(s, q, req.user, hist, cartCtx);
       if (det && (det.actions || []).some((a) => a && a.type === 'confirm'))
