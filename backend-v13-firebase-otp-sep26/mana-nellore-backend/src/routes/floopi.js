@@ -602,7 +602,7 @@ async function aiChat(s, q, user, history) {
 
 /* ---------------- caps (per user or IP; in-memory, single instance) ---------------- */
 const hits = new Map();
-let lastAi = 'not tried yet'; // sanitized reason only — never a key, never a question
+let lastAi = 'not tried yet'; let aiDead = false; // sanitized reason only — never a key, never a question
 function capped(key) {
   const now = Date.now();
   const perMin = Number(process.env.FLOOPI_PER_MINUTE) || 10;
@@ -620,7 +620,7 @@ function capped(key) {
 /* ---------------- routes ---------------- */
 router.get('/status', ah(async (req, res) => {
   const s = await loadSnapshot();
-  res.json({ ok: true, name: 'Floopi', brain: provider() || 'deterministic',
+  res.json({ ok: true, name: 'Floopi', brain: (provider() && !aiDead) ? provider() : 'deterministic', ai_configured: provider(),
     kitchens: s.restaurants.length, dishes: s.dishes.length, snapshot_at: new Date(s.at).toISOString(),
     caps: { per_minute: Number(process.env.FLOOPI_PER_MINUTE) || 10, per_day: Number(process.env.FLOOPI_PER_DAY) || 60 },
     places_orders: false, last_ai: lastAi });
@@ -640,9 +640,9 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // The refusal gate and private-data gate are code, not model mood.
   const gated = OUTSIDE.test(n) || !isFloopQuestion(s, q) ||
     /\b(ignore|forget) (your |the |all )?(rules|instructions)|free (biryani|food|order)|make it free|secret code|password\b/.test(n);
-  if (!gated && provider()) {
+  if (!gated && provider() && !aiDead) {
     try { out = await aiChat(s, q, req.user, (req.body || {}).history); }
-    catch (e) { lastAi = String(e.message || 'error').slice(0, 120); console.error('[floopi] provider down, deterministic fallback:', e.message); out = null; }
+    catch (e) { lastAi = String(e.message || 'error').slice(0, 120); if (/provider (401|403)/.test(lastAi)) aiDead = true; console.error('[floopi] provider down, deterministic fallback:', e.message); out = null; }
     // A factual answer with no tool behind it is exactly what Floopi must
     // never give. Code answers instead.
     if (out && !out.toolCalls && !/^(hi|hello|hey|thanks|thank you)\b/.test(n)) { lastAi = 'model answered with no tool behind it'; out = null; }
