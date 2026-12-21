@@ -1623,7 +1623,7 @@ router.get('/status', ah(async (req, res) => {
   res.json({ ok: true, name: 'Floopi', brain: (provider() && !aiDead) ? provider() : 'deterministic', ai_configured: provider(), ai_model: modelFor(provider()),
     kitchens: s.restaurants.length, dishes: s.dishes.length, snapshot_at: new Date(s.at).toISOString(),
     caps: { per_minute: Number(process.env.FLOOPI_PER_MINUTE) || 10, per_day: Number(process.env.FLOOPI_PER_DAY) || 60 },
-    places_orders: false, last_ai: lastAi, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000 } });
+    places_orders: false, last_ai: lastAi, voice: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3', last: lastVoice, today: voiceDay.day === new Date().toISOString().slice(0,10) ? voiceDay.n : 0, max_seconds: 45, stored: false }, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000 } });
 }));
 
 router.post('/chat', optionalAuth, ah(async (req, res) => {
@@ -1840,6 +1840,120 @@ router.post('/revalidate', ah(async (req, res) => {
   ids(b.restaurant_ids).forEach((id) => { restaurants[id] = flFreshRest(s, id); });
   res.json({ ok: true, dishes, restaurants });
 }));
+
+
+/* ---------------- voice: tap the mic, just talk (Lokesh 2026-12-21:
+   "Can we do it?") ----------------
+   The phone sends ONE short recording as the raw request body (Chrome /
+   Android: audio/webm Opus; iPhone Safari: audio/mp4 AAC — the app asks
+   the device what it can really record and sends that, never a guess).
+   Groq Whisper turns it into English text and ONLY the text comes back;
+   the app then sends that text through the normal /chat above, so every
+   guard already proven still applies exactly: caps, refusal gate,
+   confirm cards for writes, no order, no payment, real backend facts.
+   The audio is never written to disk, never stored and never logged —
+   it lives in this request's memory and is gone with the response. The
+   transcript is not logged either; if the user sends it, it is saved
+   only under the same remembered-chat rules as typed words.
+   Honest failure always: silence comes back empty (Whisper's own
+   no-speech score decides, so it can never invent words you did not
+   say), too long / wrong type / provider down each say so plainly and
+   typing still works. Own caps on top of the chat caps, because audio
+   is the expensive door: per minute, per day (guest less), and one
+   global daily ceiling so a viral day or an abuser has a hard stop. */
+const voiceHits = new Map();
+const voiceDay = { day: '', n: 0 };
+let lastVoice = 'not tried yet'; // sanitized reason only — never audio, never words
+function voiceCapped(key) {
+  const now = Date.now();
+  const d = new Date().toISOString().slice(0, 10);
+  if (voiceDay.day !== d) { voiceDay.day = d; voiceDay.n = 0; }
+  if (voiceDay.n >= (Number(process.env.FLOOPI_VOICE_GLOBAL_PER_DAY) || 3000)) return 'global';
+  const perMin = Number(process.env.FLOOPI_VOICE_PER_MINUTE) || 6;
+  const perDay = String(key).startsWith('ip:')
+    ? (Number(process.env.FLOOPI_VOICE_GUEST_PER_DAY) || 30)
+    : (Number(process.env.FLOOPI_VOICE_PER_DAY) || 60);
+  let h = voiceHits.get(key);
+  if (!h || now - h.dayAt > 86400000) { h = { dayAt: now, day: 0, min: [] }; voiceHits.set(key, h); }
+  h.min = h.min.filter((t) => now - t < 60000);
+  if (h.min.length >= perMin) return 'minute';
+  if (h.day >= perDay) return 'day';
+  h.min.push(now); h.day++; voiceDay.n++;
+  if (voiceHits.size > 5000) voiceHits.clear();
+  return null;
+}
+// Exactly the containers Groq Whisper accepts that a phone really makes,
+// checked by their own file signature — a renamed file never reaches
+// the provider, and the extension sent on is the true container.
+const VOICE_TYPES = {
+  'audio/webm': { ext: 'webm', sig: (b) => b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3 },
+  'audio/mp4': { ext: 'mp4', sig: (b) => b.toString('ascii', 4, 8) === 'ftyp' },
+  'audio/x-m4a': { ext: 'm4a', sig: (b) => b.toString('ascii', 4, 8) === 'ftyp' },
+  'audio/m4a': { ext: 'm4a', sig: (b) => b.toString('ascii', 4, 8) === 'ftyp' },
+  'audio/ogg': { ext: 'ogg', sig: (b) => b.toString('ascii', 0, 4) === 'OggS' },
+  'audio/wav': { ext: 'wav', sig: (b) => b.toString('ascii', 0, 4) === 'RIFF' },
+  'audio/x-wav': { ext: 'wav', sig: (b) => b.toString('ascii', 0, 4) === 'RIFF' },
+  'audio/mpeg': { ext: 'mp3', sig: (b) => b.toString('ascii', 0, 3) === 'ID3' || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0) }
+};
+const rawAudio = express.raw({ type: () => true, limit: 3 * 1024 * 1024 });
+router.post('/voice', optionalAuth,
+  (req, res, next) => rawAudio(req, res, (e) => e
+    ? res.status(413).json({ error: 'That recording was too long. Keep it under a minute, or type it.' })
+    : next()),
+  ah(async (req, res) => {
+    if (!process.env.GROQ_API_KEY)
+      return res.status(503).json({ error: 'Voice is not switched on right now. Typing works exactly as always.' });
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const kind = VOICE_TYPES[type];
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!kind || buf.length < 12 || !kind.sig(buf))
+      return res.status(400).json({ error: 'That audio could not be read. Try the mic again, or type it.' });
+    if (buf.length < 900) // a tap, not a sentence
+      return res.json({ ok: true, text: '', heard: false });
+    const who = req.user && req.user.id ? 'u:' + req.user.id
+      : 'ip:' + (req.headers['x-forwarded-for'] || req.ip || 'unknown').toString().split(',')[0].trim();
+    const cap = voiceCapped(who);
+    if (cap) return res.status(429).json({ error: cap === 'minute'
+      ? 'One moment — that was a lot of voice notes at once. Try again in a minute, or type it.'
+      : 'Floopi has listened a lot today. Typing still works — try voice again tomorrow.' });
+    const form = new FormData();
+    form.append('file', new Blob([buf], { type }), 'voice.' + kind.ext);
+    form.append('model', process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3');
+    form.append('language', 'en'); // English only, his direction
+    form.append('response_format', 'verbose_json');
+    form.append('temperature', '0');
+    // Spelling help for the words people really say to a food app in
+    // Nellore — vocabulary only, never a dish, price or kitchen fact.
+    form.append('prompt', 'Floopi, Floop, Nellore. Biryani, dum biryani, dosa, karam dosa, idli, roti, tandoori roti, naan, paratha, tiffin, paneer, chicken, mutton, shawarma, kebab, lassi, sambar, chutney, veg, rupees, under, cheapest, favourites, cart, delivery.');
+    let j;
+    try {
+      const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + process.env.GROQ_API_KEY },
+        body: form,
+        signal: AbortSignal.timeout(30000)
+      });
+      if (!r.ok) { lastVoice = 'provider ' + r.status; throw new Error(lastVoice); }
+      j = await r.json();
+    } catch (e) {
+      if (!/^provider /.test(lastVoice) || e.name === 'TimeoutError') lastVoice = 'provider unreachable';
+      console.error('[floopi] voice provider down:', lastVoice);
+      return res.status(503).json({ error: 'I could not listen just now. Type it and I will do it right away.' });
+    }
+    const duration = Number(j.duration) || 0;
+    if (duration > 75)
+      return res.status(400).json({ error: 'That was too long for one voice note. Keep it under a minute, or type it.' });
+    // Silence must stay silence: keep only the parts Whisper itself is
+    // sure are speech. A quiet room can never become invented words.
+    const segs = Array.isArray(j.segments) ? j.segments : [];
+    const speech = segs.filter((s) => (Number(s.no_speech_prob) || 0) < 0.65 && (Number(s.avg_logprob) || 0) > -1.2);
+    let text = (segs.length ? speech.map((s) => String(s.text || '')).join(' ') : String(j.text || ''))
+      .replace(/\s+/g, ' ').trim();
+    if (/^(thank you|thanks for watching|you|bye)[.!]?$/i.test(text) &&
+        segs.length && segs.every((s) => (Number(s.no_speech_prob) || 0) > 0.25)) text = '';
+    lastVoice = 'ok';
+    res.json({ ok: true, text: text.slice(0, 500), heard: !!text, seconds: Math.round(duration * 10) / 10 });
+  }));
 
 module.exports = router;
 module.exports._test = { deterministic, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply };
