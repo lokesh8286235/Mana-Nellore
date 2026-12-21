@@ -884,6 +884,7 @@ if (/\b(timings?|hours|when do kitchens|opening hours)\b/.test(n) && !matchResta
    order and says why. One-time only, cash on delivery, one kitchen. */
 function scheduleAsk(q) {
   const t = ' ' + String(q || '').toLowerCase() + ' ';
+  if (/\byesterday\b/.test(t)) return null; // the past is not a schedule
   if (/\b(pause|hold)\b/.test(t) && /\b(schedul|daily|weekly|every|repeat)\b/.test(t)) return 'pause';
   if (/\b(resume|restart|continue)\b/.test(t) && /\b(schedul|daily|weekly|every|repeat)\b/.test(t)) return 'resume';
   if (/\bcancel\b/.test(t) && (/\bschedul/.test(t) || /\b(daily|weekly|every day|repeat)\b/.test(t) || sched.parseScheduleTime(q))) return 'cancel';
@@ -1285,6 +1286,8 @@ async function everythingIntent(s, q, user) {
   }
 
   if (ask === 'group') {
+    if (/\b(how|what is|explain)\b/.test(norm(q)) && !/\b(start|create|join)\b/.test(norm(q)))
+      return reply('Group orders start on the restaurant page: tap Group, share the 6-character code, everyone adds their own dishes, and the host closes it into one checkout. Tell me a kitchen and I can start one for you with a Confirm card.');
     const code = (String(q).toUpperCase().match(/\b([A-F0-9]{6})\b/) || [])[1];
     if (code || /\bjoin\b/.test(t)) {
       if (!code) return reply('Tell me the 6-character group code your host shared, like “join group A1B2C3”, and I will check it for real.');
@@ -2717,6 +2720,9 @@ function flTePrepare(raw) {
   t = t.replace(/\b(?:inkonchem|konchem|koncham|inka)?\s*takkuva\s*(?:di|dhi|ga)?\s*(?:chupinchu|choopinchu|chupinchi|cheppu)?\b/gi,
       (x) => /takkuva\s*(di|dhi)/i.test(x) || /chupin|choopin|cheppu/i.test(x) ? ' cheaper one ' : x)
     .replace(/\b(?:ade|adhe|ide|idhe|daanni|danni)\s+(?:oka\s+)?(\d{1,2})\s*(?:chey|cheyyi|cheyandi|cheyyandi)\b/gi, ' make it $1 ');
+  t = t.replace(/\bninna\b/gi, ' yesterday ').replace(/నిన్న/g, ' yesterday ')
+    .replace(/\b(?:naa\s+)?order\s+cancel\s*(?:chey|cheyyi|cheyandi)?\b/gi, ' cancel my order ')
+    .replace(/\bcancel\s*(?:chey|cheyyi)\s+(?:naa\s+)?order\b/gi, ' cancel my order ');
   // days and repeats
   const days = { somavaram:'Monday', mangalavaram:'Tuesday', budhavaram:'Wednesday', guruvaram:'Thursday', sukravaram:'Friday', shukravaram:'Friday', sanivaram:'Saturday', aadivaram:'Sunday', adivaram:'Sunday',
     'సోమవారం':'Monday', 'మంగళవారం':'Tuesday', 'బుధవారం':'Wednesday', 'గురువారం':'Thursday', 'శుక్రవారం':'Friday', 'శనివారం':'Saturday', 'ఆదివారం':'Sunday' };
@@ -3295,6 +3301,8 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       const exact = adds.map((id) => s.dishes.find((d) => String(d.id) === id)).filter(Boolean);
       if (exact.length) out.cards = exact.map((d) => dishCard(s, d));
     } }
+  if (out.reply) { const seenS = new Set();
+    out.reply = String(out.reply).split(/(?<=[.!?])\s+/).filter((x) => { const k = norm(x); if (!k || seenS.has(k)) return false; seenS.add(k); return true; }).join(' '); }
   if (out.reply) out.reply = String(out.reply).replace(/\*\*/g, '').replace(/^\s*[-•]\s+/gm, '').replace(/\n{3,}/g, '\n\n').trim();
   if (!flLang) { try { await flEnsureEnglish(out); } catch (e) { /* her words stand */ } }
   flObserveLearning(s, qRaw, who, hist, out, gated).catch(() => {}); // she notices, never blocks the answer
