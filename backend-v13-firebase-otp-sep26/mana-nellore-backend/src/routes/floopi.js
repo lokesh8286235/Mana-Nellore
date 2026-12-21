@@ -739,11 +739,11 @@ async function aiChat(s, q, user, history, cartCtx) {
       if (a.kind === 'address_add' && !String(payload.line1 || '').trim()) return { error: 'ask the user for the full address line first' };
       actions.push({ type: 'confirm', kind: a.kind, title: 'Confirm this change?', summary: String(a.summary || '').slice(0, 400),
         confirm_label: a.kind.includes('delete') ? 'Yes, delete' : 'Yes, do it', payload });
-      return { proposed: a.kind, summary: a.summary, note: 'NOT done yet. The user must tap Confirm on the card. Tell them exactly that.' };
+      return { proposed: a.kind, summary: a.summary, note: 'NOT done yet. The user must tap Confirm on the card. Tell them exactly that. Never say done, saved, updated or deleted before they tap.' };
     }
     if (name === 'cart_control') {
       actions.push(a.action === 'clear' ? { type: 'cart_clear' } : { type: 'cart_remove', dish_ids: (a.dish_ids || []).slice(0, 20) });
-      return { proposed: a.action, note: 'The app asks the user to confirm. Nothing removed yet.' };
+      return { proposed: a.action, note: 'NOT cleared or removed yet. You MUST say: Tap Confirm on the card and I will do it. Never say cleared, removed or done.' };
     }
     if (name === 'cart_ready') {
       const items = (a.items || []).map((i) => ({ i, d: s.dishes.find((d) => d.id === i.dish_id) }))
