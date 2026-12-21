@@ -7,6 +7,7 @@ const { ah, optionalAuth } = require('../middleware/auth');
 const { normalizeTaxRates } = require('../lib/pricing');
 const secure = require('../lib/secure');
 const bank = require('../lib/bank');
+const { getMoments } = require('../lib/moments-cache');
 
 const router = express.Router();
 
@@ -288,8 +289,8 @@ router.post(
 // Empty object when never edited: customer app uses its bundled pictures
 // and captions, so this can never blank a moment.
 router.get('/moments', ah(async (req, res) => {
-  const { rows } = await db.query("SELECT value FROM pricing_config WHERE key='daily_moments'");
-  res.json({ moments: (rows[0] && rows[0].value) || {} });
+  // 60s in-memory cache (lib/moments-cache); admin edits re-seed it.
+  res.json({ moments: await getMoments(db) });
 }));
 
 module.exports = router;

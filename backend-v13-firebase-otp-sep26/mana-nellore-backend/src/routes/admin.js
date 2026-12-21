@@ -9,6 +9,7 @@ const { authenticate, requireRole, ah } = require('../middleware/auth');
 const crypto = require('crypto');
 const secure = require('../lib/secure');
 const bank = require('../lib/bank');
+const { setMoments } = require('../lib/moments-cache');
 // Confidential fields encrypted at rest (see src/lib/secure.js). Decrypted
 // only for the admin's verification view of pending records.
 const RESTAURANT_SECRET_FIELDS = ['aadhar', 'bank_account', 'ifsc', 'upi_id'];
@@ -2241,6 +2242,7 @@ router.put('/moments', ah(async (req, res) => {
   await db.query(`INSERT INTO pricing_config (key, value) VALUES ('daily_moments', $1::jsonb)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [JSON.stringify(clean)]);
   await audit(req, 'moments_update', 'pricing_config', 'daily_moments', { slots: Object.keys(clean) });
+  setMoments(clean); // customer app sees the edit now, not after the 60s cache
   res.json({ moments: clean });
 }));
 

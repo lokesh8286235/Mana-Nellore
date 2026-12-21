@@ -8,7 +8,50 @@ const rateLimit = require('express-rate-limit');
 const { initDb } = require('./db');
 
 const app = express();
-app.use(cors());
+app.disable('x-powered-by'); // never advertise the stack
+
+/* Security headers, hand-rolled (helmet is not installed; no new
+   dependency for five headers). No Cross-Origin-Resource-Policy:
+   /img pictures are embedded by the apps on other origins. */
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (req.headers['x-forwarded-proto'] === 'https')
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+});
+
+/* CORS: Floop's own surfaces only (bug hunt 2026-12-21: it was wide
+   open). No Origin (native apps' server calls, curl, health checks)
+   is allowed; auth is a Bearer token, never a cookie, so credentials
+   stay off. Vercel previews of our own projects keep working —
+   a preview hostname must start with one of our project names, so a
+   stranger's *.vercel.app site is still refused. Capacitor WebViews
+   (Android https://localhost, iOS capacitor://localhost) are the
+   native apps themselves. */
+const CORS_ORIGINS = new Set([
+  'https://frontend-customer-omega.vercel.app',
+  'https://frontend-customer-zeta.vercel.app',
+  'https://floop-customer-preview.vercel.app',
+  'https://frontend-rider-theta.vercel.app',
+  'https://frontend-restaurant-gamma.vercel.app',
+  'https://restaurant.floop.co.in',
+  'https://mana-nellore-admin.vercel.app',
+  'https://floop.co.in',
+  'https://www.floop.co.in',
+  'https://localhost', // Capacitor Android WebView
+  'capacitor://localhost', // Capacitor iOS WebView
+]);
+const CORS_PREVIEW = /^https:\/\/(frontend-customer|frontend-rider|frontend-restaurant|frontend-admin|mana-nellore|floop-customer|floop-rider|floop-restaurant|floop-admin)[a-z0-9-]*\.vercel\.app$/;
+const CORS_LOCAL = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+app.use(cors({
+  origin(origin, cb) {
+    if (!origin || origin === 'null') return cb(null, true);
+    cb(null, CORS_ORIGINS.has(origin) || CORS_PREVIEW.test(origin) || CORS_LOCAL.test(origin));
+  },
+}));
 const path = require('path');
 app.use('/img', express.static(path.join(__dirname, '../uploads')));
 app.use(express.json({ limit: '2mb' }));
