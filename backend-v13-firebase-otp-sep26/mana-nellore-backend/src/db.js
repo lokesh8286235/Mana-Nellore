@@ -411,6 +411,24 @@ async function migrate() {
   )`);
   await q('CREATE INDEX IF NOT EXISTS idx_ticket_rewards_user ON ticket_rewards(user_id)');
 
+  // Public campaign coupons (2026-12-21): admin-created coupons are for
+  // every customer, but checkout required a per-user coupon_issuances row
+  // (only referral/ticket coupons get one), so admin coupons failed with
+  // "not issued to you" for everyone. is_public marks campaign coupons;
+  // referral/ticket coupons stay issuance-only (default false). One-time
+  // backfill: existing coupons with no issuance and no ticket reward were
+  // admin campaigns, so make them public. Runs only when the column is
+  // first added, so an admin later unchecking "everyone" is never undone.
+  await q(`DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_name = 'coupons' AND column_name = 'is_public') THEN
+      ALTER TABLE coupons ADD COLUMN is_public boolean NOT NULL DEFAULT false;
+      UPDATE coupons c SET is_public = true
+       WHERE NOT EXISTS (SELECT 1 FROM coupon_issuances ci WHERE ci.coupon_code = c.code)
+         AND NOT EXISTS (SELECT 1 FROM ticket_rewards tr WHERE tr.coupon_code = c.code);
+    END IF;
+  END $$`);
+
   // Notifications (2026-12-20): real customer preferences (offers OPT-IN,
   // default off), the offers cap log (max 2 / rolling 7 days), and one-time
   // dedupe keys (scratch-ready). All additive and idempotent.

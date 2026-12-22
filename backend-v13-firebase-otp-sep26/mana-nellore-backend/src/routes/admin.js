@@ -1009,6 +1009,16 @@ router.put(
 // Server-side coupon validation (2026-11-27): bounds on value/min/max and
 // a valid_from < valid_to window. `merged` is the create body or the
 // existing row merged with the update body.
+// Admin date inputs send date-only strings ("2026-12-31"). Stored raw, a
+// valid_to lands at midnight at the START of that day, so the coupon reads
+// expired on its last day. Pin date-only values to IST day bounds:
+// valid_from = start of day, valid_to = end of day (Nellore time).
+function couponDate(value, endOfDay) {
+  if (!value) return null;
+  const s = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s + (endOfDay ? 'T23:59:59+05:30' : 'T00:00:00+05:30');
+  return s;
+}
 function validateCoupon(merged) {
   if (merged.code !== undefined && (typeof merged.code !== 'string' || !merged.code.trim() || merged.code.trim().length > 30)) {
     return 'code must be 1-30 characters';
@@ -1046,7 +1056,7 @@ router.get(
 router.post(
   '/coupons',
   ah(async (req, res) => {
-    const { code, discount_type, value, min_order_paise, max_discount_paise, valid_from, valid_to, active, requires_student } = req.body;
+    const { code, discount_type, value, min_order_paise, max_discount_paise, valid_from, valid_to, active, requires_student, is_public } = req.body;
     if (!code || !discount_type || value == null) {
       return res.status(400).json({ error: 'code, discount_type and value are required' });
     }
@@ -1056,11 +1066,12 @@ router.post(
     const couponErr = validateCoupon({ code, discount_type, value, min_order_paise, max_discount_paise, valid_from, valid_to });
     if (couponErr) return res.status(400).json({ error: couponErr });
     const { rows } = await db.query(
-      `INSERT INTO coupons (code, discount_type, value, min_order_paise, max_discount_paise, valid_from, valid_to, active, requires_student)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-      [String(code).toUpperCase(), discount_type, Math.round(Number(value)),
+      `INSERT INTO coupons (code, discount_type, value, min_order_paise, max_discount_paise, valid_from, valid_to, active, requires_student, is_public)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [String(code).trim().toUpperCase(), discount_type, Math.round(Number(value)),
        min_order_paise || 0, max_discount_paise != null ? Math.round(Number(max_discount_paise)) : null,
-       valid_from || null, valid_to || null, active !== false, !!requires_student]
+       couponDate(valid_from, false), couponDate(valid_to, true), active !== false, !!requires_student,
+       is_public !== false]
     );
     await audit(req, 'coupon_create', 'coupon', rows[0].id, { code });
     res.status(201).json({ coupon: rows[0] });
@@ -1070,7 +1081,7 @@ router.post(
 router.put(
   '/coupons/:id',
   ah(async (req, res) => {
-    const fields = ['discount_type', 'value', 'min_order_paise', 'max_discount_paise', 'valid_from', 'valid_to', 'active', 'requires_student'];
+    const fields = ['code', 'discount_type', 'value', 'min_order_paise', 'max_discount_paise', 'valid_from', 'valid_to', 'active', 'requires_student', 'is_public'];
     const existing = await db.query('SELECT * FROM coupons WHERE id = $1', [req.params.id]);
     if (!existing.rows[0]) return res.status(404).json({ error: 'Coupon not found' });
     // Validate the merged row so a partial update (e.g. value only) is
@@ -1083,7 +1094,11 @@ router.put(
     const params = [];
     for (const f of fields) {
       if (req.body[f] !== undefined) {
-        params.push(req.body[f]);
+        let v = req.body[f];
+        if (f === 'code') v = String(v).trim().toUpperCase();
+        if (f === 'valid_from') v = couponDate(v, false);
+        if (f === 'valid_to') v = couponDate(v, true);
+        params.push(v);
         sets.push(`${f} = $${params.length}`);
       }
     }

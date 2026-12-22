@@ -158,12 +158,13 @@ async function validateItems(dbClient, menuById, items) {
 
 // Shared coupon validation — quote and place MUST agree. The code must exist,
 // be active and in-window, meet the minimum, pass the student check, AND be
-// issued to the caller (coupon_issuances). Coupons have no public flag, so
-// issuance-only: a code issued to user A cannot be redeemed by user B.
+// issued to the caller (coupon_issuances), OR be a public campaign coupon
+// (is_public, created in admin for every customer). Referral/ticket codes
+// stay issuance-only: a code issued to user A cannot be redeemed by user B.
 // Returns { discount, couponId, error } — quote reports the error softly,
 // place throws it.
 async function validateCoupon(dbClient, couponCode, subtotal, userId) {
-  const code = String(couponCode).toUpperCase();
+  const code = String(couponCode).trim().toUpperCase();
   const cRes = await dbClient.query('SELECT * FROM coupons WHERE code = $1 AND active = true', [code]);
   const coupon = cRes.rows[0];
   const now = new Date();
@@ -177,11 +178,13 @@ async function validateCoupon(dbClient, couponCode, subtotal, userId) {
     const uRes = await dbClient.query('SELECT is_student FROM users WHERE id = $1', [userId]);
     if (!uRes.rows[0] || !uRes.rows[0].is_student) return { discount: 0, couponId: null, error: 'This coupon is for verified students only' };
   }
-  const issued = await dbClient.query(
-    'SELECT 1 FROM coupon_issuances WHERE user_id = $1 AND coupon_code = $2 LIMIT 1',
-    [userId, code]
-  );
-  if (!issued.rows[0]) return { discount: 0, couponId: null, error: 'This coupon was not issued to you' };
+  if (!coupon.is_public) {
+    const issued = await dbClient.query(
+      'SELECT 1 FROM coupon_issuances WHERE user_id = $1 AND coupon_code = $2 LIMIT 1',
+      [userId, code]
+    );
+    if (!issued.rows[0]) return { discount: 0, couponId: null, error: 'This coupon was not issued to you' };
+  }
   // b952: a scratch-ticket coupon is single use. Ordinary coupons have
   // no ticket_rewards row and keep behaving exactly as before.
   if (await ticketCouponSpent(dbClient, userId, code)) {
