@@ -41,7 +41,7 @@ async function loadSnapshot() {
       db.query(
         `SELECT r.id, r.name, r.description, r.address, r.image_url, r.is_open,
                 r.is_coming_soon, r.opens_at::text AS opens_at, r.closes_at::text AS closes_at,
-                r.cuisines, r.is_pure_veg, r.verified,
+                r.cuisines, r.is_pure_veg, r.verified, r.lat, r.lng,
                 COALESCE(rn.cnt,0)::int AS rating_count, rn.live_avg AS rating_avg
            FROM restaurants r
            LEFT JOIN (SELECT ratee_id, COUNT(*) AS cnt,
@@ -123,10 +123,36 @@ function hoursText(r) {
   return a && b ? a + ' – ' + b : null;
 }
 
-function dishCard(s, d) {
+/* Customer location (Lokesh 2026-12-22: "near me biryani kavali 1000
+   lopu — manamu iche address teliyadha?"). The app now sends the
+   chosen address / current-location coordinates with every chat.
+   Distance is computed only when BOTH ends have real coordinates;
+   a kitchen with no pin gets distance_km null and is never called
+   near. No location = she asks, never pretends. */
+function flValidLoc(v) {
+  if (!v || typeof v !== 'object') return null;
+  const lat = Number(v.lat), lng = Number(v.lng);
+  if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (!lat && !lng)) return null;
+  return { lat, lng, label: String(v.label || '').slice(0, 80) || null };
+}
+function flHaversineKm(a, b, c, d) {
+  const rad = Math.PI / 180, dLat = (c - a) * rad, dLng = (d - b) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a * rad) * Math.cos(c * rad) * Math.sin(dLng / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+}
+function flRestDistKm(r, loc) {
+  if (!r || !loc) return null;
+  const lat = Number(r.lat), lng = Number(r.lng);
+  if (r.lat == null || r.lng == null || !isFinite(lat) || !isFinite(lng) || (!lat && !lng)) return null;
+  const km = flHaversineKm(loc.lat, loc.lng, lat, lng);
+  return isFinite(km) ? Math.round(km * 10) / 10 : null;
+}
+const flNearAsk = (q, orig) => /\b(near me|nearby|nearest|closest|near my|daggarlo|daggara|daggaralo|chuttu pakkala)\b/.test(norm(q) + ' ' + String(orig || '').toLowerCase());
+function dishCard(s, d, loc) {
   const r = s.byId[d.restaurant_id] || {};
   return {
     type: 'dish', id: d.id, name: d.name, price_paise: d.price_paise, veg: !!d.veg,
+    distance_km: flRestDistKm(r, loc),
     image_url: d.image_url || null, description: d.description || null,
     category: d.category || null, calories: d.calories || null,
     protein_g: d.protein_g == null ? null : Number(d.protein_g),
@@ -135,9 +161,10 @@ function dishCard(s, d) {
     restaurant_open: openNow(r), restaurant_hours: hoursText(r)
   };
 }
-function restCard(s, r) {
+function restCard(s, r, loc) {
   return {
     type: 'restaurant', id: r.id, name: r.name, image_url: r.image_url || null,
+    distance_km: flRestDistKm(r, loc),
     address: r.address || null, cuisines: r.cuisines || [], is_pure_veg: !!r.is_pure_veg,
     open: openNow(r), hours: hoursText(r), is_coming_soon: !!r.is_coming_soon,
     rating_avg: r.rating_count > 0 ? Number(r.rating_avg) : 0, rating_count: r.rating_count || 0,
@@ -427,6 +454,80 @@ function flShowManyIntent(s, q, original, explicit) {
       suggestions: ['Add all to cart', 'Cheaper', 'Veg under ₹200'] });
 }
 
+
+/* Filter words are filters, never search text (Lokesh 2026-12-22:
+   See all after "near me biryani" searched the literal words).
+   near/budget/veg/spicy/cheapest/open-now are stripped from the
+   query and carried as real filters instead. */
+function flCleanDishQuery(s, q) {
+  return queryWords(q).filter((w) => menuVocab(s).has(w)).join(' ');
+}
+function flSeeAll(s, q, orig, total) {
+  const cap = priceCap(q) || (() => { const m = String(orig || '').match(/(\d[\d,]*)\s*(lopu|lo\s*pu|kante takkuva)/i);
+    return m ? Number(m[1].replace(/,/g, '')) * 100 : null; })();
+  return { hash: '#/search', query: flCleanDishQuery(s, q),
+    label: 'See all ' + total, total_count: total,
+    filters: { near: flNearAsk(q, orig), veg: vegOf(q), max_paise: cap,
+      cheapest: /\bcheapest\b/.test(norm(q)), open_now: /\bopen now\b/.test(norm(q)) } };
+}
+/* Near-me, code-first: real distance from the customer's chosen
+   address, budget/veg as filters, unknown-pin kitchens last and
+   said so. No location on the phone = ask for the address, show
+   the food without ever calling it near. */
+function flNearIntent(s, q, orig, loc) {
+  if (!flNearAsk(q, orig)) return null;
+  if (/\b(add|order|buy|cart lo|pettu|veyyi)\b/.test(norm(q) + ' ' + String(orig || '').toLowerCase()) &&
+      !/\b(kavali|want|show|chupinchu)\b/.test(norm(q) + ' ' + String(orig || '').toLowerCase())) return null;
+  const cap = flSeeAll(s, q, orig, 0).filters.max_paise;
+  const veg = vegOf(q);
+  const ws = queryWords(q).filter((w) => menuVocab(s).has(w));
+  const budgetWords = cap ? ' under ' + rs(cap) : '';
+  if (!ws.length) { // near me restaurants
+    const rests = s.restaurants.map((r) => ({ r, km: flRestDistKm(r, loc) }))
+      .sort((a, b) => (a.km == null ? 1e9 : a.km) - (b.km == null ? 1e9 : b.km) ||
+        (openNow(b.r) - openNow(a.r)) || a.r.name.localeCompare(b.r.name));
+    if (!loc) return reply('I do not have your address location yet, so I will not guess what is near you. ' +
+      'Choose your address on home (top left) and ask me again — then I will rank kitchens by real distance. ' +
+      'Every kitchen delivers to every Nellore address meanwhile:',
+      { cards: rests.slice(0, 6).map((x) => restCard(s, x.r)),
+        actions: [{ type: 'link', hash: '#/addresses', label: 'Choose my address' }] });
+    const known = rests.filter((x) => x.km != null);
+    return reply(known.length
+      ? 'Nearest kitchens to your address: ' + known.slice(0, 3).map((x) => x.r.name + ' ' + x.km + ' km').join(', ') +
+        (rests.length > known.length ? '. ' + (rests.length - known.length) + ' kitchen' + (rests.length - known.length > 1 ? 's have' : ' has') + ' no map pin yet, so that distance is honestly unknown — listed after.' : '.')
+      : 'Your address is saved, but no kitchen has a map pin yet, so I cannot rank by distance honestly. Every kitchen still delivers to you:',
+      { cards: rests.slice(0, 10).map((x) => restCard(s, x.r, loc)) });
+  }
+  let matches = searchDishes(s, q, { words: ws, veg, maxPaise: cap });
+  if (!/\b(onion|tomato|potato|raw|ingredient)\b/.test(norm(q)) || ws.length > 1)
+    matches = matches.filter((d) => !flRawOrGeneric(d));
+  const label = ws.join(' ');
+  if (!matches.length)
+    return reply('No ' + label + budgetWords + ' on Floop right now, honestly — I will not invent one. ' +
+      'Raise the budget or name another dish and I will look again.',
+      { query: label, see_all: flSeeAll(s, q, orig, 0) });
+  const ranked = matches.map((d) => ({ d, km: flRestDistKm(s.byId[d.restaurant_id], loc) }))
+    .sort((a, b) => (a.km == null ? 1e9 : a.km) - (b.km == null ? 1e9 : b.km) ||
+      (openNow(s.byId[b.d.restaurant_id]) - openNow(s.byId[a.d.restaurant_id])) ||
+      a.d.price_paise - b.d.price_paise);
+  const top = ranked.slice(0, 10);
+  const knownTop = top.filter((x) => x.km != null);
+  const unknownKitchens = new Set(ranked.filter((x) => x.km == null).map((x) => x.d.restaurant_id)).size;
+  let text;
+  if (!loc) text = 'I do not have your address location yet, so these ' + label + budgetWords +
+    ' are NOT distance-sorted — I will not pretend they are near. Choose your address on home (top left), ask again, and I will rank them by real distance:';
+  else if (knownTop.length) text = 'Nearest ' + label + budgetWords + ' to your address — ' +
+    knownTop[0].d.name + ' from ' + (s.byId[knownTop[0].d.restaurant_id] || {}).name + ' is ' + knownTop[0].km + ' km away' +
+    (unknownKitchens ? '. ' + unknownKitchens + ' kitchen' + (unknownKitchens > 1 ? 's have' : ' has') +
+      ' no map pin yet, so that distance is unknown and listed after.' : ':');
+  else text = 'Your address is saved, but these kitchens have no map pin yet, so I cannot rank ' + label +
+    budgetWords + ' by distance honestly. Here they are, unsorted by distance:';
+  return reply(text, { cards: top.map((x) => dishCard(s, x.d, loc)),
+    total_count: matches.length, shown_count: top.length, query: label,
+    query_label: label, see_all: flSeeAll(s, q, orig, matches.length),
+    actions: loc ? [] : [{ type: 'link', hash: '#/addresses', label: 'Choose my address' }] });
+}
+
 /* E design (Lokesh pick, 2026-12-21): top 10 + see all. When a dish
    search matches more than 10, chat shows the best 10 only — open
    kitchens first, then real rating, real orders, then price — plus
@@ -439,7 +540,7 @@ const flRawOrGeneric = (d) => /\b(onions?|tomatoes?|potatoes?|raw vegetables?|ve
   /ingredient/i.test(d.category || '') ||
   /^(chicken|mutton|egg|fish|prawns?|paneer|onions?|tomatoes?|potatoes?)$/i.test(norm(d.name));
 const flDrinkOnly = (d) => /\b(lassi|juice|coffee|tea|shake|soda|drink|water)\b/i.test(d.name);
-function flTop10(s, out, q, original, turns) {
+function flTop10(s, out, q, original, turns, loc) {
   if (!out || !Array.isArray(out.cards)) return out;
   const dishCards = out.cards.filter((c) => c && c.type === 'dish');
   if (dishCards.length < 2) return out;
@@ -460,9 +561,11 @@ function flTop10(s, out, q, original, turns) {
   if (!/\b(onion|tomato|potato|raw|ingredient|chicken|mutton|egg|fish|prawn|paneer)\b/.test(n) || ws.length > 1)
     matches = matches.filter((d) => !flRawOrGeneric(d));
   if (matches.length <= 10) return out; // small results unchanged
+  const near = flNearAsk(q, original);
   const rank = (d) => {
     const r = s.byId[d.restaurant_id] || {};
-    return (openNow(r) ? 1000 : 0) +
+    const km = near ? flRestDistKm(r, loc) : null;
+    return (near && km != null ? 100000 - km * 100 : 0) + (openNow(r) ? 1000 : 0) +
       (r.rating_count > 0 ? Number(r.rating_avg || 0) * 20 + Math.min(r.rating_count, 50) * 0.2 : 0) +
       Math.log1p(d.ordered_count || 0) * 8 -
       d.price_paise / 1000;
@@ -483,13 +586,15 @@ function flTop10(s, out, q, original, turns) {
     filters.push({ id: 'under_200', label: 'Under ₹200', count: under200, query: label + ' under 200' });
   if (openCount > 0 && openCount < total)
     filters.push({ id: 'open_now', label: 'Open now', count: openCount, query: label + ' open now' });
-  out.cards = top.map((d) => dishCard(s, d));
+  out.cards = top.map((d) => dishCard(s, d, loc));
   out.total_count = total;
   out.shown_count = top.length;
   out.query_label = label;
   out.filters = filters;
-  out.see_all = { hash: '#/search', query: label, label: 'See all ' + total, total_count: total };
-  out.reply = total + ' ' + label + ' on Floop. Here are the best 10:';
+  out.query = ws.join(' ');
+  out.see_all = flSeeAll(s, q, original, total);
+  out.reply = total + ' ' + label + ' on Floop. Here are the ' +
+    (near && loc ? 'nearest 10:' : 'best 10:');
   return out;
 }
 
@@ -2065,7 +2170,7 @@ async function helpIntent(s, q, user, history, cartCtx) {
   if (/\b(how does tracking|tracking work|live map|see my rider on map)\b/.test(n))
     return reply('From the moment your rider accepts, you see everything live on a real map: rider to the kitchen, at the kitchen, picked up, on the way, almost here, delivered. If GPS pauses, the app says so instead of guessing.');
   if (/\b(nearest|closest|near me|nearby)\b/.test(n))
-    return reply('Every kitchen delivers to every Nellore address, so nothing is ever out of reach. Exact distance needs your address — home sorts “Restaurants near you” from the address you chose, and I will not guess a distance in chat. The open kitchens right now:',
+    return reply('Every kitchen delivers to every Nellore address, so nothing is ever out of reach. I rank by real distance when your address location is chosen on home — without it I will not guess a distance in chat. The open kitchens right now:',
       { cards: s.restaurants.filter((r) => openNow(r)).slice(0, 6).map((r) => restCard(s, r)) });
   if (/\b(late night|2am|3am|midnight|after 12|night food)\b/.test(n)) {
     const open = s.restaurants.filter((r) => openNow(r));
@@ -4982,6 +5087,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   if (flLang && !flTranslated) gated = false; // untranslated Telugu: the brain itself holds the only-Floop line
   let hist = Array.isArray((req.body || {}).history) ? (req.body || {}).history : [];
   const cartCtx = Array.isArray((req.body || {}).cart) ? req.body.cart : [];
+  const flLoc = flValidLoc((req.body || {}).location);
   const flFollowLike = flFollowupLike(q) && !/^(yes|yeah|yep|ok|okay|sure|avunu|sare|no|nope|kaadhu|vaddu|thanks|thank you|dhanyavadalu)$/.test(norm(q));
   if (req.user && req.user.role === 'customer' && hist.length < 2 && flFollowLike) {
     try { const { rows } = await db.query(
@@ -5012,6 +5118,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try { const sc = (await everythingIntent(s, q, req.user)) || (gated ? null : await scheduleIntent(s, q, req.user, turns));
       if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] schedule-first:', e.message); }
+  }
+  if (!out && !gated) {
+    try { const nr = flNearIntent(s, q, qRaw, flLoc);
+      if (nr) out = Object.assign(nr, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] near intent:', e.message); }
   }
   if (!out && !gated) {
     try { const deep = flDeepIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
@@ -5141,11 +5252,24 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       out.actions = (out.actions || []).filter((a) => a.type === 'confirm' || a.type === 'link');
     } }
   /* E design: many matches = best 10 + see all, never a flooded chat. */
-  try { flTop10(s, out, q, qRaw, turns); } catch (e) { /* cards stand */ }
+  try { flTop10(s, out, q, qRaw, turns, flLoc); } catch (e) { /* cards stand */ }
   /* Lokesh's cart rule, code-enforced over both brains: show first,
      ask, add only on explicit add/cart/order words. */
   flCartGuard(s, out, qRaw, q, turns);
   flNegationGuard(s, out, qRaw, q);
+  /* See-all hygiene over both brains: the search query is dish words
+     only; near/budget/veg travel as filters, never as literal text. */
+  if ((out.cards || []).some((c) => c && c.type === 'dish')) {
+    if (!out.query) out.query = flCleanDishQuery(s, q);
+    if (out.total_count > (out.cards || []).filter((c) => c.type === 'dish').length && !out.see_all)
+      out.see_all = flSeeAll(s, q, qRaw, out.total_count);
+    if (out.see_all && !out.see_all.filters) out.see_all = flSeeAll(s, q, qRaw, out.see_all.total_count || out.total_count || 0);
+    if (flLoc) out.cards = out.cards.map((c) => {
+      if (c && c.type === 'dish' && c.distance_km == null) {
+        const d = s.dishes.find((x) => String(x.id) === String(c.id));
+        if (d) c.distance_km = flRestDistKm(s.byId[d.restaurant_id], flLoc);
+      } return c; });
+  }
   if (out.reply) out.reply = String(out.reply).replace(/[\u00a0\u202f\u2009]/g, ' '); // model narrow spaces looked like TapConfirmon (b1037)
   if (out.reply) out.reply = out.reply
     .replace(/\s*\(?[0-9a-f]{8}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{12}\)?/gi, '')
@@ -5741,4 +5865,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard };
