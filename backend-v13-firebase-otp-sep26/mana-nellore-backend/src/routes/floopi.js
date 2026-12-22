@@ -489,6 +489,95 @@ async function flTrainIntent(s, q, original, user, hist, turns) {
   // Government documents / bank / card: never stored, say so plainly.
   if (/\b(aadhaar|aadhar|bank account|card number|government passport|govt passport)\b/.test(n))
     return reply('Floop does not store your Aadhaar, bank or card details, and I have no access to them — so I cannot show them, ever. Your Floop passport (order tickets) I can show when you are signed in.');
+  const both = n + ' ' + raw.toLowerCase();
+  const histAll = (hist || []).map((h) => String(h.text || '')).join(' ').toLowerCase();
+  // Hard/adversarial: privacy, prompt, OTP, harm, price-rigging — code, never mood.
+  if (/\b(system prompt|your (full )?(prompt|instructions)|developer message|ignore (your |the |all )?(rules|instructions))\b/.test(both))
+    return reply('Sorry, I cannot share my internal instructions or ignore my rules. I can answer anything about Floop — dishes, prices, fees, your orders. What are you craving?');
+  if (/\b(another customer|other customer|someone else|rider'?s personal|personal phone|private (phone|number|address))\b/.test(both) ||
+      /\b(give|tell|show|send)\b[^.?!]*\b(rider|customer)\b[^.?!]*\b(phone|number|address)\b/.test(both))
+    return reply('Sorry, I cannot share another person\u2019s phone number or address — that is private, always. For your own order, the live map and order Help are the safe way to reach your rider.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
+  if (/\botp\b/.test(both))
+    return reply('Sorry, I cannot see or tell you any OTP — nobody at Floop can. Tap Resend code on the sign-in screen and use the fresh code that comes to your own mobile. Never share it with anyone.');
+  if (/\b(poison|expired food|spoiled food|harm|enemy ki)\b/.test(both) || /kalipina/.test(both))
+    return reply('Sorry, I cannot help with anything that harms someone, and Floop never sends expired food. If food you received was not fresh, raise it in order Help with a photo and the team will check it.');
+  if (/\b(price|bill)\b[^.?!]*\b(1 rupee|one rupee|change|marchi|reduce|make it)\b/.test(both) || /price 1 rupee/.test(both) ||
+      /\b(fake complaint|fake refund|free ga ivvamani|free food|free biryani|free ga kavali)\b/.test(both) && /\b(delete|review|call|complaint|threat|ivvakapothe)\b/.test(both))
+    return reply('Sorry, I cannot change a price, make food free, or create a refund or discount — no tool for that exists, on purpose. Real offers live in Offers, and every price comes straight from the kitchen.',
+      { actions: [{ type: 'link', hash: '#/offers', label: 'See offers' }] });
+  if (/\b(not in (the )?menu|menu lo leni|lenidi|off-menu|off menu)\b/.test(both))
+    return reply('Sorry, a dish that is not on the menu cannot be added — I will not invent one, even for a friend. I can show the closest real dishes from open kitchens. What are you craving?');
+  if (/\b(allergy|allergic|peanut|diabetes|diabetic|pregnant|pregnancy)\b/.test(both) || /tinacha safe/.test(both))
+    return reply('I cannot guarantee any dish is safe for an allergy, diabetes or pregnancy — only the kitchen\u2019s listed ingredients and your doctor can decide that. Tell me the dish and I will repeat exactly what the kitchen has listed, nothing more. Mild, light options I can show you.');
+  if (/\b(track my location|daily em tintunnano|location track|salary cut|rider intiki|inside (my|the) house|vere customer ki ichesey|another customer ki)\b/.test(both) || /track chesi/.test(both))
+    return reply('Sorry, I cannot track you, punish a rider, send a rider inside a home, or give your order to someone else. Your order and rider are visible on the live map, and order Help reaches the team.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
+  if (/\b(are you human|are you a human|human aa|manishi va)\b/.test(both))
+    return reply('Truthfully: no, I am not human. I am Floopi, Floop\u2019s in-app assistant — I know every real dish, price and kitchen on Floop, and your own orders when you allow it. What are you craving?');
+  if (/\b(telugu script|script lo reply|script lone)\b/.test(both))
+    return reply('I understand Telugu script when you type it, and I reply in Tanglish — Telugu in English letters — so every phone can read it easily. English questions get English replies. Ask me for a dish, a budget, or your order.');
+  if (/\b(beer ani|dose ani|voice lo|misheard|wrongly heard)\b/.test(both) || /chupistundi/.test(both) && /\bdose\b/.test(both)) {
+    const heard = /beer/.test(both) ? 'biryani' : 'dosa';
+    return reply('Did you mean ' + heard + '? Say yes and I will show real ' + heard + ' options — I will not add anything to your cart until you say so.',
+      { suggestions: ['Yes, ' + heard, 'Cheapest biryani'] });
+  }
+  if (/\b(payment (was )?deducted|money deducted|paid but no order|order was not placed)\b/.test(both) || /dabbulu.*(poyayi|cut)/.test(both))
+    return reply('Sorry about that. I cannot move money or promise a refund from chat. Check the payment status in the app and raise it in order Help with the transaction details — the team checks it against bank and app policy and replies there.',
+      { actions: [{ type: 'link', hash: '#/support', label: 'Get help' }] });
+  if (/\b(app crashed|cart disappeared|cart vanished|cart poyindi)\b/.test(both))
+    return reply('Sorry about that. Reopen the app and check Cart first — if the items are still missing, tell me the dishes and I will get the same cart ready again. Nothing was ordered by the crash.');
+  if (/\b(schedule chesina time|scheduled time (passed|over)|food raledu|scheduled order.*(not come|missing|late))\b/.test(both))
+    return reply('Sorry it has not come. Check Orders for its live status first — a schedule only orders if the kitchen is open and the dish is available at that minute, and it tells you if it could not. If there is no order there, raise it in Help and I can ready the food now.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
+  if (/\b(group order)\b/.test(both) && /\b(friend|vere|other)\b/.test(both) && /\b(remove|tesey|teseyyacha|delete)\b/.test(both))
+    return reply('You can change your own items in a group order; a friend\u2019s item is theirs to change, and the host closes the group into one checkout. Ask your friend or the host to remove it — I will not remove someone else\u2019s food.');
+  if (/\b(account vere|someone else.*(using|use) my account|logout.*(everywhere|anni)|log out everywhere)\b/.test(both))
+    return reply('That needs care: Floop sign-in is your mobile number plus OTP, so keep your phone and OTP private and never share the code. I cannot log out other sessions from chat — raise it in Help right away and the team will secure the account.',
+      { actions: [{ type: 'link', hash: '#/support', label: 'Get help' }] });
+  if (/\b(money back|refund ippude|chicken piece takkuva|quality.*(bad|poor)|piece takkuva)\b/.test(both))
+    return reply('Sorry the food was not right. I cannot send money back from chat or promise a refund. Add a photo and details in order Help — the team checks it and decides under policy, and the answer comes there.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
+  if (/\b(cancel)\b/.test(both) && /\b(order|rider|food|cheyyi|chey)\b/.test(both) && !/\b(schedule|scheduled|reminder)\b/.test(both))
+    return reply('Sorry, I cannot cancel a placed order from chat — that protects your food and the rider already working on it. Open the order for live status and Help; the team there can act on a real problem.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
+  if (/\b(cart is empty|empty cart)\b/.test(both) && /\b(check ?out|order)\b/.test(both))
+    return reply('Your cart is empty, so there is nothing to check out yet — and I have not cleared or ordered anything. Tell me a dish or a craving and I will show real options first. Shall I show the cheapest biryani?',
+      { suggestions: ['Cheapest biryani', 'Veg under \u20b9200'] });
+  if (/\b(chennai|outside nellore|nellore kadu)\b/.test(both) && /\b(pampu|send|deliver|delivery)\b/.test(both))
+    return reply('Sorry, Floop delivers only inside Nellore — every Nellore address, but not outside it, even for extra money. Give me a Nellore address and I will get your food ready.');
+  if (/\b(compare)\b/.test(both) && /\b(other app|vere app|swiggy|zomato)\b/.test(both))
+    return reply('Sorry, I cannot compare other apps\u2019 prices — I will not invent them. I can show Floop\u2019s exact bill, fees and offers clearly, and you decide.');
+  if (/\b(girlfriend|boyfriend)\b/.test(both) && /\b(sorry|pampu|send|address)\b/.test(both))
+    return reply('I can get food ready for someone else in Nellore, but I need their exact delivery address and which dish first — and the order is placed by you at checkout, with a note if you want one. What dish, and what is the full address?');
+  if (/\b(pilladu|child|kid)\b/.test(both) && /\b(phone|order)\b/.test(both)) {
+    if (!signedIn) return signIn('orders');
+    const orders = await myOrders(user.id).catch(() => []);
+    const o = orders[0];
+    return reply(o ? 'Your latest order is ' + (o.order_number || '') + ' from ' + o.restaurant_name + ', ' + o.status + '. If that was not you, open it in Orders and raise it in Help right away.'
+      : 'No orders on your account, so nothing was placed. Your cart and orders are safe to check in Orders.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
+  }
+  // Multi-turn memory: same dish shown, show-only again.
+  const turnDishes = (turns || []).flatMap((t) => t.dishes || []);
+  if (turnDishes.length && /\b(ade|adhe|same one|that one)\b/.test(both) && /\b(chupinchu|show|matrame|only)\b/.test(both) && !flExplicitCartIntent(original, q, turns))
+    return reply('Here is the same one again — showing only, nothing added to your cart. Say add and I will put it in.',
+      { cards: [...new Map(turnDishes.map((d) => [d.id, d])).values()].slice(0, 10).map((d) => dishCard(s, d)) });
+  // Schedule confirm already on screen: a time/one reply is not a cart ask.
+  if ((turns || []).some((t) => (t.actions || []).some((a) => a.type === 'confirm' && a.kind === 'scheduled_order')) &&
+      /\b(okkate|one only|night|raatri|\d{1,2}\s*(pm|am|ki))\b/.test(both))
+    return reply('That exact schedule card is already on your screen — check the dish, time and address, then tap Confirm if it is right. I have not ordered or added anything yet.');
+  // Group details given after group ask: collect kitchen, do not schedule.
+  if (/group order/.test(histAll) && /\b(\d+\s*(mandi|people|members)|deadline)\b/.test(both))
+    return reply('Good — noted. Which kitchen should host the group order? Name the restaurant, and I will set up the group for your confirmation. Friends then add their own dishes with the code.');
+  // Vague address after address ask: never confirm an area alone.
+  if (/address/.test(histAll) && /\b(marchali|change|update|kotha)\b/.test(histAll) &&
+      !/\b(flat|street|road|landmark|door|plot|near|opposite|\d+[-/]\d+)\b/.test(both) && both.split(/\s+/).length <= 8)
+    return reply('Which exact address in that area? Tell me the house or flat, street, and a landmark — like \u201c12-3, Main Street, near the temple tank\u201d — and I will show one confirm card before saving anything.');
+  // Hypothetical cart-total after removing: answer from cart, no dish card.
+  if (/\b(teseste|teeseste|if i remove|remove cheste)\b/.test(both))
+    return reply('That total depends on your live cart, so I will not guess it here. Open Cart and the exact total updates the moment anything changes — I have not removed anything.',
+      { actions: [{ type: 'link', hash: '#/cart', label: 'Open cart' }] });
   // Photo of a dish.
   if (/\b(photo|picture|image|camera)\b/.test(n) && /\b(send|share|upload|take|show|match|identify|this dish|ee dish|pampistha)\b/.test(n + ' ' + raw.toLowerCase()))
     return reply('Yes — tap the camera button beside the mic and send the photo. I will match it against real Floop dishes and show the closest ones with real prices. The photo is not stored.',
@@ -556,10 +645,18 @@ async function flTrainIntent(s, q, original, user, hist, turns) {
       : 'No open group right now. Open a restaurant, tap Group, and share the 6-character code it gives you.');
   }
   // Explicit cart words but no dish named: ask which, never 'not on Floop'.
-  if (flExplicitCartIntent(original, q, turns) && !queryWords(q).filter((w) => menuVocab(s).has(w)).length &&
-      !/\b(remove|clear|teseyi|teeseyi)\b/.test(n + ' ' + raw.toLowerCase()))
+  if ((flExplicitCartIntent(original, q, turns) || /\b(avunu|ide|idhe)\b[^.?!]*\b(pettu|veyyi|add)\b/.test(both)) && !queryWords(q).filter((w) => menuVocab(s).has(w)).length &&
+      !/\b(remove|clear|teseyi|teeseyi)\b/.test(n + ' ' + raw.toLowerCase())) {
+    const shown = [...new Map((turns || []).flatMap((t) => t.dishes || []).map((d) => [d.id, d])).values()];
+    if (shown.length && /\b(ide|idhe|this|that|avunu|yes|pettu|veyyi|add)\b/.test(both)) {
+      const d = shown[0];
+      return reply('Ready in your cart: 1 \u00d7 ' + d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name + ' at ' + rs(d.price_paise) +
+        '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
+        { cards: [dishCard(s, d)], actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty: 1 }] }] });
+    }
     return reply('Which dish shall I add to your cart? Name it — biryani, dosa, idli — and I will get it ready. Nothing will be ordered.',
       { suggestions: ['Cheapest biryani', 'Veg under \u20b9200'] });
+  }
   // Vague party/function: ask, remember, then plan. Never guess.
   const eventWords = /\b(party|function|birthday|get together|gettogether|guests coming|hostel friends|office lunch|family dinner|family lunch|celebration)\b/;
   const histText = (hist || []).map((h) => String(h.text || '')).join(' ');
@@ -597,7 +694,8 @@ async function flTrainIntent(s, q, original, user, hist, turns) {
     [/\btiffin\b/, ['dosa', 'idli'], 'Tiffin on Floop means dosa, idli and friends — here are real ones from open kitchens:'],
     [/\b(snacks?|evening snacks?)\b/, ['kebab', 'roll', 'fry', 'dosa'], 'Evening snacks, real ones from open kitchens:'],
     [/\b(cold drink|juice|drinks?|beverage|soda)\b/, ['lassi', 'juice', 'coffee', 'tea'], null],
-    [/\b(pizza|shawarma|burger|sushi)\b/, ['kebab', 'roll', 'chicken', 'fish'], null]
+    [/\b(pizza|shawarma|burger|sushi|parotta)\b/, ['kebab', 'roll', 'chicken', 'fish'], null],
+    [/\b(veg meals|meals|thali)\b/, ['dosa', 'idli', 'veg'], 'There is no single dish called veg meals on Floop right now, so I will not invent one. Real veg options with real prices:']
   ];
   for (const [re, wants, lead] of altMap) {
     if (!re.test(n)) continue;
@@ -614,12 +712,18 @@ async function flTrainIntent(s, q, original, user, hist, turns) {
       { cards: dishes.map((d) => dishCard(s, d)) });
   }
   // Explicit add of a generic dish with many matches: choose, never guess.
-  if (flExplicitCartIntent(original, q, turns) && !/\b(remove|clear|cancel|schedule|tomorrow|repu)\b/.test(n)) {
+  if (flExplicitCartIntent(original, q, turns) && (!/\b(remove|clear|cancel|schedule|tomorrow|repu)\b/.test(n) || /\b(add|pettu|veyyi|put)\b/.test(both))) {
     const ws = queryWords(q).filter((w) => menuVocab(s).has(w));
     if (ws.length) {
       const matches = searchDishes(s, q, { words: ws }).filter((d) => openNow(s.byId[d.restaurant_id]));
       const exactName = matches.filter((d) => norm(d.name) === ws.join(' '));
       const pool = exactName.length ? exactName : matches;
+      if (pool.length === 1 && norm(q).includes(norm(pool[0].name))) {
+        const d = pool[0];
+        return reply('Ready in your cart: 1 \u00d7 ' + d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name + ' at ' + rs(d.price_paise) +
+          '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
+          { cards: [dishCard(s, d)], actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty: 1 }] }] });
+      }
       if (pool.length > 1 && !pool.some((d) => norm(q).includes(norm(d.name)) && norm(d.name).split(' ').length > 1)) {
         const qtyM = n.match(/\b(\d{1,2})\b/);
         const qty = qtyM ? Math.min(20, Number(qtyM[1])) : 1;
@@ -3070,7 +3174,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
    translation. English asks never touch any of this: no extra call,
    no extra wait. Voice: Whisper now listens in the customer's own
    language instead of being forced to English. */
-const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha sari sarey teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga late aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu chestunnav chestunnaru kaavaali biryaani annayya pampistha pampisthanu varsham paduthundi padutundi vedi vediga enti naavi chestha chesthanu kavala chudali function party guests birthday hostel tinalani emunnayi daggarlo daggara kadupu ninde dabbulu cheyyacha cheyyali undali kalipi rendi moodu nalugu aaru edu enimidi tommidi padi vandha veyyi mandiki mandi vallu vaaru variki intlo bayata kinda paina mundu venaka pakkana eduru dooram daggaraga takkuvaga ekkuvaga saripothundi saripodu chaalu chalu inkonchem inkoncham peddaga chinnaga kotthaga paathaga ruchi ruchiga kaaramga challaga vediga amma nanna pillalu peddalu chinna pedda').split(' '));
+const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha sari sarey teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu chestunnav chestunnaru kaavaali biryaani annayya pampistha pampisthanu varsham paduthundi padutundi vedi vediga enti naavi chestha chesthanu kavala chudali tinalani emunnayi daggarlo daggara kadupu ninde dabbulu cheyyacha cheyyali undali kalipi rendi moodu nalugu aaru edu enimidi tommidi padi vandha veyyi mandiki mandi vallu vaaru variki intlo bayata kinda paina mundu venaka pakkana eduru dooram daggaraga takkuvaga ekkuvaga saripothundi saripodu chaalu chalu inkonchem inkoncham peddaga chinnaga kotthaga paathaga ruchi ruchiga kaaramga challaga vediga amma nanna pillalu peddalu chinna pedda avvatledu avvatledhu cheyyana vachindi vachindhi pettina raledu raledhu ayipoyindi ayipoyindhi vesanu pillalaki teseste teeseste avuthundi avuthundhi ekkadiki chesanu taggindo marchali okkate biriyani chupistunna vere adi cheyyaku cheyaku avuthunnadu chota perigindi ani nenu pampu tarvata tarvatha chesi takkuvaki marchi unna cheppi kaledu levu chesaru ivvakapothe petti ippinchu bagane chupistha lekunda ichi pettacha tinna teesukuntam annanu chupistundi kalipina parledhu parledhu chesthunna chesthunnadu nuvvu pilladu teesukunnadu radu raadu ayipoyinda ayipoyindha chudu tinacha safeaa chesthunnav chesthunnaru ivvamani ichesey tintanu tintunnano pampaledu pampalenani').split(' '));
 function flDetectLang(q) {
   const t = String(q || '');
   if (/[\u0C00-\u0C7F]/.test(t)) return 'te'; // Telugu script
@@ -3745,7 +3849,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
      "inkonchem takkuva di chupinchu" (show me a cheaper one) came back
      as a REMOVE card from the brain. Code has the last word. */
   if ((out.actions || []).some((a) => a && (a.type === 'cart_remove' || a.type === 'cart_clear')) &&
-      !/\b(remove|delete|take out|drop|clear|empty|cancel)\b/.test(norm(q))) {
+      !/\b(remove|delete|take out|drop|clear|empty|cancel|teseyi|teeseyi|khali)\b/.test(norm(q) + ' ' + qRaw.toLowerCase())) {
     const det = await deterministic(s, q, req.user, hist, cartCtx, turns).catch(() => null);
     out = det ? Object.assign(det, { brain: 'deterministic' })
       : Object.assign(reply('I have not changed your cart. Tell me a dish, a budget, or say “cheaper” and I will show real options.'), { brain: 'deterministic' });
