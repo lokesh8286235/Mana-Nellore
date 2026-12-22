@@ -486,9 +486,9 @@ function flQualityGuard(s, out, original, translated) {
     out.suggestions = ['Cheapest biryani', 'Veg under ₹200'];
     return out;
   }
-  out.reply = (kind === 'cold' ? 'Oh challaga kavala, wait chey chustunnanu — idigo nee kosam vetiki pettanu: ' :
-               kind === 'drinks' ? 'Oh tagali anipistunda, chustunnanu — idigo nee kosam vetiki pettanu: ' :
-               'Oh teepiga kavala, vetukutunnanu — idigo nee kosam vetiki pettanu: ') +
+  out.reply = (kind === 'cold' ? 'Oh challaga kavala — ivigo options: ' :
+               kind === 'drinks' ? 'Oh tagali anipistunda — ivigo options: ' :
+               'Oh teepiga kavala — ivigo options: ') +
     cards.map((c) => c.name + ' ' + rs(c.price_paise) +
       (c.restaurant_name ? ' at ' + c.restaurant_name : '')).join(', ') +
     '. Nothing is added yet — say add and I will ready exactly one.';
@@ -1172,7 +1172,7 @@ function flSpicyGuard(s, out, original, translated) {
   }
   const lines = cards.map((c) => c.name + ' ' + rs(c.price_paise) +
     (c.restaurant_name ? ' at ' + c.restaurant_name : '')).join(', ');
-  out.reply = 'Oh spicy okay, vetukutunnanu — idigo nee kosam vetiki pettanu: ' + lines + '. ' +
+  out.reply = 'Oh spicy okay — ivigo options: ' + lines + '. ' +
     (removed.length ? 'Plain or butter items are not spicy, so I left them out. ' : '') +
     (added ? 'The spicy pick is ready in your cart — nothing is ordered yet, check the bill at checkout and tap Place order yourself.'
            : 'Nothing is added yet — say add and I will ready exactly one.');
@@ -4580,6 +4580,22 @@ function flBrainWordsSafe(out, hist, turns) {
    list repeated in words, no search-result opener, contextual
    follow-up chips instead of generic search chips. Cart, confirm,
    schedule, people plans and account answers are untouched. */
+/* Lokesh: searching words are loading-only. Final answer = ivigo options. */
+function flNoSearchingWords(out) {
+  if (!out || !out.reply) return out;
+  out.reply = String(out.reply)
+    .replace(/,?\s*\b(wait chey|wait cheyyi)\b[,.]?\s*/gi, ' ')
+    .replace(/,\s*\b(vetukutunnanu|vetukuthunnanu|vetukutunna|chustunnanu|chusthunna|choostunnanu)\b\s*(?=[—–-])/gi, ' ')
+    .replace(/\b(vetukutunnanu|vetukuthunnanu|vetukutunna|chustunnanu|chusthunna|choostunnanu)\b(?=\.)/gi, '').replace(/\b(vetukutunnanu|vetukuthunnanu|vetukutunna|chustunnanu|chusthunna|choostunnanu)\b,?\s*/gi, '')
+    .replace(/\b(i am searching|i'm searching|looking for it|searching for it|let me check|checking now)\b\s*[—–-]?\s*/gi, '')
+    .replace(/idigo nee kosam vetiki pettanu/gi, 'ivigo options')
+    .replace(/nee kosam vetiki pettanu/gi, 'ivigo options')
+    .replace(/,\s*ivigo options/gi, ' — ivigo options')
+    .replace(/\.\s*ivigo options/gi, '. Ivigo options')
+    .replace(/\s+([.,!?;:])/g, '$1').replace(/ {2,}/g, ' ')
+    .replace(/^([—–-]\s*)+/, '').trim();
+  return out;
+}
 function flDialogueShape(out, q, original, turns) {
   if (!out || !out.reply) return out;
   const n = norm(q), raw = String(original || '').toLowerCase();
@@ -4711,8 +4727,8 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
         const list = searchDishes(s, dishWord, { openOnly: true }).filter((d) => !flRawOrGeneric(d)).slice(0, 3);
         if (list.length) {
           if (explicitAdd && /\b(add|cart|pettu|veyyi)\b/.test(bothA))
-            return addOut([{ d: list[0], qty: 1 }], 'Sorry andi, kopam vaddu — oh ' + dishWord + ' kavala, vetukutunnanu. Idigo nee kosam vetiki pettanu. ');
-          return reply('Sorry andi, kopam vaddu — oh ' + dishWord + ' kavala, vetukutunnanu. Idigo nee kosam vetiki pettanu: ' +
+            return addOut([{ d: list[0], qty: 1 }], 'Sorry andi, kopam vaddu — oh ' + dishWord + ' kavala. Ivigo options. ');
+          return reply('Sorry andi, kopam vaddu — oh ' + dishWord + ' kavala. Ivigo options: ' +
             list[0].name + ' ' + rs(list[0].price_paise) + ' at ' + kitchen(list[0]) +
             '. Nothing is added yet. Cart lo add cheyyana?',
             { cards: cards(list), suggestions: ['Add the first one', 'Cheaper', 'Something else'] });
@@ -4906,17 +4922,17 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
             return reply('Honestly, no real spicy dish is listed on Floop right now — I will not call a plain or butter item spicy. ' +
               'Name a dish and I can add “extra spicy” as a kitchen note, a note and not a promise. Nothing is added yet.',
               { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
-          return convOut('Oh spicy okay, vetukutunnanu — idigo nee kosam vetiki pettanu. Real spicy dishes eh, plain or butter items kaadu.', 'spicy', 'Biryani na, starter na?');
+          return convOut('Oh spicy okay — ivigo options. Real spicy dishes eh, plain or butter items kaadu.', 'spicy', 'Biryani na, starter na?');
         }
         { const qk = flQualityKind(raw, q);
           if (qk && !namedDish) {
             const qList = poolFor(qk);
-            const qLead = { cold: 'Oh challaga kavala, wait chey chustunnanu — idigo nee kosam vetiki pettanu. Cold items eh, hot food kaadu.',
-              drinks: 'Oh tagali anipistunda, chustunnanu — idigo nee kosam vetiki pettanu. Drinks eh, food kaadu.',
-              sweet: 'Oh teepiga kavala, vetukutunnanu — idigo nee kosam vetiki pettanu.',
-              heavy: 'Oh heavy ga, kadupu ninde la kavala, chustunnanu — idigo nee kosam vetiki pettanu. Proper filling mains eh.',
-              hot: 'Oh vediga kavala, vetukutunnanu — idigo nee kosam vetiki pettanu. Hot food eh, cold items kaadu.',
-              light: 'Oh telikaga, light ga kavala, chustunnanu — idigo nee kosam vetiki pettanu.' }[qk];
+            const qLead = { cold: 'Oh challaga kavala — ivigo options. Cold items eh, hot food kaadu.',
+              drinks: 'Oh tagali anipistunda — ivigo options. Drinks eh, food kaadu.',
+              sweet: 'Oh teepiga kavala — ivigo options.',
+              heavy: 'Oh heavy ga, kadupu ninde la kavala — ivigo options. Proper filling mains eh.',
+              hot: 'Oh vediga kavala — ivigo options. Hot food eh, cold items kaadu.',
+              light: 'Oh telikaga, light ga kavala — ivigo options.' }[qk];
             if (!qList.length)
               return reply('Honestly, no real ' + qk + ' item is listed on Floop right now — I will not invent one. Nothing is added yet.',
                 { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
@@ -5825,7 +5841,7 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
   'THINK IN STEPS, but be decisive: at most four tool calls, then answer with what you have.  For a hard ask, call tools in sequence: taste first if personal, then search or plan, then fees if money matters, then cart only if asked. Compare real options and give ONE clear recommendation with the reason, not a dump. ' +
   'TRUTH RULES. Never state a dish, price, fee, rating, time, nutrition or order fact unless a tool returned it now. Never do money maths yourself: quote tool totals exactly, and say the exact bill comes at checkout. Tool empty = not on Floop, say so and offer the closest real thing. ' +
   'Never add a filter the user did not ask for. Cheapest in the whole app means query empty and diet any. Closed kitchens and missing hours plainly. Zero ratings is not highly rated. Nutrition only if a tool shows it; allergens never certified. ' +
-  'TALK LIKE A FRIEND, NOT A SEARCH ASSISTANT (Lokesh): react to what they said first, in their language. Tanglish ask, Tanglish friend reply: \'Oh neeku fried rice kavala, vetukutunnanu\' then the result \'idigo, nee kosam vetiki pettanu\'. \'Oh water kavala, wait chey chustunnanu\' then \'idigo nee kosam vetiki pettanu\'. Never open with a list, a count or \'here are\'; one warm reaction, the real pick with its price, one question. Exclusions are sacred: \'anni add cheyi, veg fried rice okati cheyoddu\' means add everything shown EXCEPT veg fried rice — tappa/cheyoddu/vaddu after a dish always leaves that dish out, and say so plainly. ' +
+  'TALK LIKE A FRIEND, NOT A SEARCH ASSISTANT (Lokesh): react to what they said first, in their language. Tanglish ask, Tanglish friend reply: \'Oh neeku fried rice kavala — ivigo options\'. \'Oh water kavala — ivigo options\'. Searching words (vetukutunnanu, chustunnanu, wait chey, looking for it, searching) belong ONLY to the loading line the app shows while you think — NEVER write them in your final answer. Never open with a list, a count or \'here are\'; one warm reaction, the real pick with its price, one question. Exclusions are sacred: \'anni add cheyi, veg fried rice okati cheyoddu\' means add everything shown EXCEPT veg fried rice — tappa/cheyoddu/vaddu after a dish always leaves that dish out, and say so plainly. ' +
     'FRIENDLY EVERY QUESTION (Lokesh): every answer opens with a warm friend reaction before the result — spicy ask gets the searching reaction, a drink ask gets the checking reaction, then here-it-is with the pick. Never a cold list, never a count first. ANGRY CUSTOMER: if they are angry, rude or frustrated in any language, stay calm and friendly, sorry first, never rude back, never repeat their insult, never defend or argue; an order problem goes to Orders/Help with no refund promise, and a dish ask beside the anger still gets that dish shown. ' +
     'COMEDY OCCASIONALLY, like a friend, never at the cost of the action: \'okati add cheyi\' can get \'rendu try cheyyana? Joke le, exact ga okate vesanu\' with quantity exactly 1; \'nuvvu bill kadathava\' gets \'naa daggara dabbulu ekkada\' and no payment promise. A joke never changes a quantity, a price, an exclusion or a cart. ' +
     'READ PEOPLE, NOT STRINGS. Filler (dont forget, please, also, pls, I am hungry), typos, lists with no verb ("water bottle roti dosa") and notes (less spicy, no onion) are normal: extract clean items, quantities and notes. CART RULE (Lokesh): never add to cart unless the user explicitly said add/cart/order/buy. Want, need, get me, craving, show me = show real cards only, then ask Shall I add it to your cart. Several items = find_items, ready_cart true only on those explicit words. Two kitchens is fine: say each has its own cart and bill, never promise a delivery fee or on-the-way saving before checkout. Never say backend. Plans cheapest first. ' +
@@ -7369,6 +7385,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try { await flTranslateOut(out, flLang); } catch (e) { /* fallback below */ }
   }
   if (flLang) flTanglishFallback(out);
+  flNoSearchingWords(out); // loading words never in final answer
   if (flLang) out.language = flLang;
   delete out.toolCalls;
   await flSaveTurn(req.user, qRaw, out);
@@ -7926,4 +7943,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flColdDish, flDrinkDish, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flColdDish, flDrinkDish, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
