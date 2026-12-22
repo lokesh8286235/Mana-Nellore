@@ -2564,6 +2564,37 @@ const scheduledWords = (r) => (r.repeat_rule ? (r.repeat_rule === 'daily' ? 'Eve
   ', about ' + rs(r.status === 'price_ask' && r.new_total_paise ? r.new_total_paise : r.estimated_total_paise) +
   ', cash on delivery' + (r.status === 'price_ask' ? ' (price went up — waiting for your yes)' : '');
 
+
+/* Unnamed meal at a clock time ("dinner 10 PM ki order pettu"): a meal
+   word is not a selection (Lokesh: it auto-picked 2 dishes, then for a
+   guest it gave a generic schedule explainer). Show real options and
+   let the user pick, signed in or not; only a named/selected dish is
+   ever scheduled, and showing options needs no account. */
+function flScheduleMealOptions(s, q, t, guest) {
+  const mealM = norm(q).match(/\b(dinner|lunch|breakfast|tiffin)\b/);
+  if (!mealM) return null;
+  const named = matchRestaurant(s, cleanScheduleText(q)) || matchRestaurant(s, q);
+  const rest = norm(cleanScheduleText(q)).replace(/\b(order|schedule|send|deliver|bring|get|buy|me|my|the|a|an|please|pls|for|to|do|put|add|yes|ok|place|set|up|keep|book|make|go|ahead|some|something|anything|veg|vegetarian|non|nonveg|spicy|mild|light|heavy|cheap|cheapest|best|good|tasty|hot|fresh|only|options|show|chupinchu)\b/g, ' ')
+    .replace(named ? new RegExp('\\b(' + words(named.name).filter((w) => w.length > 2).join('|') + ')\\b', 'g') : /$^/, ' ')
+    .replace(/\s+/g, ' ').trim();
+  if (rest) return null; // a dish is named: the confirm path owns it
+  const veg = vegOf(q);
+  const pool = s.dishes.filter((d) => d.available !== false && !flRawOrGeneric(d) && !flDrinkOnly(d) &&
+      (veg == null || !!d.veg === veg) && (!named || d.restaurant_id === named.id))
+    .sort((a, b) => (openNow(s.byId[b.restaurant_id]) ? 1 : 0) - (openNow(s.byId[a.restaurant_id]) ? 1 : 0) ||
+      (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise);
+  const seen = new Set(); const opts = [];
+  for (const d of pool) { const k = norm(d.name); if (seen.has(k)) continue; seen.add(k); opts.push(d); if (opts.length >= 6) break; }
+  const meal = mealM[1];
+  if (!opts.length)
+    return reply('I have the time \u2014 ' + sched.fmtWhenIST(t.at) + ' \u2014 but no ' + meal +
+      ' dish I can honestly show right now. Name a dish and I will set it up for then.');
+  return reply('For ' + meal + ' at ' + sched.fmtWhenIST(t.at) + ', pick one \u2014 I will not choose your food for you, and nothing is added or scheduled yet. ' +
+    'Tap a dish, or say \u201cfirst one at ' + sched.fmtTimeIST(t.at) + '\u201d, and I will show the exact schedule card to confirm.' +
+    (guest ? ' You will sign in with your mobile number when you pick, so the order has your address.' : ''),
+    { cards: opts.map((d) => dishCard(s, d)),
+      suggestions: ['First one at ' + sched.fmtTimeIST(t.at), 'Show veg only', 'Cheapest biryani'] });
+}
 async function scheduleIntent(s, q, user, turns) {
   const ask = scheduleAsk(q);
   if (!ask) return null;
@@ -2571,9 +2602,25 @@ async function scheduleIntent(s, q, user, turns) {
   const how = 'Yes, I can do that properly: tell me the food and the time — “order me a roti at 10:00 PM” — ' +
     'and I will show one exact card to confirm. At that minute I recheck the kitchen is open, the food is ' +
     'available and the price, then order it cash on delivery. If they are closed, I do not order and I tell you.';
-  if (!signedIn)
+  if (!signedIn) {
+    // A guest can still SEE the dinner options and pick; the account is
+    // needed to schedule, not to choose (Lokesh live catch: guest got
+    // the generic explainer and no options at all).
+    if (ask === 'create') {
+      const gt = sched.parseScheduleTime(q);
+      if (gt && !gt.error) {
+        const opts = flScheduleMealOptions(s, q, gt, true);
+        if (opts) return opts;
+      } else if (gt && gt.error === 'past') {
+        const opts = flScheduleMealOptions(s, q, { at: gt.suggestion || new Date() }, true);
+        if (opts) return reply('That time has already passed in Nellore, so I will not quietly move it. ' +
+          (gt.suggestion ? 'The next one is ' + sched.fmtWhenIST(gt.suggestion) + '. ' : '') + opts.reply,
+          { cards: opts.cards, suggestions: opts.suggestions });
+      }
+    }
     return reply(how + ' It needs your account and a saved address, so sign in with your mobile number first and ask me again.',
       { actions: [{ type: 'link', hash: '#/login', label: 'Sign in' }] });
+  }
 
   if (ask === 'list') {
     const rows = await myScheduled(user.id, ['pending','placing','price_ask','paused']).catch(() => []);
@@ -2657,32 +2704,8 @@ async function scheduleIntent(s, q, user, turns) {
 
   const named = matchRestaurant(s, cleanScheduleText(q)) || matchRestaurant(s, q);
   let foodText = cleanScheduleText(q);
-  { // "dinner 10 PM ki order pettu" names no dish (Lokesh: it auto
-    // picked 2 dishes). A meal word is not a selection: show real
-    // options for that time and let the user pick; only a named or
-    // selected dish is ever scheduled.
-    const mealM = norm(q).match(/\b(dinner|lunch|breakfast|tiffin)\b/);
-    const rest = norm(foodText).replace(/\b(order|schedule|send|deliver|bring|get|buy|me|my|the|a|an|please|pls|for|to|do|put|add|yes|ok|place|set|up|keep|book|make|go|ahead|some|something|anything)\b/g, ' ')
-      .replace(named ? new RegExp('\\b(' + words(named.name).filter((w) => w.length > 2).join('|') + ')\\b', 'g') : /$^/, ' ')
-      .replace(/\s+/g, ' ').trim();
-    if (mealM && !rest) {
-      const veg = vegOf(q);
-      const pool = s.dishes.filter((d) => d.available !== false && !flRawOrGeneric(d) && !flDrinkOnly(d) &&
-          (veg == null || !!d.veg === veg) && (!named || d.restaurant_id === named.id))
-        .sort((a, b) => (openNow(s.byId[b.restaurant_id]) ? 1 : 0) - (openNow(s.byId[a.restaurant_id]) ? 1 : 0) ||
-          (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise);
-      const seen = new Set(); const opts = [];
-      for (const d of pool) { const k = norm(d.name); if (seen.has(k)) continue; seen.add(k); opts.push(d); if (opts.length >= 6) break; }
-      const meal = mealM[1];
-      if (!opts.length)
-        return reply('I have the time — ' + sched.fmtWhenIST(t.at) + ' — but no ' + meal +
-          ' dish I can honestly show right now. Name a dish and I will set it up for then.');
-      return reply('For ' + meal + ' at ' + sched.fmtWhenIST(t.at) + ', pick one — I will not choose your food for you, and nothing is added or scheduled yet. ' +
-        'Tap a dish, or say “first one at ' + sched.fmtTimeIST(t.at) + '”, and I will show the exact schedule card to confirm.',
-        { cards: opts.map((d) => dishCard(s, d)),
-          suggestions: ['First one at ' + sched.fmtTimeIST(t.at), 'Show veg only', 'Cheapest biryani'] });
-    }
-  }
+  { const opts = flScheduleMealOptions(s, q, t, false);
+    if (opts) return opts; }
   if (named) words(named.name).forEach((w) => { if (w.length > 2) foodText = foodText.replace(new RegExp('\\b' + w + '\\b', 'g'), ' '); });
   foodText = foodText.replace(/\b(from|at|in)\b\s*$/g, '').replace(/\s+/g, ' ').trim();
   let wanted = parseItems(s, foodText);
