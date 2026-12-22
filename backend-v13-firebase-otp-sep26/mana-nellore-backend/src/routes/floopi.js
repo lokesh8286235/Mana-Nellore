@@ -435,10 +435,24 @@ function flHeavyDish(d) {
 function flQualityKind(original, translated) {
   const raw = String(original || '');
   const both = ' ' + norm(translated || '') + ' ' + raw.toLowerCase() + ' ';
-  if (/\b(challaga|challani|cold ga|cold items|something cold)\b/.test(both) || /చల్లగా|చల్లని/.test(raw)) {
-    if (/\b(vachindi|vachhindi|came cold|food was cold|cold ga vachindi)\b/.test(both)) return null; // complaint
-    return 'cold';
-  }
+  /* Lokesh live catch: "challaga" adigithe Chicken Dum Biryani
+     vachindi. Every spelling of the craving counts (challa ga,
+     challagaa, cool ga, chilled, refreshing, Telugu script), a
+     negated cold ("challaga vaddu, vediga kavali") is NOT a cold
+     ask, cold weather ("bayata challaga undi") is not a craving,
+     and cold food that arrived is a complaint, never a pool. */
+  const coldNegated = /\b(challa\s*gaa?|challani|cold|cool\s*ga|chilled)(\s+(items?|food|ga))?\s+(vaddu|vaddhu|kaadhu|kadhu|oddhu|oddu|not|no)\b/.test(both) ||
+    /(చల్లగా|చల్లని)[^.?!]{0,16}(వద్దు|కాదు)/.test(raw);
+  const coldComplaint = /\b(vachindi|vachhindi|came cold|food was cold|cold ga vachindi|challaga vachindi)\b/.test(both) ||
+    /చల్లగా\s*వచ్చింది/.test(raw);
+  const coldWeather = /\b(bayata|weather|room|gaali|wind)\b[^.?!]{0,24}\b(challa\s*gaa?|cold)\b/.test(both) &&
+    !/\b(tinnali|tinnalani|kavali|tagali|emaina|items|food|drink)\b/.test(both);
+  const coldAsk = /\b(challa\s*gaa?|challani|cold\s*ga|cool\s*ga|chilled|refreshing)\b/.test(both) ||
+    /\b(something|anything|emaina|items?|food|drink|drinks)\s+(cold|chilled|refreshing)\b/.test(both) ||
+    /\b(want|feel like|feeling like|craving|kavali|tinnali|tinnalani)\b[^.?!]{0,24}\b(cold|chilled|refreshing)\b/.test(both) ||
+    /\bchalla\b[^.?!]{0,20}\b(tinnali|tinnalani|kavali|emaina|items|chupinchu)\b/.test(both) ||
+    /చల్ల/.test(raw);
+  if (coldAsk && !coldNegated && !coldComplaint && !coldWeather) return 'cold';
   if (/\b(tagali|tagalani|tagadaniki|tagali ani|daham|thirsty|drink kavali|drinks kavali|something to drink|want to drink)\b/.test(both) ||
       /తాగాలి|తాగాలని|తాగడానికి|దాహం/.test(raw)) return 'drinks';
   if (/\b(teepiga|sweet ga|sweet kavali|something sweet)\b/.test(both) || /తీపిగా/.test(raw)) return 'sweet';
@@ -472,12 +486,51 @@ function flQualityGuard(s, out, original, translated) {
     { name: c.name || '', category: c.category || '' };
   const before = (out.cards || []).filter((c) => c && c.type === 'dish');
   const kept = before.filter((c) => test(dishOf(c)));
-  if (before.length && kept.length === before.length) return out;
-  if (!before.length && !/isn.t on floop|not on floop|only know floop|can.t help/i.test(String(out.reply || ''))) return out;
+  /* Cart actions obey the quality too, even when the cards look
+     clean: a cold ask can never ready a hot main (the exact-add
+     card override after the guards would resurrect it). */
+  let actionTouched = false;
+  (out.actions || []).forEach((a) => {
+    if (a && Array.isArray(a.items)) {
+      const n0 = a.items.length;
+      a.items = a.items.filter((i) => { const d = (s.dishes || []).find((x) => String(x.id) === String(i.dish_id)); return d && test(d); });
+      if (a.items.length !== n0) actionTouched = true;
+    }
+    if (a && a.type === 'cart_choose' && Array.isArray(a.dish_ids)) {
+      const n0 = a.dish_ids.length;
+      a.dish_ids = a.dish_ids.filter((id) => { const d = (s.dishes || []).find((x) => String(x.id) === String(id)); return d && test(d); });
+      if (a.dish_ids.length !== n0) actionTouched = true;
+    }
+  });
+  out.actions = (out.actions || []).filter((a) =>
+    !(a && ['cart_add', 'cart_set', 'cart_offer'].includes(a.type) && !(a.items || []).length) &&
+    !(a && a.type === 'cart_choose' && !(a.dish_ids || []).length));
+  const replyText = String(out.reply || '');
+  const label0 = { cold: 'cold', drinks: 'drink', sweet: 'sweet' }[kind];
+  /* An honest named-dish answer stands ("no cold biryani listed"),
+     and a schedule confirm for a quality dish stands. Everything
+     else with no quality cards — greeting, sign-in nonsense,
+     refusal, a hot main in words — is replaced by the real pool.
+     Live: "challaga tinnalani undi" got a sign-in reply, "challa
+     ga emaina" a greeting; both passed the old guard untouched. */
+  const honestNone = new RegExp('no (real )?' + label0 + '[^.?!]{0,40}(listed|on floop|available)|' +
+    label0 + ' [a-z ]{0,24}(is not|isn.t|not) (listed|available|on floop)', 'i').test(replyText);
+  const confirmStands = (out.actions || []).some((a) => a && a.type === 'confirm' &&
+    !(((a.payload || {}).items) || []).some((i) => { const d = (s.dishes || []).find((x) => String(x.id) === String(i.menu_item_id || i.dish_id)); return d && !test(d); }));
+  if (!before.length && (honestNone || confirmStands) && !actionTouched) return out;
+  const hotMention = (s.dishes || []).some((d) => !test(d) && norm(d.name).length > 5 &&
+    norm(replyText).includes(norm(d.name)) && !kept.some((c) => String(c.id) === String(d.id)));
+  if (before.length && kept.length === before.length && !actionTouched && !hotMention) return out;
   const veg = vegOf(String(translated || '') + ' ' + String(original || ''));
-  const cards = kept.length ? kept : flQualityPool(s, kind, veg).slice(0, 3).map((d) => dishCard(s, d));
+  let cards = kept.slice();
+  if (cards.length < 3) {
+    const have = new Set(cards.map((c) => String(c.id)));
+    cards = cards.concat(flQualityPool(s, kind, veg)
+      .filter((d) => !have.has(String(d.id))).slice(0, 3 - cards.length)
+      .map((d) => dishCard(s, d)));
+  }
   out.cards = (out.cards || []).filter((c) => !c || c.type !== 'dish').concat(cards);
-  out.actions = (out.actions || []).filter((a) => !(a && ['cart_add', 'cart_set', 'cart_offer', 'cart_choose'].includes(a.type)));
+  out.actions = (out.actions || []).filter((a) => !(a && a.type === 'confirm'));
   delete out.total_count; delete out.see_all; delete out.filters; delete out.query_label;
   const label = { cold: 'cold', drinks: 'drink', sweet: 'sweet' }[kind];
   if (!cards.length) {
