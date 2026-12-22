@@ -1502,7 +1502,7 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   // Veg family + one non-veg: both means both, never only non-veg.
   if (/\bveg\b/.test(both) && /\bnon[ -]?veg\b/.test(both) &&
       /\b(rendu|both|chupinchu|show|kavali|want)\b/.test(both) &&
-      !/\b(matrame|only)\b/.test(both) &&
+      !/\b(veg matrame|matrame veg|only veg|veg only(?!\s+(me|nenu|him|her|them)))\b/.test(both) &&
       !/non[ -]?veg\s+(vaddu|vaddhu|oddhu|oddu)\b/.test(both) &&
       !/\b(no|not)\s+non[ -]?veg\b/.test(both)) {
     const byPop = (list) => list.slice().sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise);
@@ -1516,7 +1516,8 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   // A named dish refused ("biryani vaddu") is never shown back.
   const negM = both.match(/\b([a-z]{3,})\s+(?:vaddu|vaddhu|oddhu|oddu)\b/) || both.match(/\b([a-z]{3,})\s+i do not want\b/) ||
     n.match(/\b(?:no|not|dont want|do not want)\s+([a-z]{3,})\b/);
-  if (negM && menuVocab(s).has(negM[1]) && /\b(chupinchu|show|kavali|want|light|edaina|something|food)\b/.test(both)) {
+  if (negM && menuVocab(s).has(negM[1]) && /\b(chupinchu|show|kavali|want|light|edaina|something|food)\b/.test(both) &&
+      !/\b(veg matrame|matrame veg|only veg|veg only(?!\s+(me|nenu|him|her|them)))\b/.test(both)) {
     const veg = vegOf(q);
     const pool = openDishes().filter((d) => !norm(d.name).includes(negM[1]) &&
         (veg == null || d.veg === veg))
