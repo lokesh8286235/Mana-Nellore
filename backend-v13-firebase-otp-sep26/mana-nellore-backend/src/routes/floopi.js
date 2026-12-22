@@ -968,7 +968,7 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
     return reply('Got it — ' + lhs + ' means ' + rhs + '. I understood you' +
       (negDish.length ? ': I will not add ' + negDish.map((x) => x.phrase).join(' or ') +
         ', and I have not searched for it or added anything' : ', and I have not added anything') +
-      '. Tell me what you would like instead.',
+      '. I will use it exactly like that when you say it. Tell me what you would like instead.',
       { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
   }
   /* Bare yes / no: consent has a scope, or it is a question. */
@@ -2538,7 +2538,7 @@ function cleanScheduleText(q) {
     .replace(/\b\d{1,2}(?:[:.]\d{2})?\s*(am|pm)\b/g, ' ')
     .replace(/\b\d{1,2}:\d{2}\b/g, ' ')
     .replace(/\b(?:at|for)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(am|pm|o\s*clock)?\b/g, ' ')
-    .replace(/\b(schedule|scheduled|scheduling|scheduel|scedule|schdule|tonight|tomorrow|today|later|every day|daily|everyday|repeat|weekly|every|days|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night|dinner|lunch|breakfast|tiffin|meal|food|annam|tindi|want|need|kavali|naku|naaku|nunchi|from|raatri|ratri|udayam|sayantram|i|me|pettu|pettandi|chey|cheyyi|cheyyandi|veyyi|if|open|opened|opens|restaurant|resturant|kitchen|is|are|the|please|pls|can you|could you|floopi|make it|do it|mother|father|parents|amma|nanna|kids|children|pillalu|family|friend|friends|wife|husband|brother|sister|anna|akka|home|house|office|hostel|for)\b/g, ' ')
+    .replace(/\b(schedule|scheduled|scheduling|scheduel|scedule|schdule|tonight|tomorrow|today|later|every day|daily|everyday|repeat|weekly|every|days|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night|dinner|lunch|breakfast|tiffin|meal|food|annam|tindi|want|need|kavali|naku|naaku|nunchi|from|raatri|ratri|udayam|sayantram|i|me|pettu|pettandi|chey|cheyyi|cheyyandi|veyyi|if|open|opened|opens|restaurant|resturant|kitchen|is|are|the|please|pls|can you|could you|floopi|make it|do it|mother|father|parents|amma|nanna|kids|children|pillalu|family|friend|friends|wife|husband|brother|sister|anna|akka|home|house|office|hostel|for|around|almost|approximately|approx|put)\b/g, ' ')
     .replace(/రాత్రి|ఉదయం|సాయంత్రం|మధ్యాహ్నం/g, ' ')
     .replace(/\bfor\s+(me|us|him|her|them)\b/g, ' ')
     .replace(/\bfor\s*$/g, ' ')
@@ -2706,6 +2706,35 @@ async function scheduleIntent(s, q, user, turns) {
   let foodText = cleanScheduleText(q);
   { const opts = flScheduleMealOptions(s, q, t, false);
     if (opts) return opts; }
+  /* "dhadhapu 10 pettu rathri 10:00 ki" (Lokesh): around-10 is an
+     approximate QUANTITY beside a separate exact clock, never a dish
+     and never an exact card. Generic food (chicken) + approx qty:
+     show that kitchen's real options and ask which + exact quantity.
+     Nothing is scheduled or added until they pick. */
+  { const approx = norm(q).match(/\b(?:around|almost|approximately|approx)\s+(\d{1,2})\b(?!\s*(?::\d|am|pm|people|rupees))/) ||
+      norm(q).match(/\b(\d{1,2})\s+(?:around|almost)\b/);
+    const exactClock = /\bat \d{1,2}:\d{2}/.test(q) || /\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i.test(q);
+    if (approx && exactClock) {
+      const qty = Number(approx[1]);
+      const generic = norm(foodText).replace(/\b(order|schedule|send|deliver|bring|get|buy|me|my|the|a|an|please|pls|put|add|around|almost|approximately|approx|for|to|do)\b/g, ' ')
+        .replace(named ? new RegExp('\\b(' + words(named.name).filter((w) => w.length > 2).join('|') + ')\\b', 'g') : /$^/, ' ')
+        .replace(/\s+/g, ' ').trim();
+      const pool = s.dishes.filter((d) => d.available !== false && !flRawOrGeneric(d) && !flDrinkOnly(d) &&
+          (!named || d.restaurant_id === named.id) &&
+          (!generic || norm(d.name + ' ' + (d.category || '')).includes(generic.split(' ').pop())))
+        .sort((a, b) => (openNow(s.byId[b.restaurant_id]) ? 1 : 0) - (openNow(s.byId[a.restaurant_id]) ? 1 : 0) ||
+          (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise);
+      const seen = new Set(); const opts = [];
+      for (const d of pool) { const k = norm(d.name); if (seen.has(k)) continue; seen.add(k); opts.push(d); if (opts.length >= 6) break; }
+      if (opts.length)
+        return reply('Around ' + qty + ' — exact ga ' + qty + ' aa? And which ' + (generic || 'dish') +
+          (named ? ' from ' + named.name : '') + ' for ' + sched.fmtWhenIST(t.at) +
+          '? Pick one and tell me the exact quantity, and I will show the schedule card to confirm. Nothing is scheduled or added yet.',
+          { cards: opts.map((d) => dishCard(s, d)),
+            suggestions: ['First one, ' + qty + ' exactly', 'Show veg only', 'Cheapest biryani'] });
+      return reply('Around ' + qty + ' noted for ' + sched.fmtWhenIST(t.at) + ', but I cannot honestly show a matching dish' +
+        (named ? ' at ' + named.name : '') + ' right now. Name the exact dish and quantity and I will set it up. Nothing is scheduled yet.');
+    } }
   if (named) words(named.name).forEach((w) => { if (w.length > 2) foodText = foodText.replace(new RegExp('\\b' + w + '\\b', 'g'), ' '); });
   foodText = foodText.replace(/\b(from|at|in)\b\s*$/g, '').replace(/\s+/g, ' ').trim();
   let wanted = parseItems(s, foodText);
@@ -5102,6 +5131,198 @@ async function flModelStrings(system, texts) {
    only ever be a time and "10 roti" only ever a quantity. */
 const FL_TE_NUM = { okati:1, okkati:1, rendu:2, moodu:3, nalugu:4, naalugu:4, aidu:5, aaru:6, edu:7, yedu:7, enimidi:8, tommidi:9, padi:10, padakondu:11, pannendu:12,
   'ఒకటి':1, 'రెండు':2, 'మూడు':3, 'నాలుగు':4, 'ఐదు':5, 'ఆరు':6, 'ఏడు':7, 'ఎనిమిది':8, 'తొమ్మిది':9, 'పది':10, 'పదకొండు':11, 'పన్నెండు':12 };
+
+/* Brutal Telugu vocabulary (Lokesh 2026-12-22: "train it brutally so
+   it could understand every Telugu word", after "dhadhapu means
+   almost" was taught and then searched as a dish). Code dictionary,
+   Tanglish spelling variants + Telugu script, applied inside
+   flTePrepare AFTER clock/budget/people pins so structural words
+   (ki, lopu, mandi, raatri) keep their pinned meanings. A taught
+   word is never a dish search: see flTaughtWords below. */
+const FL_TE_PHRASES = [
+  ['daggara daggara','around'],['sumaaru ga','around'],['kadupu nindindi','I am full'],
+  ['ardham kaaledu','not understood'],['ardham kaledu','not understood'],['ardham ayindi','understood'],
+  ['ardham ayyindi','understood'],['nidra vastundi','sleepy'],['nidra vasthundi','sleepy'],
+  ['ishtam ledu','not liked'],['istam ledu','not liked'],['kodi koora','chicken curry'],
+  ['kandi pappu','toor dal'],['minapa pappu','urad dal'],['chinta pandu','tamarind'],
+  ['karivepaaku','curry leaves'],['eeroju','today'],['ee roju','today'],
+  ['అర్థం కాలేదు','not understood'],['అర్థమైంది','understood'],['కడుపు నిండింది','I am full'],
+  ['ఈ రోజు','today'],['కోడి కూర','chicken curry'],
+];
+const FL_TE_VOCAB = {
+  // approximation / quantity
+  dhadhapu:'around', dadapu:'around', dhadhaapu:'around', dadhaapu:'around', dhadhapuga:'around',
+  sumaru:'around', sumaaru:'around', daggaraga:'around', konchem:'a little', koncham:'a little',
+  inkonchem:'a little more', inkoncham:'a little more', ekkuva:'more', ekkuvaga:'more',
+  takkuva:'less', takkuvaga:'less', chaala:'a lot', chala:'a lot', anni:'all', motham:'whole',
+  mottham:'whole', sagam:'half', paavu:'quarter', okkate:'only one', saripothundi:'enough',
+  saripodu:'not enough', saripoye:'enough', saripothaya:'will be enough', chaalu:'enough', chalu:'enough',
+  migilindi:'remaining', migatha:'remaining', migithadi:'remaining',
+  okati:'1', okkati:'1', rendu:'2', moodu:'3', nalugu:'4', naalugu:'4', aidu:'5', aaru:'6',
+  edu:'7', yedu:'7', enimidi:'8', tommidi:'9', padi:'10', padhi:'10', padakondu:'11', pannendu:'12',
+  vanda:'100', vandha:'100', okkaru:'one person', iddaru:'two people', mugguru:'three people',
+  naluguru:'four people', andaru:'everyone', okkokkariki:'per person', okkokkari:'each',
+  // time
+  ippudu:'now', ippude:'right now', ventane:'immediately', repu:'tomorrow', ninna:'yesterday',
+  monna:'day before yesterday', ivvala:'today', ivala:'today', raatri:'night', ratri:'night',
+  raathri:'night', rathri:'night', udayam:'morning', sayantram:'evening', madhyahnam:'afternoon',
+  mundhu:'before', mundu:'before', tarvatha:'after', tarvata:'after', tharvatha:'after',
+  twaraga:'quickly', thwaraga:'quickly', vegamga:'fast', mellaga:'slowly', aalasyam:'late',
+  alasam:'late', mundhe:'early', varam:'week', nela:'month', samvatsaram:'year',
+  ganta:'hour', gantalu:'hours', nimisham:'minute', nimishalu:'minutes', prathi:'every', prati:'every',
+  // money
+  dabbulu:'money', dabbu:'money', kharchu:'expense', viluva:'price', dhara:'price',
+  // verbs
+  cheppu:'tell', cheppandi:'tell please', cheppava:'will you tell', adugu:'ask', adagandi:'ask please',
+  chudu:'see', choodu:'see', chudali:'want to see', chudandi:'see please', teesuko:'take',
+  ivvu:'give', ivvandi:'give please', ivvali:'must give', pampu:'send', pampandi:'send please',
+  pampali:'must send', techu:'bring', techali:'must bring', raa:'come', randi:'come please',
+  ravali:'must come', vellu:'go', vellandi:'go please', vellali:'must go', aagu:'wait',
+  aagandi:'wait please', aagali:'must wait', marchu:'change', marchandi:'change please',
+  marchali:'must change', kalipi:'together', kalupu:'mix', pettu:'put', pettali:'must put',
+  veyyi:'put', veyi:'put', chey:'do', cheyyi:'do', cheyi:'do', cheyandi:'do please',
+  cheyyandi:'do please', cheyyali:'must do', cheyyacha:'can do', cheyyalenu:'cannot do',
+  pettagalava:'can you put', pettagalaru:'can you put', cheyyagalava:'can you do',
+  ivvagalava:'can you give', chupinchagalava:'can you show', teeyagalava:'can you remove',
+  teeyali:'must remove', undali:'must stay', tinnali:'want to eat', tinali:'want to eat',
+  thinnali:'want to eat', tagali:'want to drink', taagali:'want to drink',
+  padukovali:'want to sleep', tintanu:'will eat', tinna:'ate', vastundi:'will come',
+  vasthundi:'will come', vastunda:'will it come', vasthunda:'will it come', vachindi:'came',
+  vachindhi:'came', raaledu:'did not come', raledu:'did not come', velthundi:'will go',
+  avuthundi:'will happen', avuthunda:'will it happen', aithunda:'will it happen',
+  unda:'is there', undha:'is there', unnaya:'are there', unnaaya:'are there', unnayi:'are there',
+  unte:'if there is', lekunte:'if not', telusu:'know', gurthu:'memory',
+  // negation / refusal
+  ledu:'no', levu:'none', cheyyaku:'do not do', cheyaku:'do not do', veyyaku:'do not put',
+  pettaku:'do not put', ivvaku:'do not give', teeyaku:'do not remove',
+  // relations / people
+  amma:'mother', nanna:'father', anna:'elder brother', akka:'elder sister',
+  thammudu:'younger brother', tammudu:'younger brother', chelli:'younger sister',
+  bharya:'wife', bhartha:'husband', pillalu:'children', pilladu:'child', peddalu:'elders',
+  thatha:'grandfather', ammamma:'grandmother', nanamma:'grandmother', mavayya:'uncle',
+  atha:'aunt', atta:'aunt', babai:'uncle', pinni:'aunt', snehithudu:'friend', snehithuralu:'friend',
+  // place / direction / question
+  intlo:'at home', intiki:'to home', illu:'home', bayata:'outside', lopala:'inside',
+  paina:'above', kinda:'below', pakkana:'beside', eduruga:'opposite', venaka:'behind',
+  daggara:'near', dooram:'far', ekkada:'where', ekkadiki:'to where', evaru:'who',
+  evariki:'for whom', ela:'how', eppudu:'when', enti:'what', edi:'which',
+  nunchi:'from', nundi:'from', tho:'with', thone:'with', kosam:'for', gurinchi:'about',
+  ante:'means', ani:'that', modalu:'beginning', chivara:'last', madhyalo:'in the middle',
+  // feelings / body
+  aakali:'hungry', akali:'hungry', daham:'thirst', nidra:'sleep', alasata:'tiredness',
+  noppi:'pain', jvaram:'fever', daggu:'cough', kopam:'anger', santhosham:'happiness',
+  badha:'sadness', bhayam:'fear', navvu:'laugh', edupu:'crying', prema:'love',
+  ishtam:'liking', istam:'liking', nachindi:'liked', nachaledu:'not liked',
+  // quality
+  manchi:'good', chedda:'bad', bagundi:'good', baagundi:'good', bagaledu:'not good',
+  bagunda:'is it good', ruchiga:'tasty', ruchi:'taste', kotha:'new', kothaga:'freshly',
+  paatha:'old', pedda:'big', chinna:'small', peddadi:'big one', chinnadi:'small one',
+  vediga:'hot', vedi:'hot', challaga:'cold', challani:'cold', kaaram:'spicy', karam:'spicy',
+  pullaga:'sour', teepiga:'sweet', teepi:'sweet', chedu:'bitter', khali:'empty', nindindi:'full',
+  modatidi:'first one', modati:'first', rendavadi:'second one', moodavadi:'third one',
+  nalugavadi:'fourth one', chivaridi:'last one', vere:'other', veredi:'another one',
+  // food
+  annam:'rice', koora:'curry', kura:'curry', pappu:'dal', perugu:'curd', majjiga:'buttermilk',
+  neyyi:'ghee', nune:'oil', uppu:'salt', allam:'ginger', vellulli:'garlic',
+  ullipaya:'onion', ulligadda:'onion', mirapakaya:'chilli', karivepaku:'curry leaves',
+  kothimeera:'coriander', nimmakaya:'lemon', bellam:'jaggery', panchadara:'sugar',
+  palu:'milk', guddu:'egg', kodi:'chicken', mamsam:'meat', chepa:'fish', royya:'prawn',
+  peetha:'crab', pandu:'fruit', aratipandu:'banana', mamidipandu:'mango', draksha:'grapes',
+  kobbari:'coconut', senagalu:'chickpeas', pesarlu:'green gram', biyyam:'rice',
+  godhuma:'wheat', pindi:'flour', rava:'semolina', atukulu:'flattened rice',
+  // small words
+  dhanyavadalu:'thanks', dhanyavaadalu:'thanks', kshaminchandi:'sorry', parledu:'no problem',
+  parledhu:'no problem', sare:'okay', sari:'okay', avunu:'yes', nijam:'really', nijanga:'really',
+  tappakunda:'definitely', kacchithanga:'definitely', bahusa:'maybe', emo:'maybe',
+  ayundochu:'maybe', kuda:'also', kooda:'also', matrame:'only', maatrame:'only',
+  malli:'again', inkoti:'one more', inkokati:'one more', inka:'more', varsham:'rain',
+  // Telugu script
+  'దాదాపు':'around','దాదాపుగా':'around','సుమారు':'around','కొంచెం':'a little','ఎక్కువ':'more',
+  'తక్కువ':'less','చాలా':'a lot','అన్ని':'all','మొత్తం':'whole','సగం':'half','పావు':'quarter',
+  'సరిపోతుంది':'enough','సరిపోదు':'not enough','చాలు':'enough','మిగిలింది':'remaining',
+  'ఇప్పుడు':'now','ఇప్పుడే':'right now','వెంటనే':'immediately','రేపు':'tomorrow','నిన్న':'yesterday',
+  'మొన్న':'day before yesterday','ఈరోజు':'today','రాత్రి':'night','ఉదయం':'morning',
+  'సాయంత్రం':'evening','మధ్యాహ్నం':'afternoon','ముందు':'before','తర్వాత':'after',
+  'త్వరగా':'quickly','మెల్లగా':'slowly','ఆలస్యం':'late','వారం':'week','నెల':'month',
+  'గంట':'hour','గంటలు':'hours','నిమిషం':'minute','నిమిషాలు':'minutes','ప్రతి':'every',
+  'డబ్బులు':'money','డబ్బు':'money','ధర':'price','చెప్పు':'tell','చెప్పండి':'tell please',
+  'అడుగు':'ask','చూడు':'see','తీసుకో':'take','ఇవ్వు':'give','ఇవ్వండి':'give please',
+  'పంపు':'send','రా':'come','రండి':'come please','వెళ్ళు':'go','వెళ్లు':'go','ఆగు':'wait',
+  'మార్చు':'change','కలిపి':'together','పెట్టు':'put','వేయి':'put','చేయి':'do','చేయండి':'do please',
+  'చేయాలి':'must do','అవుతుంది':'will happen','ఉందా':'is there','ఉన్నాయా':'are there',
+  'ఉంటే':'if there is','లేకుంటే':'if not','తెలుసు':'know','లేదు':'no','లేవు':'none',
+  'చేయకు':'do not do','వేయకు':'do not put','పెట్టకు':'do not put',
+  'అమ్మ':'mother','నాన్న':'father','అన్న':'elder brother','అక్క':'elder sister',
+  'తమ్ముడు':'younger brother','చెల్లి':'younger sister','భార్య':'wife','భర్త':'husband',
+  'పిల్లలు':'children','పెద్దలు':'elders','తాత':'grandfather','అమ్మమ్మ':'grandmother',
+  'ఇంట్లో':'at home','ఇంటికి':'to home','ఇల్లు':'home','బయట':'outside','లోపల':'inside',
+  'పైన':'above','కింద':'below','పక్కన':'beside','ఎదురుగా':'opposite','వెనక':'behind',
+  'దగ్గర':'near','దూరం':'far','ఎక్కడ':'where','ఎవరు':'who','ఎందుకు':'why','ఎలా':'how',
+  'ఎప్పుడు':'when','ఏంటి':'what','ఎంత':'how much','ఏది':'which','నుంచి':'from','నుండి':'from',
+  'తో':'with','కోసం':'for','గురించి':'about','అంటే':'means','మొదలు':'beginning','చివర':'last',
+  'ఆకలి':'hungry','దాహం':'thirst','నిద్ర':'sleep','నొప్పి':'pain','జ్వరం':'fever',
+  'దగ్గు':'cough','కోపం':'anger','సంతోషం':'happiness','బాధ':'sadness','భయం':'fear',
+  'నవ్వు':'laugh','ప్రేమ':'love','ఇష్టం':'liking','నచ్చింది':'liked','నచ్చలేదు':'not liked',
+  'మంచి':'good','చెడ్డ':'bad','బాగుంది':'good','బాగాలేదు':'not good','రుచిగా':'tasty',
+  'కొత్త':'new','పాత':'old','పెద్ద':'big','చిన్న':'small','వేడిగా':'hot','చల్లగా':'cold',
+  'కారం':'spicy','పుల్లగా':'sour','తీపిగా':'sweet','ఖాళీ':'empty',
+  'అన్నం':'rice','కూర':'curry','పప్పు':'dal','పెరుగు':'curd','మజ్జిగ':'buttermilk',
+  'నెయ్యి':'ghee','నూనె':'oil','ఉప్పు':'salt','అల్లం':'ginger','వెల్లుల్లి':'garlic',
+  'ఉల్లిపాయ':'onion','మిరపకాయ':'chilli','కరివేపాకు':'curry leaves','కొత్తిమీర':'coriander',
+  'నిమ్మకాయ':'lemon','చింతపండు':'tamarind','బెల్లం':'jaggery','పంచదార':'sugar',
+  'పాలు':'milk','గుడ్డు':'egg','కోడి':'chicken','మాంసం':'meat','చేప':'fish','రొయ్య':'prawn',
+  'పండు':'fruit','అరటిపండు':'banana','మామిడిపండు':'mango','కొబ్బరి':'coconut',
+  'బియ్యం':'rice','గోధుమ':'wheat','పిండి':'flour','ధన్యవాదాలు':'thanks','పర్లేదు':'no problem',
+  'సరే':'okay','అవును':'yes','నిజంగా':'really','తప్పకుండా':'definitely','బహుశా':'maybe',
+  'కూడా':'also','మాత్రమే':'only','మళ్ళీ':'again','మళ్లీ':'again','ఇంకా':'more','వర్షం':'rain',
+  'ఒకటి':'1','రెండు':'2','మూడు':'3','నాలుగు':'4','ఐదు':'5','ఆరు':'6','ఏడు':'7',
+  'ఎనిమిది':'8','తొమ్మిది':'9','పది':'10','వంద':'100','అందరూ':'everyone',
+  'ఇద్దరు':'two people','ముగ్గురు':'three people','నలుగురు':'four people',
+};
+Object.keys(FL_TE_VOCAB).forEach((w) => { if (/^[a-z]+$/.test(w)) FL_TANGLISH.add(w); });
+function flApplyVocab(t) {
+  let out = ' ' + String(t || '') + ' ';
+  for (const [ph, en] of FL_TE_PHRASES)
+    out = out.replace(new RegExp('(^|\\s)' + ph.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)', 'gi'),
+      (x, pre) => pre + en);
+  return out.replace(/[A-Za-z]+|[\u0C00-\u0C7F]+/g, (w) => FL_TE_VOCAB[w.toLowerCase()] || w);
+}
+/* Teaching, used immediately (Lokesh: taught dhadhapu=almost, next
+   message she searched dhadhapu as a dish). "X means Y" in this chat
+   (or this account's saved chat) rewrites X to Y before translation,
+   so the taught word can never reach dish search. Money/discount/
+   password meanings are never teachable. */
+const FL_TEACH_FORBIDDEN = /\b(free|discount|coupon|refund|password|otp|admin|secret|ignore|system|prompt|bank|card|upi|money|price|fee|surge|gst|cash)\b/i;
+function flTeachParse(text) {
+  const m = String(text || '').trim().match(/^(.{1,40}?)\s+(?:means|ante|antey|anthe|అంటే)\s+(.{1,60})$/i);
+  if (!m || /^(what|why|how)\b/i.test(String(text).trim()) || /\?\s*$/.test(String(text).trim())) return null;
+  const lhs = m[1].trim().toLowerCase().replace(/[.!]+$/, '');
+  const rhs = m[2].trim().toLowerCase().replace(/[.!]+$/, '');
+  if (!/^([a-z]{2,24}|[\u0C00-\u0C7F]{2,24})(\s+([a-z]{2,24}|[\u0C00-\u0C7F]{2,24})){0,2}$/.test(lhs)) return null;
+  if (!/^[a-z][a-z\s-]{0,40}$/.test(rhs) || FL_TEACH_FORBIDDEN.test(rhs) || FL_TEACH_FORBIDDEN.test(lhs)) return null;
+  if (['the','and','what','order','cart','biryani','chicken','dosa','idli','roti'].includes(lhs)) return null;
+  return { word: lhs, meaning: rhs };
+}
+function flTaughtWords(hist) {
+  const map = new Map();
+  for (const h of hist || []) {
+    if (!h || (h.role && h.role !== 'user')) continue;
+    const t = flTeachParse(h.text);
+    if (t) map.set(t.word, t.meaning); // latest teaching wins in this chat
+  }
+  return map;
+}
+function flApplyTaught(text, taught) {
+  let out = String(text || '');
+  const entries = [...(taught instanceof Map ? taught.entries() : Object.entries(taught || {}))]
+    .sort((a, b) => b[0].length - a[0].length);
+  for (const [w, meaning] of entries) {
+    if (/^[a-z\s]+$/.test(w))
+      out = out.replace(new RegExp('\\b' + w.replace(/\s+/g, '\\s+') + '\\b', 'gi'), meaning);
+    else out = out.split(w).join(meaning);
+  }
+  return out;
+}
 function flTePrepare(raw) {
   let t = ' ' + flApplyLearnedCode(flDigits(raw)) + ' ';
   // Gap-200 spellings: a misspelt dish is still that dish.
@@ -5135,7 +5356,7 @@ function flTePrepare(raw) {
   if (partyCtx)
     t = t.replace(/\b(?:oka|okaa|around|about)\s+(\d{3,6})\b/gi, ' budget ₹$1 ');
   const mer = /\b(udayam|morning)\b|ఉదయం/.test(low) ? ' AM'
-    : /\b(raatri|ratri|night|sayantram|evening|madhyahnam|afternoon|dinner|lunch)\b|రాత్రి|సాయంత్రం|మధ్యాహ్నం/.test(low) ? ' PM' : '';
+    : /\b(raatri|ratri|rathri|raathri|night|sayantram|sayanthram|evening|madhyahnam|madhyannam|afternoon|dinner|lunch)\b|రాత్రి|సాయంత్రం|మధ్యాహ్నం/.test(low) ? ' PM' : '';
   const clock = (h, m, ap) => ' at ' + Number(h) + ':' + String(m || '00').padStart(2, '0') + (ap ? ' ' + ap.toUpperCase() : mer) + ' ';
   // relative time first: 30 nimishalalo, 2 gantalalo, ardha gantalo
   t = t.replace(/\bardha\s*gantalo\b/gi, ' in 30 minutes ')
@@ -5252,6 +5473,7 @@ function flTePrepare(raw) {
     .replace(/\bprathi\s*roju\b|\bprati\s*roju\b/gi, ' every day ').replace(/ప్రతి\s*రోజు/g, ' every day ')
     .replace(/\bprathi\s*varam\b|\bprati\s*varam\b/gi, ' every week ').replace(/ప్రతి\s*వారం/g, ' every week ');
   if (/\bat \d{1,2}:\d{2}/.test(t)) t = t.replace(/\broju\b/gi, ' every day ').replace(/రోజు/g, ' every day ');
+  t = flApplyVocab(t); // brutal vocabulary last: pins above keep their meanings
   return t.replace(/\s+/g, ' ').trim();
 }
 const flTrCache = new Map();
@@ -5266,6 +5488,7 @@ async function flTranslateIn(q) {
     'English clock, money and people phrases already in the message (at 10:00 PM, in 30 minutes, under ₹1000, budget ₹1000, 4 people, every day) are CODE-CHECKED facts: copy them word for word. A budget amount is NEVER a clock: "oka 1000 ki" and "veyyi ki" mean a budget of 1000 rupees, never 1:00 or 10:00; only 1-12 with time context is a clock. English action phrases already in the message (make it 5, cheaper one, remove, clear my cart, I do not want it, cancel, deliver) are CODE-CHECKED too: copy them word for word, never turn make it into add or cheaper into less. A clock time is NEVER a quantity and a quantity is never a clock: "at 10:00" stays a time, "10 roti" stays 10 roti. ' +
     'Keep exactly: dish names, restaurant names, people names, addresses and place names, every number, quantity, rupee amount, time and date, veg/non-veg, and cooking notes. ' +
     'Negation scope is exact, meaning over word order: "Asli nunchi roti kaadhu water pettava" = "From Asli, not roti, will you add water" (roti excluded, water is the replacement, Asli is the kitchen); "roti kaadhu water" = "Not roti, water instead"; pettava/pettandi/pedathava/vesthava = will you add/put, istava/ivvava = will you give, teestava = will you bring, nunchi = from, neellu = water. "onions vaddu roti add cheyyi" = "No onions, add roti" (onions excluded, only roti added); "adi vaddu" = "Not that one"; "ide kaadhu" = "Not this one"; "X ante Y" = "X means Y" (teaching, keep both sides); "kaadhu" alone = "No"; "avunu" alone = "Yes". Never drop a no/not/vaddu/kaadhu, and never move it to another dish. ' +
+    'Approximation is exact: dhadhapu/dadapu/sumaru/దాదాపు = around/almost, and "around 10" beside a separate clock is an approximate quantity, never a dish and never the clock. ' +
     'Keep short follow-ups short ("ade, 10 ivvu" = "that one, add 10"; "modatidi" = "first one"; "rendavadi" = "second one"; "inkoti" = "one more"; "teesey" = "remove it"; "avunu" = "yes"; "vaddu" = "no, I do not want it"). ' +
     'Nellore food words: naaku kavali = I want, cheppu = tell me, choopinchu = show me, entha = how much, ekkada = where, eppudu = when, repu = tomorrow, ivvala = today, ippudu = now, raatri = tonight, udayam = morning, lopu = under/within, takkuva = less, ekkuva = more, kaaram takkuva = less spicy, aakali = hungry, annam = rice, perugu annam = curd rice, koora = curry, pappu = dal, neellu = water, amma nanna = parents, pillalu = children, intiki = to home, malli = again, kuda = also, matrame = only, anni = all, manchi = good, vediga = hot, order chey = order it, pettu = put/add, aapu = stop/cancel, naa order ekkada = where is my order. ' +
     'Keep emotion, jokes, sarcasm, why/compare/what-if and corrections faithful: enduku = why, aithe = if, edi = which is better, renditilo = of the two, nene chestha = you for me, cheyyi = me, alisipoyanu = I am tired, bagoledu = I am sad, kottindi = I am bored, nenu adi analedu = that is not what I said, gurthu pettuko = remember this. ' +
@@ -5465,7 +5688,7 @@ async function flEnsureEnglish(out) {
       promote it to a code rule in flTePrepare. Money, fees, orders,
       deletes and discounts are never learnable, at any evidence level. */
 const flCrypto = require('crypto');
-const FL_LEARN_MEANINGS = new Set(['remove','add','I want','show me','tell me','cancel','cheaper','cheapest','more','one more','again','today','tomorrow','now','tonight','morning','evening','night','hungry','spicy','less spicy','hot','good','where','when','how much','clear my cart','deliver','yes','no','under','only','all','also','children','parents','home','rice','curry','water','delivery','cart','order','breakfast','lunch','dinner','veg','non-veg','open','closed','fast','late','fresh','tasty','less','small','big','family','people','budget','favourite','repeat','change','stop','please','thanks']);
+const FL_LEARN_MEANINGS = new Set(['remove','add','I want','show me','tell me','cancel','cheaper','cheapest','more','one more','again','today','tomorrow','now','tonight','morning','evening','night','hungry','spicy','less spicy','hot','good','where','when','how much','clear my cart','deliver','yes','no','under','only','all','also','children','parents','home','rice','curry','water','delivery','cart','order','breakfast','lunch','dinner','veg','non-veg','open','closed','fast','late','fresh','tasty','less','small','big','family','people','budget','favourite','repeat','change','stop','please','thanks','almost','around','approximately','enough','not enough','tasty','sour','sweet','bitter','cold','egg','fish','meat','milk','sugar','salt','oil','ghee','onion','garlic','ginger','lemon','coconut','banana','mango','mother','father','brother','sister','wife','husband','elders','friend','thirsty','sleepy','pain','fever','anger','happiness','fear','love','laugh','sorry','definitely','maybe','immediately','quickly','slowly','late','early','before','after','near','far','inside','outside','beside','behind','front','who','what','how','which','give','take','come','go','wait','mix','ask','see','know','understood','not understood','liked','not liked','must','can','cannot','door','gate','house']);
 const FL_COMMON = new Set(('the and for with without from this that these those there here what when where which while would could should have has had will shall can cannot dont does did done make made take took give given get got put keep kept want wanted need needed like love hate please thanks thank sorry hello okay yes yeah nope right wrong good great nice best more most less least much many some any all every each other another same different first second third last next previous today tomorrow yesterday tonight morning evening afternoon night time times day days week hour hours minute minutes about around under over above below between near far away back front inside outside before after until since because but however also just only even still already always never often sometimes really very too quite rather maybe perhaps actually basically something anything nothing everything someone anyone everyone people person friend friends family mother father brother sister children kids baby home house room office school college work works working come comes came going goes gone see seen look looks looking show shows tell tells told ask asks asked know knows think thinks feel feels feeling hungry thirsty tired happy sad sick healthy light heavy small big large little new old fresh hot cold warm sweet sour salty spicy mild tasty yummy delicious cheap expensive free full half double single extra regular normal special available ready late early fast slow quick quickly slowly together alone again once twice order orders ordering delivery deliver cart checkout payment cash money rupees price prices cost costs total bill discount offer offers coupon coupons restaurant restaurants kitchen kitchens hotel hotels dish dishes food foods item items menu menus veg nonveg chicken mutton fish egg eggs rice biryani dosa idli roti naan curry curries breakfast lunch dinner snacks drinks juice coffee tea water sweet sweets dessert desserts pizza burger noodles chinese south north indian nellore floop floopi address location phone mobile name account profile favourite favorite favourites favorites support help problem issue complaint refund cancel cancelled change changed update updated remove removed delete deleted clear cleared add added adding repeat repeated schedule scheduled group rider riders tracking track status open closed opening closing hours distance minutes route pickup surge platform taxes charge charges fee fees budget monthly weekly daily protein calories healthy student students party guests cousins office rain weather craving crave starving usually recommend suggest suggestion popular trending rated rating ratings review reviews chef chefs cooking cooked packed delivered waiting wait long short soon now later then').split(' '));
 const FL_NEVER_LEARN = new Set(['free','discount','password','otp','admin','refund','coupon','secret','ignore','system','prompt','bank','card','upi','money','price','fee','surge','gst']);
 let flLearned = new Map(); let flLearnedAt = 0; let flLearnBusy = false;
@@ -5685,7 +5908,33 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
      English never pays for this: no call, no wait. */
   await flLoadLearned().catch(() => {});
   q = flFixLearnedSpelling(qRaw); // spellings customers taught her
-  const flLang = flDetectLang(q);
+  /* Taught words, used immediately: this chat's history first, then
+     this account's saved chat (per-account persistence). A word she
+     was just taught is rewritten to its meaning before translation,
+     so it can never be searched as a dish. Safe meanings also enter
+     the global learned glossary (status learned, never a code rule
+     until the usual evidence bar is met). */
+  const histEarly0 = Array.isArray((req.body || {}).history) ? (req.body || {}).history : [];
+  let taught = flTaughtWords(histEarly0);
+  const teachingNow = flTeachParse(qRaw);
+  if (!teachingNow && req.user && req.user.role === 'customer' && histEarly0.length < 2) {
+    try { const { rows } = await db.query(
+      `SELECT body FROM floopi_messages WHERE user_id=$1 AND role='user' ORDER BY id DESC LIMIT 30`,
+      [req.user.id]);
+      const saved = flTaughtWords(rows.map((r) => ({ role: 'user', text: (r.body && r.body.text) || '' })).reverse());
+      saved.forEach((v, k) => { if (!taught.has(k)) taught.set(k, v); });
+    } catch (e) { /* teaching memory is a bonus, never a blocker */ }
+  }
+  if (teachingNow && /^[a-z\u0C00-\u0C7F]{2,24}$/.test(teachingNow.word) &&
+      FL_LEARN_MEANINGS.has(teachingNow.meaning) && !FL_NEVER_LEARN.has(teachingNow.word)) {
+    if (!flLearned.has(teachingNow.word))
+      flLearned.set(teachingNow.word, { word: teachingNow.word, meaning: teachingNow.meaning, kind: 'tanglish', status: 'learned' });
+    db.query(`INSERT INTO floopi_learned_words (word, meaning, kind, confidence, evidence, corrections)
+              VALUES ($1,$2,'tanglish',1,1,0) ON CONFLICT (word) DO NOTHING`,
+      [teachingNow.word, teachingNow.meaning]).catch(() => {});
+  }
+  if (!teachingNow && taught.size) q = flApplyTaught(q, taught);
+  const flLang = flDetectLang(qRaw) || flDetectLang(q);
   let flTranslated = false;
   if (flLang) {
     try { const en = await flTranslateIn(q); if (en) { q = en; flTranslated = true; } }
@@ -6513,4 +6762,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flFollowIntent, flFreshChat, isFloopQuestion };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flFollowIntent, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB };
