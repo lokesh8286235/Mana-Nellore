@@ -322,7 +322,7 @@ function flCartGuard(s, out, original, translated, turns) {
     return sum + (d ? d.price_paise * i.qty : 0);
   }, 0);
   const keep = String(out.reply || '').split(/(?<=[.!?])\s+/)
-    .filter((x) => x && !/ready in your cart|ready together|ready for you|in your cart now|i have (added|put)|added to (your )?cart|put it in your cart|nothing is ordered|check the (honest )?bill|tap place order|shall i (put|add)|you can raise it in the cart|goes straight in your cart|in the cart:/i.test(x))
+    .filter((x) => x && !/ready in your cart|added to your cart|ready together|ready for you|in your cart now|i have (added|put)|added to (your )?cart|put it in your cart|nothing is ordered|check the (honest )?bill|tap place order|shall i (put|add)|you can raise it in the cart|goes straight in your cart|in the cart:/i.test(x))
     .join(' ').trim();
   out.reply = keep || (cards.length
     ? 'Here you go: ' + cards.map((c) => c.name + ' ' + rs(c.price_paise) + ' at ' + c.restaurant_name).join(' · ') + '.'
@@ -644,13 +644,24 @@ async function flTrainIntent(s, q, original, user, hist, turns) {
     return reply(rows[0] ? 'Your open group code is ' + rows[0].code + '. Friends add their dishes, you close it into one checkout.'
       : 'No open group right now. Open a restaurant, tap Group, and share the 6-character code it gives you.');
   }
+  // Vague 'inkamaina order pettu' / 'order anything': ask, never silently pick.
+  if (/\b(inkamaina|inkemaina|inkemi|edaina|edhaina|anything|something)\b/.test(both) &&
+      /\b(order|add|pettu|petti|veyyi|chey|cheyyi)\b/.test(both) &&
+      !queryWords(q).filter((w) => menuVocab(s).has(w)).length &&
+      !/\b(spicy|veg|non veg|cheap|cheapest|light|healthy|sweet|hot|cold)\b/.test(n)) {
+    const shownV = [...new Map((turns || []).flatMap((t) => t.dishes || []).map((d) => [d.id, d])).values()];
+    if (shownV.length) return reply('Sure — what would you like? One of these, or something different? Tell me the dish and I will get it ready. Nothing is added yet.',
+      { cards: shownV.slice(0, 6).map((d) => dishCard(s, d)), suggestions: ['Cheapest biryani', 'Veg under \u20b9200', 'Cheapest item in the whole app'] });
+    return reply('Sure — what are you craving? Biryani, dosa, something spicy, or veg under a budget? Tell me and I will show real options first. Nothing is added yet.',
+      { suggestions: ['Cheapest biryani', 'Veg under \u20b9200', 'Cheapest item in the whole app'] });
+  }
   // Explicit cart words but no dish named: ask which, never 'not on Floop'.
   if ((flExplicitCartIntent(original, q, turns) || /\b(avunu|ide|idhe)\b[^.?!]*\b(pettu|veyyi|add)\b/.test(both)) && !queryWords(q).filter((w) => menuVocab(s).has(w)).length &&
       !/\b(remove|clear|teseyi|teeseyi)\b/.test(n + ' ' + raw.toLowerCase())) {
     const shown = [...new Map((turns || []).flatMap((t) => t.dishes || []).map((d) => [d.id, d])).values()];
     if (shown.length && /\b(ide|idhe|this|that|avunu|yes|pettu|veyyi|add)\b/.test(both)) {
       const d = shown[0];
-      return reply('Ready in your cart: 1 \u00d7 ' + d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name + ' at ' + rs(d.price_paise) +
+      return reply('Added to your cart: 1 \u00d7 ' + d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name + ' at ' + rs(d.price_paise) +
         '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
         { cards: [dishCard(s, d)], actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty: 1 }] }] });
     }
@@ -720,7 +731,7 @@ async function flTrainIntent(s, q, original, user, hist, turns) {
       const pool = exactName.length ? exactName : matches;
       if (pool.length === 1 && norm(q).includes(norm(pool[0].name))) {
         const d = pool[0];
-        return reply('Ready in your cart: 1 \u00d7 ' + d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name + ' at ' + rs(d.price_paise) +
+        return reply('Added to your cart: 1 \u00d7 ' + d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name + ' at ' + rs(d.price_paise) +
           '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
           { cards: [dishCard(s, d)], actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty: 1 }] }] });
       }
@@ -1204,7 +1215,7 @@ async function helpIntent(s, q, user, history, cartCtx) {
   }
   if (lastUser && /^(add|order|get) (that|it|this)( one)?( please)?$/.test(n)) {
     const d = bestDishes(s, queryWords(lastUser.text).join(' ') || lastUser.text, { openOnly: true })[0];
-    if (d) return reply('Ready in your cart: 1 × ' + d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name + ' at ' + rs(d.price_paise) +
+    if (d) return reply('Added to your cart: 1 × ' + d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name + ' at ' + rs(d.price_paise) +
       '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
       { cards: [dishCard(s, d)], actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty: 1, note: '' }] }] });
   }
@@ -2079,7 +2090,7 @@ function followupIntent(s, q, user, history, cartCtx, turns) {
   const addReply = (items, note) => { // items: [{d, qty, note}]
     const kitchens = [...new Set(items.map((x) => x.d.restaurant_id))];
     const food = items.reduce((t, x) => t + x.d.price_paise * x.qty, 0);
-    return reply('Ready in your cart: ' + items.map((x) => x.qty + ' × ' + x.d.name + ' from ' + kitchen(x.d) +
+    return reply('Added to your cart: ' + items.map((x) => x.qty + ' × ' + x.d.name + ' from ' + kitchen(x.d) +
         ' at ' + rs(x.d.price_paise) + ' each').join(', ') +
         (items.length > 1 || items[0].qty > 1 ? ' — food ' + rs(food) : '') +
         (note ? ', with “' + note + '” as a kitchen note (a note, not a promise)' : '') +
@@ -2619,7 +2630,7 @@ async function deterministic(s, q, user, history, cartCtx, turns) {
           actions: [{ type: 'cart_choose', qty, note, dish_ids: choices.map((d) => d.id) }] });
     }
     const d = found[0], r = s.byId[d.restaurant_id];
-    return reply('Ready in your cart: ' + qty + ' × ' + d.name + ' from ' + r.name + ' at ' + rs(d.price_paise) + ' each' +
+    return reply('Added to your cart: ' + qty + ' × ' + d.name + ' from ' + r.name + ' at ' + rs(d.price_paise) + ' each' +
       (note ? ', with “' + note + '” as a kitchen note (a note, not a promise)' : '') +
       '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
       { cards: [dishCard(s, d)], actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty, note }] }] });
@@ -3297,6 +3308,11 @@ async function flTranslateIn(q) {
 async function flTranslateOut(out, lang) {
   if (!out || !lang) return out;
   out.suggestions = Array.isArray(out.suggestions) ? out.suggestions.slice() : out.suggestions; // never mutate the shared CHIPS
+  const chipMap = { 'Cheapest item in the whole app': 'App lo takkuva price edi?', 'Veg under \u20b9200': '\u20b9200 lopu veg chupinchu',
+    'Cheapest biryani': 'Takkuva biryani chupinchu', 'Why is there a delivery fee?': 'Delivery fee enduku?', 'Where is my order?': 'Naa order ekkada?',
+    'Cheaper': 'Inka takkuvadi chupinchu', 'One more': 'Inkoti', 'First one': 'Modatidi', 'Second one': 'Rendavadi',
+    'Add all to cart': 'Anni cart lo veyyi', 'Add it to cart': 'Cart lo veyyi', 'Add these to cart': 'Ivi cart lo veyyi' };
+  if (Array.isArray(out.suggestions)) out.suggestions = out.suggestions.map((x) => chipMap[x] || x);
   const fields = [];
   const take = (get, set) => { const v = get(); if (typeof v === 'string' && v.trim()) fields.push({ v, set }); };
   take(() => out.reply, (x) => { out.reply = x; });
@@ -3307,7 +3323,7 @@ async function flTranslateOut(out, lang) {
     take(() => a.confirm_label, (x) => { a.confirm_label = x; });
     take(() => a.label, (x) => { a.label = x; });
   });
-  (out.suggestions || []).forEach((s, i) => take(() => s, (x) => { out.suggestions[i] = x; }));
+  (out.suggestions || []).forEach((s, i) => { if (!Object.values(chipMap).includes(s)) take(() => s, (x) => { out.suggestions[i] = x; }); });
   if (!fields.length) return out;
   lang = 'tanglish'; // Telugu in, Tanglish out — his rule, how Nellore reads
   const style = lang === 'te'
