@@ -6,7 +6,7 @@
 // rolling 7 days, never 22:00-08:00 IST, never while an order is live.
 // Pure functions only — unit tested without a database or FCM.
 const CHANNELS = { live: 'floop_live_v2', order: 'floop_order', offers: 'floop_offers', general: 'floop_general', work: 'floop_work' };
-const MARKETING = ['trending', 'recommendations', 'announcement', 'offer', 'offers', 'promo'];
+const MARKETING = ['trending', 'recommendations', 'offer', 'offers', 'promo']; // admin 'announcement' is a direct broadcast, not offers marketing: it must reach customers who never opted into offers (2026-12-21, admin send silently suppressed for everyone)
 const SOUND_STATUSES = ['accepted', 'almost_here', 'delivered', 'cancelled', 'rejected'];
 const TERMINAL = ['delivered', 'cancelled', 'rejected'];
 const LIVE_STATUSES = ['placed','scheduled','accepted','preparing','ready','rider_assigned','at_kitchen','rider_cancelled','picked_up','on_way','almost_here'];
