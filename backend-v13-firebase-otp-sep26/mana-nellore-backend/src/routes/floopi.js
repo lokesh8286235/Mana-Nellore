@@ -4298,8 +4298,12 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
         (diff ? cheaper.name + ' is ' + rs(diff) + ' cheaper. ' : 'Same price. ') +
         'My pick: ' + pick.name + ', because ' + why +
         (bothVeg && bothOpen ? '; both veg, both kitchens open now' :
-          bothOpen ? '; both kitchens open now' : '') +
-        '. Shall I add ' + pick.name + ' to your cart?',
+          bothOpen ? '; both kitchens open now' : '') + '. ' +
+        (/\b(healthy|healthier|protein|gym|calories)\b/.test(n) && !a.protein_g && !b.protein_g
+          ? 'Neither kitchen lists protein or calories, so I will not guess which is healthier. ' : '') +
+        (/\b(spicy|spicier|kaaram)\b/.test(n + ' ' + raw.toLowerCase())
+          ? 'I do not know which is spicier unless the kitchen lists it. ' : '') +
+        'Shall I add ' + pick.name + ' to your cart?',
         { cards: cards([a, b]), suggestions: ['Add the cheaper one', 'Why this one?'] });
     }
     return reply('Compare which two? Name both dishes, or ask me to show options first and say “compare these”.',
