@@ -544,6 +544,37 @@ async function migrate() {
     updated_at timestamptz NOT NULL DEFAULT now()
   )`);
 
+  // Notification Studio (Lokesh, 2026-12-22): admin total-customization
+  // notifications. One row = schedule + history record with the last run's
+  // real sent/failed/suppressed counts. Additive and idempotent.
+  await q(`CREATE TABLE IF NOT EXISTS notification_campaigns (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    title text NOT NULL,
+    body text NOT NULL,
+    audience text NOT NULL DEFAULT 'all'
+      CHECK (audience IN ('all','students','ordered','never_ordered','user')),
+    target_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+    route text NOT NULL DEFAULT '#/home',
+    sound text NOT NULL DEFAULT 'ding' CHECK (sound IN ('ding','silent','default')),
+    image_url text,
+    template text,
+    repeat_rule text NOT NULL DEFAULT 'none' CHECK (repeat_rule IN ('none','daily','weekly')),
+    status text NOT NULL DEFAULT 'scheduled'
+      CHECK (status IN ('scheduled','sending','sent','failed','cancelled')),
+    next_run_at timestamptz,
+    last_run_at timestamptz,
+    run_count integer NOT NULL DEFAULT 0,
+    tokens integer NOT NULL DEFAULT 0,
+    sent integer NOT NULL DEFAULT 0,
+    failed integer NOT NULL DEFAULT 0,
+    suppressed jsonb NOT NULL DEFAULT '{}',
+    created_by uuid,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`);
+  await q('CREATE INDEX IF NOT EXISTS idx_notif_campaigns_due ON notification_campaigns(status, next_run_at)');
+  await q('CREATE INDEX IF NOT EXISTS idx_notif_campaigns_created ON notification_campaigns(created_at DESC)');
+
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});

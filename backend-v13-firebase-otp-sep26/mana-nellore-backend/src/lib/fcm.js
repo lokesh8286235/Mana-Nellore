@@ -157,27 +157,41 @@ function cleanDataOf(payload, pol) {
 function fcmMessages(token, payload, opts) {
   const pol = policyFor(payload, opts);
   const data = cleanDataOf(payload, pol);
+  // Notification Studio sound choice (admin broadcasts): 'silent' never
+  // buzzes, 'ding' is the loud Floop alert (sound + vibrate + high
+  // priority on the Floop channel), 'default' is the calm channel sound.
+  // Order/work policy sound always wins — studio choices only apply to
+  // general/offers alerts.
+  const choice = ['ding', 'silent', 'default'].includes(payload.sound) ? payload.sound : null;
+  const studioSound = choice && pol.category !== 'order' && pol.category !== 'work';
+  const sound = studioSound ? choice !== 'silent' : pol.sound;
+  if (studioSound) data.sound = sound ? '1' : '0';
+  const image = typeof payload.image === 'string' && /^https:\/\//.test(payload.image)
+    ? payload.image : null;
+  if (image) data.image = image;
   const alert = {
     token,
-    notification: { title: payload.title, body: payload.body },
+    notification: { title: payload.title, body: payload.body, ...(image ? { image } : {}) },
     data,
     android: {
-      priority: (pol.category === 'order' || pol.category === 'work') ? 'high' : 'normal',
+      priority: (pol.category === 'order' || pol.category === 'work' || (studioSound && choice === 'ding')) ? 'high' : 'normal',
       ...(pol.collapseKey ? { collapse_key: pol.collapseKey } : {}),
       ttl: pol.category === 'offers' ? '86400s' : '3600s',
       notification: {
         channel_id: pol.channel,
         icon: 'ic_floop_notif', // white chef-hat silhouette in the app res (Android small-icon rule)
+        ...(image ? { image } : {}),
         ...(pol.tag ? { tag: pol.tag } : {}),
         color: '#F4510B',
-        default_sound: pol.sound,
-        default_vibrate_timings: pol.sound,
-        notification_priority: pol.sound ? 'PRIORITY_HIGH' : 'PRIORITY_LOW',
+        default_sound: sound,
+        default_vibrate_timings: studioSound ? choice === 'ding' : pol.sound,
+        notification_priority: sound ? 'PRIORITY_HIGH' : 'PRIORITY_LOW',
         visibility: 'PUBLIC',
         sticky: false,
       },
     },
-    apns: { payload: { aps: pol.sound ? { sound: 'default' } : {} } },
+    apns: { payload: { aps: sound ? { sound: 'default' } : {} },
+      ...(image ? { fcm_options: { image } } : {}) },
   };
   if (pol.category === 'order' && data.order_id) {
     const live = {

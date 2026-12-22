@@ -325,7 +325,9 @@ router.get(
               COUNT(DISTINCT user_id)::int AS users
        FROM push_tokens WHERE role IN ('customer', 'admin')`
     );
-    res.json({ customer_tokens: rows[0].tokens, customer_users: rows[0].users });
+    let audiences = {};
+    try { audiences = await require('../lib/notification-studio').audienceReach(); } catch (_) {}
+    res.json({ customer_tokens: rows[0].tokens, customer_users: rows[0].users, audiences });
   })
 );
 
@@ -417,6 +419,101 @@ router.post(
     const result = await sendToAllCustomers({ title, body, data: { type: 'announcement' } }, { adminInitiated: true });
     await audit(req, 'push_send', 'broadcast', null, { title, tokens: result.tokens, sent: result.sent, failed: result.failed });
     res.json({ ok: result.sent > 0, audience: 'all', ...result });
+  })
+);
+
+// ---- Notification Studio (Lokesh, 2026-12-22) ----
+// Total customization: audience segments, schedule/repeat (IST), deep
+// link, sound, image, templates, honest results, history. Admin-initiated
+// sends deliver (announcement-class); automatic marketing discipline is
+// untouched. Logic lives in lib/notification-studio.js.
+
+// POST /api/admin/push/studio — send now or schedule.
+// { title, body, audience, user_id?, route, sound, image_url?, template?,
+//   schedule_at? (ISO, IST wall time converted by the panel), repeat? }
+router.post(
+  '/push/studio',
+  ah(async (req, res) => {
+    const studio = require('../lib/notification-studio');
+    const { value, error } = studio.validateStudioInput(req.body || {});
+    if (error) return res.status(400).json({ error });
+    if (value.audience === 'user') {
+      const u = await db.query('SELECT id FROM users WHERE id = $1', [value.target_user_id]);
+      if (!u.rows[0]) return res.status(404).json({ error: 'User not found' });
+    }
+    const { campaign, result } = await studio.createCampaign(value, req.user.id);
+    await audit(req, value.schedule_at ? 'push_studio_schedule' : 'push_studio_send',
+      'broadcast', campaign.id,
+      { title: value.title, audience: value.audience, repeat: value.repeat_rule,
+        tokens: result ? result.tokens : null, sent: result ? result.sent : null,
+        failed: result ? result.failed : null });
+    res.json({ ok: result ? result.sent > 0 : true, scheduled: !!value.schedule_at,
+      campaign, ...(result || {}) });
+  })
+);
+
+// POST /api/admin/push/studio/test — the exact studio notification, to the
+// admin's own phone only. Never recorded as a broadcast.
+router.post(
+  '/push/studio/test',
+  ah(async (req, res) => {
+    const studio = require('../lib/notification-studio');
+    const { sendToUser } = require('../lib/fcm');
+    const { value, error } = studio.validateStudioInput({ ...(req.body || {}), audience: 'all', schedule_at: null, repeat: 'none' });
+    if (error) return res.status(400).json({ error });
+    const result = await sendToUser(req.user.id, {
+      title: value.title, body: value.body,
+      image: value.image_url || undefined, sound: value.sound,
+      data: { type: 'announcement', route: value.route, studio_test: '1' },
+    }, { adminInitiated: true });
+    await audit(req, 'push_studio_test', 'user', req.user.id,
+      { title: value.title, tokens: result.tokens, sent: result.sent, failed: result.failed });
+    res.json({ ok: result.sent > 0, test: true, ...result });
+  })
+);
+
+// GET /api/admin/push/history — scheduled + past studio sends with results.
+router.get(
+  '/push/history',
+  ah(async (req, res) => {
+    const { rows } = await db.query(
+      `SELECT c.*, u.name AS target_name, u.phone AS target_phone
+         FROM notification_campaigns c
+         LEFT JOIN users u ON u.id = c.target_user_id
+        ORDER BY (c.status = 'scheduled') DESC,
+                 COALESCE(c.next_run_at, c.last_run_at, c.created_at) DESC
+        LIMIT 50`);
+    res.json({ campaigns: rows });
+  })
+);
+
+// POST /api/admin/push/history/:id/cancel — stop a scheduled/repeating send.
+router.post(
+  '/push/history/:id/cancel',
+  ah(async (req, res) => {
+    if (!UUID_RE.test(String(req.params.id))) return res.status(400).json({ error: 'id must be a UUID' });
+    const { rows } = await db.query(
+      `UPDATE notification_campaigns
+          SET status = 'cancelled', next_run_at = NULL, updated_at = now()
+        WHERE id = $1 AND status = 'scheduled' RETURNING *`, [req.params.id]);
+    if (!rows[0]) return res.status(404).json({ error: 'No scheduled notification with that id' });
+    await audit(req, 'push_studio_cancel', 'broadcast', req.params.id, { title: rows[0].title });
+    res.json({ ok: true, campaign: rows[0] });
+  })
+);
+
+// GET /api/admin/push/dishes?q= — real dishes for the image/deep-link picker.
+router.get(
+  '/push/dishes',
+  ah(async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    const { rows } = await db.query(
+      `SELECT mi.id, mi.name, mi.image_url, mi.price_paise, r.name AS restaurant_name
+         FROM menu_items mi JOIN restaurants r ON r.id = mi.restaurant_id
+        WHERE mi.available = true AND COALESCE(r.is_coming_soon, false) = false
+          AND ($1 = '' OR mi.name ILIKE '%' || $1 || '%')
+        ORDER BY (mi.image_url IS NOT NULL) DESC, mi.name ASC LIMIT 20`, [q]);
+    res.json({ dishes: rows });
   })
 );
 
