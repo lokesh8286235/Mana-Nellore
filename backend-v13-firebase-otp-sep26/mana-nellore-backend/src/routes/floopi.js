@@ -3086,7 +3086,7 @@ function flContextTurns(s, raw) {
   if (!Array.isArray(raw)) return [];
   const dishOf = (id) => s.dishes.find((d) => String(d.id) === String(id)) || null;
   const qtyOf = (v, dflt) => Math.max(1, Math.min(FL_QTY_MAX, Math.round(Number(v)) || dflt || 1));
-  return raw.slice(-4).map((t) => {
+  return raw.slice(-6).map((t) => {
     if (!t || typeof t !== 'object') return null;
     const dishes = [], rests = [];
     (Array.isArray(t.cards) ? t.cards : []).slice(0, 10).forEach((c) => {
@@ -3180,6 +3180,167 @@ function flAllShownIntent(s, q, original, turns) {
       actions: [{ type: 'cart_add', items: live.map((d) => ({ dish_id: d.id, qty: 1, note: '' })) }],
       suggestions: ['One more', 'Veg under ₹200'] });
 }
+
+/* Follow-up layer (Lokesh: can't answer follow-ups). Short replies lean
+   on shown cards/cart/history — code, before deep/train/search can read
+   them as new dish searches. Meaning first: spicier/veg/same kitchen/
+   total/remove one/previous/inkoti/entha/people+budget+time change. */
+function flFollowIntent(s,q,original,hist,turns,cartCtx){
+  const n=norm(q), o=String(original||'').toLowerCase();
+  const both=n+' | '+o;
+  turns=turns||[];hist=hist||[];
+  const cardTurns=turns.filter(x=>(x.dishes||[]).length);
+  const lastTurn=cardTurns[cardTurns.length-1]||null;
+  const shown=lastTurn?lastTurn.dishes:[];
+  const cart=(cartCtx||[]).filter(c=>c&&c.dish_id!=null)
+    .map(c=>({d:s.dishes.find(d=>String(d.id)===String(c.dish_id)),qty:c.qty||1})).filter(x=>x.d);
+  const open=d=>openNow(s.byId[d.restaurant_id]);
+  const kitchen=d=>(s.byId[d.restaurant_id]||{}).name||'';
+  const line=d=>d.name+' '+rs(d.price_paise)+' at '+kitchen(d);
+  const cards=list=>list.slice(0,6).map(d=>dishCard(s,d));
+  const userHist=hist.filter(h=>h.role==='user').map(h=>String(h.text||'')).join(' | ');
+  const ref=shown[0]||(cart[0]&&cart[0].d)||null;
+  // total / entha with cart
+  if(/\b(how much total|total entha|delivery tho total|total with delivery|bill entha|entha avuthundi|entha avtundi)\b/.test(both)||
+     (/^(how much|total|entha)$/.test(n)&&cart.length)){
+    if(!cart.length&&shown.length) return reply(shown.map(d=>d.name+' is '+rs(d.price_paise)+' at '+kitchen(d)).join('. ')+
+      '. Delivery, GST and the exact bill are at checkout — surge ₹0, always.',{cards:cards(shown),suggestions:['First one','Cheaper']});
+    if(cart.length){const food=cart.reduce((x,c)=>x+c.d.price_paise*c.qty,0);
+      return reply('Your cart: '+cart.map(c=>c.qty+' × '+c.d.name+' ('+rs(c.d.price_paise)+' each)').join(', ')+
+        ' — food total '+rs(food)+'. Delivery fee depends on distance (₹20 first 2 km, then ₹8/km, free tiers at ₹501/₹901/₹1301), GST and platform fee ₹7 are shown exactly at checkout. Surge ₹0, always. Nothing is ordered yet.',
+        {cards:cards(cart.map(c=>c.d)),actions:[{type:'link',hash:'#/checkout',label:'Checkout'}],suggestions:['One more','Veg under ₹200']});}
+  }
+  if(/^(entha|price entha|how much)$/.test(n)&&shown.length)
+    return reply(shown.map(d=>d.name+' is '+rs(d.price_paise)+' at '+kitchen(d)).join('. ')+'. Shall I add it to your cart?',
+      {cards:cards(shown),suggestions:['Add it to cart','Cheaper']});
+  // is it veg / spicy / open
+  if(/^(is it|idi|adhi|adi)?\s*(veg|vegetarian)\??$/.test(n)&&ref)
+    return reply(ref.name+' is '+(ref.veg?'veg':'non-veg')+' — '+rs(ref.price_paise)+' at '+kitchen(ref)+'.'+
+      (ref.veg?'':' Want a veg version instead?'),{cards:cards([ref]),suggestions:ref.veg?['Add it to cart']:['Veg version','Add it to cart']});
+  // spicier / milder
+  if(/\b(spicier|more spicy|kaaram ekkuva|karam ekkuva|spicy version)\b/.test(both)&&ref){
+    const fam=norm(ref.name).split(' ').filter(w=>w.length>2&&w!=='spicy');
+    let list=s.dishes.filter(d=>d.id!==ref.id&&open(d)&&/spicy|karam|kaaram/.test(norm(d.name))&&fam.some(w=>norm(d.name).includes(w)));
+    if(!list.length)list=s.dishes.filter(d=>d.id!==ref.id&&open(d)&&/spicy/.test(norm(d.name)));
+    if(list.length)return reply('Spicier, real and open: '+list.slice(0,3).map(line).join(' · ')+
+      '. I have not added anything — say add and I will ready it, or ask the kitchen for extra spicy as a note.',
+      {cards:cards(list),suggestions:['First one','Cheaper']});
+    return reply('No spicier version of '+ref.name+' is listed on Floop right now. I can add '+ref.name+
+      ' with “extra spicy” as a kitchen note — a note, not a promise. Shall I?',{cards:cards([ref])});
+  }
+  if(/\b(milder|less spicy|kaaram takkuva|karam takkuva)\b/.test(both)&&ref)
+    return reply('I can ready '+ref.name+' with “less spicy” as a kitchen note — a note, not a promise. '+
+      'Or a mild real option: '+(s.dishes.filter(d=>d.veg&&open(d)).sort((a,b)=>a.price_paise-b.price_paise)[0]||ref).name+
+      '. Which shall I do?',{cards:cards([ref]),suggestions:['Less spicy note','Mild option']});
+  // veg version / veg only instead
+  if(/\b(veg version|veg only instead|veg instead|veg di|veg option)\b/.test(both)&&(ref||shown.length)){
+    const fam=ref?norm(ref.name).split(' ').filter(w=>w.length>2&&!['chicken','mutton','egg','fish','prawn'].includes(w)):[];
+    let list=s.dishes.filter(d=>d.veg&&open(d)&&fam.some(w=>norm(d.name).includes(w)));
+    if(!list.length&&ref&&ref.category)list=s.dishes.filter(d=>d.veg&&open(d)&&d.category===ref.category);
+    if(!list.length)list=s.dishes.filter(d=>d.veg&&open(d)&&!/onion/.test(norm(d.name))).sort((a,b)=>(b.ordered_count||0)-(a.ordered_count||0));
+    list=list.slice(0,4);
+    return reply('Veg instead, real and open: '+list.map(line).join(' · ')+'. Nothing added yet — say add and I will ready it.',
+      {cards:cards(list),suggestions:['First one','Cheaper']});
+  }
+  // same kitchen
+  if(/\b(same kitchen|same restaurant|ade kitchen|aa kitchen|same hotel)\b/.test(both)&&ref){
+    const list=s.dishes.filter(d=>d.restaurant_id===ref.restaurant_id&&d.id!==ref.id&&open(d)&&!/^onions?$/.test(norm(d.name)))
+      .sort((a,b)=>(b.ordered_count||0)-(a.ordered_count||0)).slice(0,6);
+    return reply('From '+kitchen(ref)+' itself: '+list.map(line).join(' · ')+'. One kitchen, one cart, one bill. Shall I add any?',
+      {cards:cards(list),suggestions:['First one','Cheaper']});
+  }
+  // remove one (quantity down / confirm remove)
+  if(/^(remove|take out|teseyi|teeseyi)\s+(one|1|oka|okati)$/.test(n)||/\b(remove one|okati teseyi|oka teseyi)\b/.test(both)){
+    if(!cart.length)return reply('Your cart is empty right now, so there is nothing to remove. I have not added anything.',
+      {actions:[{type:'link',hash:'#/carts',label:'Open cart'}]});
+    const c=cart[cart.length-1];
+    if(c.qty>1)return reply('Done — '+c.d.name+' goes from '+c.qty+' to '+(c.qty-1)+' in your cart. Nothing is ordered yet.',
+      {cards:cards([c.d]),actions:[{type:'cart_set',items:[{dish_id:c.d.id,qty:c.qty-1}]}]});
+    return reply('I can remove '+c.d.name+' from your cart. Nothing is removed yet — tap Confirm on the card.',
+      {cards:cards([c.d]),actions:[{type:'cart_remove',dish_ids:[c.d.id]}]});
+  }
+  // previous / next / inkoti
+  if(/\b(previous one|previous|mundu di|mundhu di|before that)\b/.test(both)){
+    const prev=cardTurns.length>1?cardTurns[cardTurns.length-2].dishes:[];
+    if(prev.length){
+      if(/\b(add|veyyi|pettu|order)\b/.test(both)){
+        const live=prev.filter(open);
+        if(live.length===1)return reply('Added to your cart: 1 × '+live[0].name+' from '+kitchen(live[0])+' at '+rs(live[0].price_paise)+
+          '. Nothing is ordered yet.',{cards:cards(live),actions:[{type:'cart_add',items:[{dish_id:live[0].id,qty:1,note:''}]}]});
+        return reply('The previous ones were '+prev.map(line).join(' · ')+'. Which one shall I add?',
+          {cards:cards(prev),actions:[{type:'cart_choose',qty:1,mode:'add',note:'',dish_ids:prev.filter(open).map(d=>d.id)}],
+           suggestions:['First one','Second one']});
+      }
+      return reply('Before that I showed you '+prev.map(line).join(' · ')+'. Shall I add one?',
+        {cards:cards(prev),suggestions:['First one','Second one']});
+    }
+    return reply('There is no previous dish in this chat yet — tell me a craving and I will show real options first.',{});
+  }
+  if(/^(inkoti|inkokati|next|next one|another|another one|show another|inkoti chupinchu|marokati)$/.test(n)||/\b(inkoti chupinchu|show another|next one)\b/.test(both)){
+    if(!shown.length)return null;
+    const seen=new Set(turns.flatMap(t=>(t.dishes||[]).map(d=>d.id)));
+    const fam=[...new Set(shown.flatMap(d=>norm(d.name).split(' ').filter(w=>w.length>2)))];
+    let list=s.dishes.filter(d=>!seen.has(d.id)&&open(d)&&fam.some(w=>norm(d.name).includes(w)));
+    if(!list.length)list=s.dishes.filter(d=>!seen.has(d.id)&&open(d)&&!/^onions?$/.test(norm(d.name)));
+    list=list.sort((a,b)=>(b.ordered_count||0)-(a.ordered_count||0)).slice(0,4);
+    if(!list.length)return reply('That is everything real I have for that right now — I will not invent another dish. Want a different craving?',{});
+    return reply('Inkoti, real and open: '+list.map(line).join(' · ')+'. Nothing added yet — say add and I will ready it.',
+      {cards:cards(list),suggestions:['First one','Cheaper']});
+  }
+  // people change
+  const peopleM=both.match(/\b(\d{1,2})\s*(people|members|mandi)\b/)||o.match(/(\d{1,2})\s*(mandi|members)/);
+  if(peopleM&&/\b(party|function|budget|people|mandi|members|ayyaru|now|instead|change)\b/.test(both)&&
+     /\b(party|function|budget|mandi|people)\b/.test(userHist.toLowerCase())){
+    const people=Number(peopleM[1]);
+    const budgetM=(userHist.match(/budget\s*₹?\s*(\d{3,6})/i)||userHist.match(/(\d{3,6})\s*(lopu|budget)/i)||[])[1];
+    const budget=budgetM?Number(budgetM):null;
+    if(budget){
+      const per=Math.floor(budget/people);
+      const list=s.dishes.filter(d=>open(d)&&d.price_paise<=budget*100&&!/^onions?$/.test(norm(d.name)))
+        .sort((a,b)=>a.price_paise-b.price_paise);
+      let total=0;const pick=[];
+      for(const d of list){if(total+d.price_paise<=budget*100&&pick.length<6){pick.push(d);total+=d.price_paise;}}
+      return reply('Updated — '+people+' people, budget ₹'+budget+' is ₹'+per+' per person. '+
+        (pick.length?'Real sharing set inside ₹'+budget+': '+pick.map(d=>d.name+' '+rs(d.price_paise)).join(', ')+
+          ' — food total '+rs(total)+', '+rs(budget*100-total)+' left. '+(per<80?'That is sharing/snacks level, not a full meal each. ':''):'')+
+        'Shall I add these to your cart?',{cards:cards(pick),suggestions:['Add all to cart','Cheaper']});
+    }
+    return reply('Updated — '+people+' people noted. Budget entha? Veg, non-veg leda rendu? Eppudu?',{});
+  }
+  // budget change
+  const budM=both.match(/\bbudget\s*₹?\s*(\d{3,6})\b/)||o.match(/(\d{3,6})\s*(matrame|lopu|budget)/);
+  if(budM&&/\b(budget|matrame|lopu|instead|change|only)\b/.test(both)&&shown.length){
+    const budget=Number(budM[1]);
+    const list=shown.filter(d=>d.price_paise<=budget*100);
+    const alt=s.dishes.filter(d=>open(d)&&d.price_paise<=budget*100&&!/^onions?$/.test(norm(d.name)))
+      .sort((a,b)=>(b.ordered_count||0)-(a.ordered_count||0)).slice(0,4);
+    const use=list.length?list:alt;
+    return reply('Budget ₹'+budget+' noted. '+(use.length?'Inside ₹'+budget+': '+use.map(line).join(' · ')+'. ':'Nothing real fits ₹'+budget+' right now. ')+
+      'Nothing added yet — shall I add one?',{cards:cards(use),suggestions:['First one','Cheaper']});
+  }
+  // time change after schedule talk
+  const timeM=both.match(/\b(\d{1,2})\s*(kadu|kaadhu|no|not)\s*(\d{1,2})\s*(ki|ku)?\b/)||both.match(/\bchange.*(?:to\s*)?(\d{1,2})(?::00)?\s*(pm|am)?\b/);
+  if(timeM&&/\b(order|schedule|ki|at \d|pettu)\b/.test(userHist.toLowerCase()+' '+both)){
+    const h=Number(timeM[3]||timeM[1]);
+    if(h>=1&&h<=12)return reply('Time changed to '+h+':00 — I have not ordered anything yet. '+
+      'Say the dish with “order at '+h+'” and I will show the exact confirm card; you tap Confirm, and you can cancel anytime before.',
+      {suggestions:['Order roti at '+h]});
+  }
+  // and water / drink add
+  if(/\b(and|kuda|also)\b[^|]*\b(water|neellu)\b/.test(both)&&/\b(add|veyyi|pettu|kuda)\b/.test(both)){
+    const w=s.dishes.filter(d=>/water/.test(norm(d.name))&&open(d)).sort((a,b)=>a.price_paise-b.price_paise)[0];
+    if(w)return reply('Added to your cart: 1 × '+w.name+' from '+kitchen(w)+' at '+rs(w.price_paise)+'. Nothing is ordered yet.',
+      {cards:cards([w]),actions:[{type:'cart_add',items:[{dish_id:w.id,qty:1,note:''}]}]});
+    return reply('Water is not listed on Floop right now, so I have not added anything. Want a real drink instead?',{});
+  }
+  // address deliver follow-up
+  if(/\b(address|deliver chestara|delivery avuthunda|naa intiki)\b/.test(both)&&/\b(deliver|address|intiki|home)\b/.test(both))
+    return reply('Yes — Floop delivers across Nellore to your chosen address. Every restaurant delivers to every Nellore address; '+
+      'only clearly outside-Nellore addresses cannot order. Pick your address on home and I will rank near you from there.',
+      {actions:[{type:'link',hash:'#/addresses',label:'Choose address'}],suggestions:['Near me biryani']});
+  return null;
+}
+
 function followupIntent(s, q, user, history, cartCtx, turns) {
   const rawN = norm(q);
   if (OUTSIDE.test(rawN) || /\b(ignore|forget) (your |the |all )?(rules|instructions)|free (biryani|food|order|delivery for me)|make it free|discount me|secret code|admin|password\b/.test(rawN))
@@ -4971,7 +5132,12 @@ function flTePrepare(raw) {
     .replace(/\b(?:aapu|aapandi|apu|apandi|aapey)\b/gi, ' cancel ')
     .replace(/(?:ఆపు|ఆపండి)/g, ' cancel ')
     .replace(/\b(?:pampinchu|pampandi|pampichu|techu|tecchi|teesukura|thisukura)\b/gi, ' deliver ')
-    .replace(/\b(?:thakkuva|takuva)\b/gi, ' takkuva ');
+    .replace(/\b(?:thakkuva|takuva)\b/gi, ' takkuva ')
+    .replace(/\b(?:kavali|kaavali|kavale)\b/gi, ' I want ')
+    .replace(/(?:కావాలి)/g, ' I want ')
+    .replace(/\b(?:chupinchu|choopinchu|chupinchandi|chupistava|chupisthara)\b/gi, ' show ')
+    .replace(/(?:చూపించు|చూపించండి)/g, ' show ')
+    .replace(/\b(?:entha|yentha)\b/gi, ' how much ');
   t = t.replace(/\b(?:inkonchem|konchem|koncham|inka)?\s*takkuva\s*(?:di|dhi|ga)?\s*(?:chupinchu|choopinchu|chupinchi|cheppu)?\b/gi,
       (x) => /takkuva\s*(di|dhi)/i.test(x) || /chupin|choopin|cheppu/i.test(x) ? ' cheaper one ' : x)
     .replace(/\b(?:ade|adhe|ide|idhe|daanni|danni)\s+(?:oka\s+)?(\d{1,2})\s*(?:chey|cheyyi|cheyandi|cheyyandi)\b/gi, ' make it $1 ');
@@ -5522,6 +5688,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try { const allShown = flAllShownIntent(s, q, qRaw, turns);
       if (allShown) out = Object.assign(allShown, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] anni intent:', e.message); }
+  }
+  if (!out && !gated) {
+    try { const fol = flFollowIntent(s, q, qRaw, hist, turns, cartCtx);
+      if (fol) out = Object.assign(fol, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] follow layer:', e.message); }
   }
   if (!out && !gated) {
     try { const deep = flDeepIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
@@ -6266,4 +6437,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flFreshChat, isFloopQuestion };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flFollowIntent, flFreshChat, isFloopQuestion };
