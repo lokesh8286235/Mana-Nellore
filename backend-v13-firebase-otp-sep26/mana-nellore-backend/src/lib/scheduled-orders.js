@@ -88,6 +88,10 @@ function parseScheduleTime(raw, now) {
   }
   // A clock time needs a time context, so "2 chicken biryani" and
   // "paneer 65" and "under 200" can never become a time.
+  // "for 10 friends / for ten biryanis" is people/quantity, never a
+  // clock — strip it so a real clock later in the sentence ("...at
+  // 10 PM") still parses, and no clock is invented from the count.
+  q = q.replace(/\b(?:at|for|by|around)\s*(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:friends?|people|persons?|members?|guests?|mandi|biryanis?|dishes|plates?|items?|rotis?|dosas?|idlis?|meals?|orders?|rupees?|rs)\b/g, ' ');
   const m = q.match(/(?:\b(?:at|for|by|around|@)\s*|@\s*)(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|oclock)?\b/) ||
     q.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b/) ||
     q.match(/\b(\d{1,2}):(\d{2})\b()/) ||

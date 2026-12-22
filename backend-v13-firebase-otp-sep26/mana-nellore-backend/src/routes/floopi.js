@@ -427,7 +427,14 @@ function flQuoteAsk(original, translated) {
 }
 function flQuoteIntent(s, q, original) {
   if (!flQuoteAsk(original, q)) return null;
-  try { if (scheduleAsk(q) === 'create') return null; } catch (e) { /* quote stands */ }
+  // A quote beats a guessed schedule: translation turned "for 10
+  // friends / ten biryanis, order pettalani, chusi cheppava" into a
+  // 10 o'clock schedule, quote deferred, and the cart added Sri
+  // Durga. Only an explicit schedule word defers the quote; a clock
+  // beside a price question still just gets its price checked.
+  try { if (scheduleAsk(q) === 'create' &&
+      /\b(schedul(e|ed|ing)?|scheduel|scedule|schdule)\b/i.test(String(q || '') + ' ' + String(original || '')))
+    return null; } catch (e) { /* quote stands */ }
   const raw = String(original || '');
   let prepared = '';
   try { prepared = flTePrepare(raw); } catch (e) { prepared = ''; }
@@ -6372,15 +6379,19 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (neg) out = Object.assign(neg, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] negation:', e.message); }
   }
+  // Quote before schedule, gate or not: "chusi cheppava / entha
+  // avuthundo" in the customer's own words is a price question, and
+  // translation must never turn "for 10 friends" into a schedule
+  // that then falls through to a cart add (Sri Durga live bug).
+  if (!out) {
+    try { const qt = flQuoteIntent(s, q, qRaw);
+      if (qt) out = Object.assign(qt, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] quote intent:', e.message); }
+  }
   if (!out && (everythingAsk(q) || (!gated && scheduleAsk(q)))) {
     try { const sc = (await everythingIntent(s, q, req.user)) || (gated ? null : await scheduleIntent(s, q, req.user, turns));
       if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] schedule-first:', e.message); }
-  }
-  if (!out && !gated) {
-    try { const qt = flQuoteIntent(s, q, qRaw);
-      if (qt) out = Object.assign(qt, { brain: 'deterministic' }); }
-    catch (e) { console.error('[floopi] quote intent:', e.message); }
   }
   if (!out && !gated) {
     try { const pb = flPeopleBudgetIntent(s, q, qRaw, flExplicitCartIntent(qRaw, q, turns));
