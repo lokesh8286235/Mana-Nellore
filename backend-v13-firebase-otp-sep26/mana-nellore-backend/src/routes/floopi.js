@@ -411,6 +411,10 @@ function flCompareAsk(original, translated) {
     /(ప్రతి|అన్ని)\s*(రెస్టారెంట్|హోటల్)/.test(raw);
 }
 function flQuoteAsk(original, translated) {
+  /* "eppudu vastundi" is a time question; a translation like "how much
+     will it come to" must never turn it into a price quote. */
+  if (/\b(eppudu (vastundi|vasthundi|vastadi)|entha (time|sepu) padutundi)\b/.test(norm(original)) ||
+      /\b(how long|when will.*(arrive|come|delivered|reach)|how much time.*take)\b/.test(norm(translated))) return false;
   if (flStrongAddAsk(original, translated)) return false;
   const raw = String(original || '');
   const o = ' ' + raw.toLowerCase() + ' ';
@@ -6662,11 +6666,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     catch (e) { console.error('[floopi] quote intent:', e.message); }
   }
   // ETA before deep/train/brain: a time question is never a search dump.
-  if (!out && !gated && (/\b(how long|delivery time|how many minutes|when will.*(arrive|come)|how much time.*take|time will it take)\b/.test(n) ||
+  if (!out && !gated && (/\b(how long|delivery time|how many minutes|when will.*(arrive|come|delivered|reach)|how much time.*take|time will it take)\b/.test(n) ||
       /\b(eppudu (vastundi|vasthundi|vastadi)|entha (time|sepu) padutundi|delivery ki entha time)\b/.test(norm(qRaw))) &&
       !/\b(naa order|my order|order status|track)\b/.test(n + ' ' + norm(qRaw))) {
-    try { const det = await deterministic(s, q, req.user, hist, cartCtx, turns);
-      if (det) out = Object.assign(det, { brain: 'deterministic' }); } catch (e) { /* brain still there */ }
+    out = Object.assign(reply('Time is worked out per kitchen and distance: the kitchen’s own preparation, finding your rider and the ride to you, plus a small honest buffer. ' +
+      'If we do not know the distance, the app shows no time rather than inventing one. After your rider accepts, the live map shows everything.'), { brain: 'deterministic' });
   }
   if (!out && (everythingAsk(q) || (!gated && scheduleAsk(q)))) {
     try { const sc = (await everythingIntent(s, q, req.user)) || (gated ? null : await scheduleIntent(s, q, req.user, turns));
