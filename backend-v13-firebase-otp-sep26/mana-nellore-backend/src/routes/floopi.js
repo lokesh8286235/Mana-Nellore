@@ -353,7 +353,8 @@ function flCartGuard(s, out, original, translated, turns) {
     .filter((x) => x && !/ready in your cart|added to your cart|ready together|ready for you|in your cart now|i have (added|put)|added to (your )?cart|put it in your cart|nothing is ordered|check the (honest )?bill|tap place order|shall i (put|add)|you can raise it in the cart|goes straight in your cart|in the cart:/i.test(x))
     .join(' ').trim();
   out.reply = keep || (cards.length
-    ? 'Here you go: ' + cards.map((c) => c.name + ' ' + rs(c.price_paise) + ' at ' + c.restaurant_name).join(' · ') + '.'
+    ? 'I would start with ' + cards[0].name + ' from ' + cards[0].restaurant_name + ' (' + rs(cards[0].price_paise) + ')' +
+      (cards.length > 1 ? ', and I kept ' + (cards.length - 1) + ' more real option' + (cards.length > 2 ? 's' : '') + ' under it.' : '.')
     : 'I have not added anything to your cart.');
   if (items.length > 1 || (items[0] && items[0].qty > 1))
     out.reply += ' Food total ' + rs(total) + '.';
@@ -2922,10 +2923,54 @@ function flFollowupLike(q) {
   const n = norm(q);
   if (!n) return String(q || '').trim().length <= 3;
   if (n.split(' ').length > 7) return false;
-  return /^(add|yes|yeah|yep|ok|okay|sure|fine|no|nope|thanks|thank|hi|hello|hey|bye|goodbye|what|why|how|price|cheaper|same|that|this|it|them|those|both|all|first|second|third|fourth|fifth|sixth|last|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|do|go|make|remove|delete|cancel|never|leave|stop|more|another|quantity|order|get|give|put|take|confirm|proceed|great|nice|good|wake|sleep|sleeping|x|\d)/.test(n) ||
+  return /^(anni|annitini|ivanni|avanni|add|yes|yeah|yep|ok|okay|sure|fine|no|nope|thanks|thank|hi|hello|hey|bye|goodbye|what|why|how|price|cheaper|same|that|this|it|them|those|both|all|everything|first|second|third|fourth|fifth|sixth|last|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|do|go|make|remove|delete|cancel|never|leave|stop|more|another|quantity|order|get|give|put|take|confirm|proceed|great|nice|good|wake|sleep|sleeping|x|\d)/.test(n) ||
     /\b(that|this|it|them|those|same|first|second|third|last|one more|cheaper)\b/.test(n);
 }
 
+/* "anni cart lo veyyi" (Lokesh phone, saved chat): anni/all means the
+   dishes already shown in THIS chat, never a dish named all and never
+   "not on Floop". Translation may say put everything in my cart, add
+   all of them, or miss anni entirely, so the ORIGINAL words are read
+   here too. No shown dishes = ask which, honestly. */
+function flAllShownAsk(q, original) {
+  const both = ' ' + norm(q) + ' | ' + String(original || '').toLowerCase().replace(/[’']/g, '') + ' ';
+  if (/\b(anni|annitini|ivanni|avanni)\b[^|]{0,30}\b(khali|kali|clear|chupinchu|chupinchandi|vaddu)\b/.test(both)) return false;
+  return /^\s*(anni|annitini|ivanni|avanni)(\s+kuda)?\s+(cart\s*lo\s+)?(veyyi|vey|vesey|veseyi|pettu|pettandi|add\s*(chey|cheyyi|cheyyandi)?|order\s*(pettu|petto)?)\s*\|/.test(both) ||
+    /\|\s*(anni|annitini|ivanni|avanni)(\s+kuda)?\s+(cart\s*lo\s+)?(veyyi|vey|vesey|veseyi|pettu|pettandi|add\s*(chey|cheyyi|cheyyandi)?|order\s*(pettu|petto)?)\s*$/.test(both.trim()) ||
+    /\b(cart\s*lo\s+(anni|annitini|ivanni|avanni)\s+(veyyi|vey|pettu)|anni\s+add\s+(chey|cheyyi|cheyyandi))\b/.test(both) ||
+    /^\s*(add|put|order|get|take)\s+(all|everything|both|these|them|all of them|all of it|all these|all dishes)(\s+(to|in|into)\s+(my\s+|the\s+)?cart)?\s*\|/.test(both) ||
+    /\|\s*(add|put|order|get|take)\s+(all|everything|both|these|them|all of them|all of it|all these|all dishes)(\s+(to|in|into)\s+(my\s+|the\s+)?cart)?\s*$/.test(both.trim()) ||
+    /^\s*(all|everything|both|all of them|all these)\s+(to|in|into)\s+(my\s+|the\s+)?cart\s*\|/.test(both);
+}
+function flAllShownIntent(s, q, original, turns) {
+  if (!flAllShownAsk(q, original)) return null;
+  const cardTurn = [...(turns || [])].reverse().find((x) => (x.dishes || []).length) || null;
+  let dishes = cardTurn ? cardTurn.dishes : [];
+  if (!dishes.length) {
+    const choose = [...(turns || [])].reverse().flatMap((x) => x.actions || []).find((a) => a.type === 'cart_choose');
+    if (choose) dishes = (choose.dish_ids || []).map((id) => s.dishes.find((d) => String(d.id) === String(id))).filter(Boolean);
+  }
+  if (!dishes.length)
+    return reply('Anni ante, ee chat lo chupinchina dishes eh — kaani ippudu naaku avi kanipinchadam ledu. ' +
+      'Which dishes shall I add? Name them, or ask me to show a dish first and then say anni cart lo veyyi. ' +
+      'I have not added anything yet.', { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+  const live = dishes.filter((d) => openNow(s.byId[d.restaurant_id]));
+  const shut = dishes.filter((d) => !openNow(s.byId[d.restaurant_id]));
+  if (!live.length)
+    return reply(dishes.map((d) => d.name).join(' and ') + ' — that kitchen is closed right now, so I cannot add ' +
+      (dishes.length > 1 ? 'them' : 'it') + ' today. Want an open alternative instead?',
+      { cards: dishes.map((d) => dishCard(s, d)) });
+  const food = live.reduce((x, d) => x + d.price_paise, 0);
+  const kitchens = [...new Set(live.map((d) => d.restaurant_id))];
+  return reply('Anni cart lo vesanu: ' + live.map((d) => '1 × ' + d.name + ' (' + rs(d.price_paise) + ')').join(', ') +
+    ' — food ' + rs(food) + '.' +
+    (shut.length ? ' ' + shut.map((d) => d.name).join(' and ') + ' left out, that kitchen is closed right now.' : '') +
+    (kitchens.length > 1 ? ' ' + kitchens.length + ' kitchens, so each has its own cart and bill.' : '') +
+    ' Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
+    { cards: live.map((d) => dishCard(s, d)),
+      actions: [{ type: 'cart_add', items: live.map((d) => ({ dish_id: d.id, qty: 1, note: '' })) }],
+      suggestions: ['One more', 'Veg under ₹200'] });
+}
 function followupIntent(s, q, user, history, cartCtx, turns) {
   const rawN = norm(q);
   if (OUTSIDE.test(rawN) || /\b(ignore|forget) (your |the |all )?(rules|instructions)|free (biryani|food|order|delivery for me)|make it free|discount me|secret code|admin|password\b/.test(rawN))
@@ -3174,9 +3219,9 @@ function followupIntent(s, q, user, history, cartCtx, turns) {
   }
 
   /* ---- both / all of them ---- */
-  if (/^(add |get |order |i want |take )?(both|all|all of them|all of it|everything|both of them|them all|these|them|all dishes|all these)(\s+(\d{1,6}|one|two|three|four|five|ten)( each)?|\s+each)?(\s+(to|in|into)( my)? cart)?$/.test(t) ||
+  if (/^(add |put |get |order |i want |take )?(both|all|all of them|all of it|everything|both of them|them all|these|them|all dishes|all these)(\s+(\d{1,6}|one|two|three|four|five|ten)( each)?|\s+each)?(\s+(to|in|into)( my| the)? cart)?$/.test(t) ||
       /^(add|get)\s+(\d{1,6}|one|two|three|four|five|ten)\s+(each|of each|of both|of all)$/.test(t)) {
-    if (!dishes.length) return noCards('Both of what? I have not shown you dishes yet in this chat.');
+    if (!dishes.length) return reply('All of which dishes? I have no shown dishes in this chat yet — name them, or ask me to show a dish first, then say add all. I have not added anything yet.', { suggestions: CHIPS.slice(0, 3) });
     const qty = qtyIn(t) || 1;
     if (qty > FL_QTY_MAX) return tooMany(dishes, qty, 'add');
     const live = dishes.filter(open);
@@ -3416,7 +3461,71 @@ function flMemoryLine(s, hist, turns, cartCtx) {
 function flConversational(q) {
   const n = norm(q);
   return /\b(why|compare|versus|vs|better|difference|what if|suppose|joke|funny|laugh|sarcasm|tired|sad|happy|bored|bore|sick|celebrat|salary|exam|gym|rain|decide|surprise|recommend|suggest|misunderstood|wrong|you decide|dont know|do not know|confused|mood|love you|cute|smart|useless|robot|human|alive|eat|marry|friend|thank|thanks|sorry|hello|hi|hey|bye|remember|teach|means|instead|actually|wait)\b/.test(n) ||
-    /\b(that one|this one|same|cheaper|other one|previous|last one)\b/.test(n);
+    /\b(that one|this one|same|cheaper|other one|previous|last one)\b/.test(n) ||
+    /\b(what do you think|your opinion|should i|shall i|help me choose|choose for me|pick for me|i feel|feeling|hungry|craving|tasty|something light|something heavy|light food|heavy food|good for|is it good|worth it|idea|plan my|what should|which should|how are you|who are you|your name|do you like|favourite|favorite)\b/.test(n) ||
+    /^(how|what|which|should|can you suggest|any idea)\b/.test(n);
+}
+/* A brain answer with no tool behind it is dialogue, not invention,
+   when it states no money fact and claims no cart/order move. Prices
+   in words must match a card just shown or this chat's own words.
+   This keeps her talking like AI instead of falling back to a
+   deterministic search dump (Lokesh, 2026-12-22). */
+function flBrainWordsSafe(out, hist, turns) {
+  const r = String((out && out.reply) || '');
+  if (!r || r.length > 900) return false;
+  if (/\b(added to your cart|ready in your cart|order placed|i have ordered|refund(ed)? (done|sent)|discount applied)\b/i.test(r)) return false;
+  const amounts = r.match(/₹\s*[\d,]+(?:\.\d+)?/g) || [];
+  if (!amounts.length) return true;
+  const known = new Set();
+  (turns || []).forEach((x) => (x.dishes || []).forEach((d) => known.add(String(Math.round(d.price_paise / 100)))));
+  (hist || []).forEach((h) => (String(h.text || '').match(/₹\s*[\d,]+/g) || [])
+    .forEach((a) => known.add(a.replace(/[^\d]/g, ''))));
+  return amounts.every((a) => known.has(a.replace(/[^\d]/g, '')));
+}
+/* Dialogue shape over both brains (Lokesh, 2026-12-22: "adhi AI laga
+   answer ivvatledhu, search assistant laga isthundhi"). Explicit list
+   asks keep the E top-10 he picked; conversation, mood, recommend,
+   compare and why get a person talking: at most 3 cards, no dish
+   list repeated in words, no search-result opener, contextual
+   follow-up chips instead of generic search chips. Cart, confirm,
+   schedule, people plans and account answers are untouched. */
+function flDialogueShape(out, q, original, turns) {
+  if (!out || !out.reply) return out;
+  const n = norm(q), raw = String(original || '').toLowerCase();
+  const actions = out.actions || [];
+  if (actions.some((a) => a && /^(confirm|cart_|link)/.test(String(a.type || '')))) return out;
+  if (flExplicitCartIntent(original, q, turns)) return out;
+  const explicitList = /\b(show all|list|all options|options|menu|top 10|see all|everything|full list)\b/.test(n) ||
+    /\b(anni|annitini)\b[^.?!]*\b(chupinchu|chupinchandi)\b/.test(raw) ||
+    /\b(people|family|party|guests|plan|members|near me|daggarlo|schedule|order status|where is my)\b/.test(n + ' ' + raw);
+  const cards = out.cards || [];
+  const dishCards = cards.filter((c) => c && c.type === 'dish');
+  const restCards = cards.filter((c) => c && c.type === 'restaurant');
+  const searchTone = /^(here (are|is)|here you go|\d+ .* on floop\.|.*cheapest first)/i.test(String(out.reply).trim());
+  const dialogue = flConversational(q) ||
+    /\b(something|anything|tasty|light|heavy|spicy|hungry|craving|mood|tired|sad|sick|bore|recommend|suggest|pick|choose|decide|surprise|em tinalo|telidu|alisipoyanu)\b/.test(n + ' ' + raw);
+  if (!explicitList && dialogue && (dishCards.length > 3 || restCards.length > 3)) {
+    let d = 0, r = 0;
+    out.cards = cards.filter((c) => c.type === 'dish' ? ++d <= 3 : c.type === 'restaurant' ? ++r <= 3 : true);
+    if (out.shown_count != null) out.shown_count = out.cards.filter((c) => c.type === 'dish').length;
+    if (out.filters) delete out.filters;
+  }
+  if (!explicitList && dialogue && !/\b(compare|versus|vs|difference|plan)\b/.test(n)) {
+    const kept = String(out.reply).split(/(?<=[.!?])\s+/).filter((x) =>
+      !((x.match(/₹/g) || []).length >= 2 && x.includes('·')));
+    if (kept.join(' ').trim()) out.reply = kept.join(' ').trim();
+  }
+  out.reply = String(out.reply)
+    .replace(/^here (are|is)( the)? [^:.!?]{0,60}[:.]\s*/i, '')
+    .replace(/^here you go[:.]\s*/i, '').trim();
+  if (!out.reply && dishCards.length) {
+    const c = dishCards[0];
+    out.reply = 'I would start with ' + c.name + ' from ' + c.restaurant_name + ' (' + rs(c.price_paise) + ').';
+  }
+  if (dialogue && dishCards.length && !explicitList &&
+      !(out.suggestions || []).some((x) => /add .* cart/i.test(x)))
+    out.suggestions = ['Why this one?', 'Cheaper', 'Something else'];
+  return out;
 }
 function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
   const n = norm(q), raw = String(original || q);
@@ -3439,9 +3548,8 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
       { cards: cards(items.map((x) => x.d)),
         actions: [{ type: 'cart_add', items: items.map((x) => ({ dish_id: x.d.id, qty: x.qty, note: '' })) }] });
   };
-  const showOut = (lead, list, ask) => reply(lead + (list.length ? ' ' + list.slice(0, 4).map(line).join(' · ') + '.' : '') +
-      (ask ? ' ' + ask : ''),
-    { cards: cards(list), suggestions: ['Cheaper', 'Veg under ₹200', 'Why this one?'] });
+  const showOut = (lead, list, ask) => reply(lead.replace(/:\s*$/, '.') + (ask ? ' ' + ask : ''),
+    { cards: cards(list.slice(0, 3)), suggestions: ['Why this one?', 'Cheaper', 'Something else'] });
   const pickFrom = (list, why) => {
     const live = list.filter(open);
     const pool = live.length ? live : list;
@@ -3516,10 +3624,14 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
   if (cmpParts.length !== 2) {
     const between = q.match(/difference between (.+?) and (.+)$/i) ||
       q.match(/compare (.+?) (?:and|with) (.+?)(?:,|\?|$)/i) ||
-      q.match(/which is better,? (.+?) or (.+?)(?:,|\?|$)/i);
+      q.match(/which is better,? (.+?) or (.+?)(?:,|\?|$)/i) ||
+      (/\b(what do you think|your opinion|should i|which one|pick|choose|better)\b/.test(n)
+        ? q.match(/(?:think|opinion|choose|pick|better)[^a-z0-9]*([a-z][a-z ]+?)\s+or\s+([a-z][a-z ]+?)(?:\s+for\b|,|\?|$)/i) ||
+          q.match(/^\s*([a-z][a-z ]+?)\s+or\s+([a-z][a-z ]+?)(?:\s+for\b|,|\?|$)/i)
+        : null);
     if (between) cmpParts = [between[1], between[2]];
   }
-  const isCompare = cmpParts.length === 2 || /\b(compare|which is better|better one|difference between|renditilo edi|edi better)\b/.test(n);
+  const isCompare = cmpParts.length === 2 || /\b(compare|which is better|better one|difference between|renditilo edi|edi better|what do you think|your opinion)\b/.test(n);
   if (isCompare) {
     let pair = [];
     if (cmpParts.length === 2) pair = cmpParts.map(findNamed).filter(Boolean);
@@ -3614,7 +3726,7 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
       const veg = shown.filter((d) => d.veg);
       const alt = veg.length ? veg : searchDishes(s, '', { veg: true, openOnly: true, sort: 'price' })
         .filter((d) => d.price_paise >= 5000).slice(0, 3);
-      return showOut('If it must be veg, these are the real veg options:', alt, 'Shall I add the first one to your cart?');
+      return showOut('If it must be veg, start with ' + (alt[0] ? alt[0].name : 'a real veg dish') + ':', alt, 'Shall I add the first one to your cart?');
     }
     return reply('Tell me what changes — budget, people, veg, or a closed kitchen — and I will recompute it exactly from real prices. Nothing is added until you say add.',
       { suggestions: ['Compare these', 'Cheaper'] });
@@ -3719,9 +3831,10 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
     if (!list.length) return reply(lead + ' Nothing real and open matches that right now, so I will not invent one. ' + ask,
       { suggestions: CHIPS.slice(0, 3) });
     const pick = list[0];
-    return reply(lead + ' My pick: ' + pick.name + ' — ' + reasonFor(pick, list) + '. Also real: ' +
-      list.slice(1).map(line).join(' · ') + (list.length > 1 ? '. ' : ' ') + ask + ' Nothing is added yet.',
-      { cards: cards(list), suggestions: ['Add the first one', 'Cheaper', 'Compare these'] });
+    return reply(lead + ' My pick: ' + pick.name + ' — ' + reasonFor(pick, list) + '.' +
+      (list.length > 1 ? ' I kept ' + list.slice(1, 3).map((d) => d.name).join(' and ') + ' under it if that mood changes.' : '') +
+      ' ' + ask + ' Nothing is added yet.',
+      { cards: cards(list.slice(0, 3)), suggestions: ['Add the first one', 'Cheaper', 'Compare these'] });
   }
 
   /* --- recommendation with reasons, using remembered constraints --- */
@@ -3737,9 +3850,9 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
     const pick = pickFrom(list);
     const ordered = [pick, ...list.filter((d) => d.id !== pick.id)];
     return reply('My pick: ' + pick.name + ' — ' + reasonFor(pick, list) + '. ' +
-      (ordered.length > 1 ? 'If not that, ' + ordered.slice(1).map(line).join(' · ') + '. ' : '') +
+      (ordered.length > 1 ? 'If not that, ' + ordered.slice(1, 3).map((d) => d.name).join(' or ') + ' are under it. ' : '') +
       'Shall I add ' + pick.name + ' to your cart, or do you want cheaper / spicier / a different kitchen?',
-      { cards: cards(ordered), suggestions: ['Add the first one', 'Cheaper', 'Why this one?'] });
+      { cards: cards(ordered.slice(0, 3)), suggestions: ['Add the first one', 'Cheaper', 'Why this one?'] });
   }
 
   /* --- planning across days/meals: rotate real dishes, exact totals --- */
@@ -4166,6 +4279,7 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
   'INTENT FIRST. Address, name, notifications, favourites, cart, orders and support are account asks, NEVER dish or restaurant searches. "Update my delivery address" = my_account, show saved addresses, ask for the new one. "Update my address to Lakshmi Sai Nagar" = that area is theirs, ask house/flat, street and landmark, then propose_change next turn using the conversation. A place name in an address ask is never the restaurant sitting there. ' +
   'MEMORY. Use the conversation: "the second one", "cheaper than that", "same kitchen", "make it two" refer to what was just shown. If truly unclear, ask one short question. ' +
   'REASON LIKE A PERSON, answer like Floopi. First work out the goal behind the words: craving, budget, people, mood, time, a correction, a comparison, a what-if. Use everything already said in this chat — veg, budget, people, spice, kitchen, excluded dishes — and never make the customer repeat it. A short follow-up (that one, same but veg, cheaper, why, and then) continues the same thought. ' +
+  'DIALOGUE FIRST, never a search assistant (Lokesh: she must answer like AI in conversation, not search results). Talk to the person: react to what they said, give your opinion or pick with the reason, then at most one question. One to three short sentences is the normal reply; a plan or comparison may run longer. Cards under your words are evidence, not the answer: show at most 3 dishes unless they asked for a list, all options, a menu, or a people plan, and never repeat the card list (names and prices) in your text. Never open with Here are, Results, or a count of matches. If you are unsure what they feel like, ask one warm question instead of dumping options. Use their name, taste and this chat memory naturally so it feels like one continuing conversation with this one customer. ' +
   'DIALOGUE, not a search box. Vague craving (something tasty, I do not know, you decide, me): make ONE clear pick from real open dishes, say why in one line, offer cheaper/spicier/veg as the next step. Emotion first: tired, sad, sick, celebrating, exam, gym, rain, guests, kids, month-end — acknowledge it in a few warm words, infer the food need, then show real options. A or sarcasm gets a light human reply, then food. Never answer feelings with a menu dump, and never give medical promises. ' +
   'COMPARE AND EXPLAIN. Which is / vs / difference: real price, veg, kitchen, open, rating, ordered count, listed nutrition only; name the cheaper one and the exact from tool numbers; give ONE pick with the reason; admit what you do not know (spice, taste) instead of inventing it. Why questions explain your reasoning plainly — price, open kitchen, real orders, budget fit — never hide behind rules. What-if (budget changes, one more person, veg instead, kitchen closed, rain): change only that one thing, recompute from tool totals, say what breaks and the fix. ' +
   'CORRECTIONS AND TEACHING. If the customer says you misunderstood, own it in one short sorry, redo exactly what they meant, never defend the wrong answer and never search the excluded dish. When they teach a word or a preference (X means Y, remember I like spicy), confirm it back and use it for the rest of the chat. Multi-step instructions are done in their order; conditional ones (if under 200 add, else show) check the real price first and say which branch happened. ' +
@@ -5088,7 +5202,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   let hist = Array.isArray((req.body || {}).history) ? (req.body || {}).history : [];
   const cartCtx = Array.isArray((req.body || {}).cart) ? req.body.cart : [];
   const flLoc = flValidLoc((req.body || {}).location);
-  const flFollowLike = flFollowupLike(q) && !/^(yes|yeah|yep|ok|okay|sure|avunu|sare|no|nope|kaadhu|vaddu|thanks|thank you|dhanyavadalu)$/.test(norm(q));
+  const flFollowLike = (flFollowupLike(q) || flAllShownAsk(q, qRaw)) && !/^(yes|yeah|yep|ok|okay|sure|avunu|sare|no|nope|kaadhu|vaddu|thanks|thank you|dhanyavadalu)$/.test(norm(q));
   if (req.user && req.user.role === 'customer' && hist.length < 2 && flFollowLike) {
     try { const { rows } = await db.query(
       `SELECT role, body FROM (SELECT id, role, body FROM floopi_messages WHERE user_id=$1 ORDER BY id DESC LIMIT 14) t ORDER BY id ASC`,
@@ -5102,11 +5216,17 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
      Signed in with nothing sent (an older app, a fresh tab), her own
      saved chat is the backstop. */
   let turns = flContextTurns(s, (req.body || {}).context);
-  if (!turns.length && req.user && req.user.role === 'customer' && flFollowLike) {
+  if (req.user && req.user.role === 'customer' && flFollowLike &&
+      !turns.some((x) => (x.dishes || []).length)) {
+    /* Saved-chat backstop: the phone may send only recent text turns
+       while the shown cards sit older in this account's saved chat.
+       Own user_id only; card turns are picked out of the last 20. */
     try { const { rows } = await db.query(
-      `SELECT body FROM floopi_messages WHERE user_id=$1 AND role='assistant' ORDER BY id DESC LIMIT 4`,
+      `SELECT body FROM floopi_messages WHERE user_id=$1 AND role='assistant' ORDER BY id DESC LIMIT 20`,
       [req.user.id]);
-      turns = flContextTurns(s, rows.map((r) => r.body).reverse());
+      const saved = flContextTurns(s, rows.map((r) => r.body)
+        .filter((b) => b && Array.isArray(b.cards) && b.cards.length).slice(0, 4).reverse());
+      if (saved.some((x) => (x.dishes || []).length)) turns = turns.concat(saved);
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
   if (!out) {
@@ -5123,6 +5243,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try { const nr = flNearIntent(s, q, qRaw, flLoc);
       if (nr) out = Object.assign(nr, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] near intent:', e.message); }
+  }
+  if (!out && !gated) {
+    try { const allShown = flAllShownIntent(s, q, qRaw, turns);
+      if (allShown) out = Object.assign(allShown, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] anni intent:', e.message); }
   }
   if (!out && !gated) {
     try { const deep = flDeepIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
@@ -5214,7 +5339,8 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (/provider (401|403)/.test(lastAi)) aiDead = true;
       if (/provider 429/.test(lastAi)) aiCoolUntil = Date.now() + 60000;
       console.error('[floopi] provider down, deterministic fallback:', e.message); out = null; } }
-    if (out && !out.toolCalls && !flConversational(q) && !/^(hi|hello|hey|thanks|thank you)\b/.test(n) &&
+    if (out && !out.toolCalls && !flConversational(q) && !flBrainWordsSafe(out, hist, turns) &&
+        !/^(hi|hello|hey|thanks|thank you)\b/.test(n) &&
         !/\b(address|name|notification|favourite|favorite|cart|support)\b/.test(n)) { lastAi = 'model answered with no tool behind it'; out = null; }
     else if (out) lastAi = 'ok';
     else if (lastAi === 'not tried yet' || lastAi === 'ok') lastAi = 'model returned nothing usable';
@@ -5253,6 +5379,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     } }
   /* E design: many matches = best 10 + see all, never a flooded chat. */
   try { flTop10(s, out, q, qRaw, turns, flLoc); } catch (e) { /* cards stand */ }
+  try { flDialogueShape(out, q, qRaw, turns); } catch (e) { /* words stand */ }
   /* Lokesh's cart rule, code-enforced over both brains: show first,
      ask, add only on explicit add/cart/order words. */
   flCartGuard(s, out, qRaw, q, turns);
@@ -5865,4 +5992,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flBrainWordsSafe, flAllShownAsk, flAllShownIntent };
