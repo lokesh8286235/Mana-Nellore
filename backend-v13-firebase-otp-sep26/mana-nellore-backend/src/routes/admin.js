@@ -248,8 +248,11 @@ function recommendationsCopy(dishes) {
   };
 }
 
-// Send to every CUSTOMER device token (the broadcast audience). Riders,
-// owners and admins get operational pushes, not broadcasts.
+// Send to every CUSTOMER device token (the broadcast audience). Riders and
+// owners get operational pushes, not broadcasts. Admin-role tokens ARE
+// included: there is no admin app registering push, so an admin token can
+// only be the owner's own phone running the customer app — excluding it
+// made test-push arrive while broadcast reported tokens 0 (2026-12-21).
 async function sendToAllCustomers(payload) {
   const { isConfigured, configError, sendToToken } = require('../lib/fcm');
   if (!isConfigured()) {
@@ -258,7 +261,7 @@ async function sendToAllCustomers(payload) {
   // Per USER through sendToUser, never raw tokens: offers opt-in, max 2 a
   // week, quiet hours and live-order suppression cannot be bypassed here.
   const { sendToUser } = require('../lib/fcm');
-  const { rows } = await db.query("SELECT DISTINCT user_id FROM push_tokens WHERE role = 'customer'");
+  const { rows } = await db.query("SELECT DISTINCT user_id FROM push_tokens WHERE role IN ('customer', 'admin')");
   let sent = 0; let failed = 0; let tokens = 0; let suppressed = 0; const results = [];
   for (const r of rows) {
     const res = await sendToUser(r.user_id, payload);
@@ -278,7 +281,7 @@ router.get(
     const { rows } = await db.query(
       `SELECT COUNT(*)::int AS tokens,
               COUNT(DISTINCT user_id)::int AS users
-       FROM push_tokens WHERE role = 'customer'`
+       FROM push_tokens WHERE role IN ('customer', 'admin')`
     );
     res.json({ customer_tokens: rows[0].tokens, customer_users: rows[0].users });
   })
