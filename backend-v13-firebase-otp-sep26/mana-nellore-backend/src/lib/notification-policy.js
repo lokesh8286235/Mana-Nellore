@@ -7,8 +7,8 @@
 // Pure functions only — unit tested without a database or FCM.
 const CHANNELS = { live: 'floop_live_v2', order: 'floop_order', offers: 'floop_offers', general: 'floop_general', work: 'floop_work' };
 const MARKETING = ['trending', 'recommendations', 'offer', 'offers', 'promo']; // admin 'announcement' is a direct broadcast, not offers marketing: it must reach customers who never opted into offers (2026-12-21, admin send silently suppressed for everyone)
-const SOUND_STATUSES = ['accepted', 'almost_here', 'delivered', 'cancelled', 'rejected'];
-const TERMINAL = ['delivered', 'cancelled', 'rejected'];
+const SOUND_STATUSES = ['accepted', 'almost_here', 'delivered', 'cancelled', 'rejected', 'refunded'];
+const TERMINAL = ['delivered', 'cancelled', 'rejected', 'refunded'];
 const LIVE_STATUSES = ['placed','scheduled','accepted','preparing','ready','rider_assigned','at_kitchen','rider_cancelled','picked_up','on_way','almost_here'];
 
 function categoryFor(data, opts) {
@@ -66,7 +66,7 @@ function preferenceGate(category, status, prefs) {
   if (!prefs) return null;
   if (category === 'order') {
     // Cancelled/rejected always reach the customer; in-app rows always stay.
-    if (status === 'cancelled' || status === 'rejected') return null;
+    if (status === 'cancelled' || status === 'rejected' || status === 'refunded') return null;
     return prefs.order_updates === false ? 'order_updates_off' : null;
   }
   if (category === 'restaurant_open') return prefs.restaurant_open === false ? 'restaurant_open_off' : null;
@@ -76,11 +76,24 @@ function preferenceGate(category, status, prefs) {
 }
 function routeFor(data) {
   const d = data || {};
+  // An order notification must open THAT order (2026-12-22): live orders
+  // go to their tracking map, finished orders (delivered / cancelled /
+  // rejected / refunded) go to that order's detail page — never the
+  // orders list, never home. A generic '#/orders'/'#/home' route riding
+  // along on an order payload (e.g. scheduled-order tells) must not
+  // override the order either.
+  if (d.order_id && (d.type === 'order_status' || !d.route ||
+      d.route === '#/orders' || d.route === '#/home')) {
+    return TERMINAL.includes(String(d.status || ''))
+      ? '#/order/' + d.order_id
+      : '#/tracking/' + d.order_id;
+  }
   if (d.route) return String(d.route);
   if (d.type === 'restaurant_open' && d.restaurant_id) return '#/restaurant/' + d.restaurant_id;
   if (d.type === 'scratch_ready' || d.type === 'coupon_scratch') return '#/profile/tickets';
   if (d.type === 'group_order' && d.group_code) return '#/group/' + d.group_code;
-  if (d.order_id) return TERMINAL.includes(String(d.status || '')) ? '#/orders' : '#/tracking/' + d.order_id;
+  if (d.order_id) return TERMINAL.includes(String(d.status || ''))
+    ? '#/order/' + d.order_id : '#/tracking/' + d.order_id;
   if (MARKETING.includes(String(d.type || ''))) return '#/home';
   return '#/home';
 }

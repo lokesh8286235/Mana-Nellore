@@ -21,7 +21,9 @@ const TEMPLATES = ['', 'trending', 'recommendations', 'rain', 'new_restaurant', 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Deep links the customer app really routes (hash router). Anything else is
 // refused — a notification must never tap into a dead screen.
-const ROUTE_RE = /^#\/(home|offers|floopi|search(\?q=[^#\s]{1,80})?|(restaurant|dish)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+// Customer dish pages are #/dish/<restaurant_id>/<dish_id> (two ids) —
+// a single-id dish route falls through the customer router to home.
+const ROUTE_RE = /^#\/(home|offers|floopi|search(\?q=[^#\s]{1,80})?|restaurant\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|dish\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 // Validate + normalize a studio payload. Returns { value } or { error }.
 function validateStudioInput(body) {
@@ -40,7 +42,7 @@ function validateStudioInput(body) {
   }
 
   const route = String(b.route || '#/home').trim();
-  if (!ROUTE_RE.test(route)) return { error: 'route must be a real app screen (#/home, #/offers, #/floopi, #/search?q=…, #/restaurant/<id>, #/dish/<id>)' };
+  if (!ROUTE_RE.test(route)) return { error: 'route must be a real app screen (#/home, #/offers, #/floopi, #/search?q=…, #/restaurant/<id>, #/dish/<restaurant_id>/<dish_id>)' };
 
   const sound = String(b.sound || 'ding');
   if (!SOUNDS.includes(sound)) return { error: 'sound must be ding, silent or default' };
@@ -128,6 +130,17 @@ async function deliverCampaign(c) {
   if (!isConfigured()) {
     return { configured: false, reason: configError(), tokens: 0, users: 0,
       sent: 0, failed: 0, suppressed: 0, suppressed_reasons: {}, results: [] };
+  }
+  // Campaigns scheduled before the two-id dish route may hold a legacy
+  // single-id '#/dish/<dish_id>' that the customer router cannot open:
+  // resolve its restaurant now so the tap lands on that dish, not home.
+  const legacyDish = String(c.route || '').match(/^#\/dish\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
+  if (legacyDish) {
+    try {
+      const { rows } = await db.query(
+        'SELECT restaurant_id FROM menu_items WHERE id = $1', [legacyDish[1]]);
+      c = { ...c, route: rows[0] ? '#/dish/' + rows[0].restaurant_id + '/' + legacyDish[1] : '#/home' };
+    } catch (_) { c = { ...c, route: '#/home' }; }
   }
   const userIds = await audienceUserIds(c.audience, c.target_user_id);
   let sent = 0, failed = 0, tokens = 0, suppressed = 0;

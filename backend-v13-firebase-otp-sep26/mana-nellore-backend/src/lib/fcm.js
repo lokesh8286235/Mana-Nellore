@@ -193,6 +193,10 @@ function fcmMessages(token, payload, opts) {
     apns: { payload: { aps: sound ? { sound: 'default' } : {} },
       ...(image ? { fcm_options: { image } } : {}) },
   };
+  // Refund is a tray alert only: no live-card sync, so phones on an older
+  // APK (whose service does not know 'refunded') cannot start a live card
+  // for a refunded order. The card was already stopped at delivered/cancelled.
+  if (pol.category === 'order' && data.order_id && pol.status === 'refunded') return [alert];
   if (pol.category === 'order' && data.order_id) {
     const live = {
       token,

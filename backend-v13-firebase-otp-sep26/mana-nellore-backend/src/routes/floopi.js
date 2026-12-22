@@ -343,8 +343,11 @@ function flShowManyIntent(s, q, original, explicit) {
   const countM = text.match(/\b(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(dishes|items|plates|dish)\b/);
   const peopleM = text.match(/\b(\d{1,2})\s*(people|persons|members|mandi|friends|guests)\b/);
   const people = peopleM ? Number(peopleM[1]) : null;
-  const cap = priceCap(q) || (() => { const m = text.match(/\b(\d{3,6})\s*(lopu|lope|budget)\b/) ||
+  let cap = priceCap(q) || (() => { const m = text.match(/\b(\d{3,6})\s*(lopu|lope|budget)\b/) ||
     text.match(/\bbudget[^0-9]*(\d{3,6})\b/); return m ? Number(m[1]) * 100 : null; })();
+  // "okkokkariki 150 lopu" is per head, never the whole budget.
+  const perHead = !!(people && cap && /\b(okkokkariki|okkokkari|per person|per head|each person|per member)\b/.test(text));
+  if (perHead) cap = cap * people;
   const named = matchRestaurant(s, q);
   const oneKitchen = /\b(one|single|same)\s+(restaurant|kitchen|hotel|place)\b/.test(text) ||
     /\b(oka|okka|okate)\s+(restaurant|kitchen|hotel)\b/.test(text) || !!named;
@@ -401,7 +404,8 @@ function flShowManyIntent(s, q, original, explicit) {
       ' for that plan — I will not invent one. Raise the budget a little and I will show real dishes.');
   const short = picked.length < count;
   const lead = (people ? 'For ' + people + ' people' : 'Here you go') +
-    (cap ? ' inside ' + rs(cap) : '') + ': ' + picked.length + ' dishes from ' + r.name +
+    (cap ? ' inside ' + rs(cap) + (perHead ? ' (' + rs(cap / people) + ' per person)' : '') : '') +
+    ': ' + picked.length + ' dishes from ' + r.name +
     ' — food total ' + rs(total) + (cap ? ', ' + rs(cap - total) + ' left of the budget' : '') + '.' +
     (short ? ' That is honestly how many fit' + (cap ? ' inside the budget' : '') +
       ' from one kitchen right now; I will not pad it with invented food.' : '');
@@ -578,6 +582,91 @@ async function flTrainIntent(s, q, original, user, hist, turns) {
   if (/\b(teseste|teeseste|if i remove|remove cheste)\b/.test(both))
     return reply('That total depends on your live cart, so I will not guess it here. Open Cart and the exact total updates the moment anything changes — I have not removed anything.',
       { actions: [{ type: 'link', hash: '#/cart', label: 'Open cart' }] });
+  // Fresh battery (2026-12-22): everyday Nellore asks code owns, so a
+  // model mood can never invent a dish, a fee, or a spice level.
+  const menuWords = queryWords(q).filter((w) => menuVocab(s).has(w));
+  const openDishes = () => s.dishes.filter((d) => openNow(s.byId[d.restaurant_id]));
+  // Rain never moves the price: a fee question is not an order-status ask.
+  if (/\b(varsham|rain|raining)\b/.test(both) &&
+      /\b(fee|surge|perig|extra|vastada|vastunda|delivery|rider)\b/.test(both) && !menuWords.length) {
+    const f = (s.cfg && s.cfg.customerFee) || {};
+    return reply('Rain or shine, the price never moves. Surge is always ₹0, and the delivery fee stays the same' +
+      (f.base_paise ? ' — ' + rs(f.base_paise) + ' for the first ' + f.base_km + ' km, then ' + rs(f.per_km_paise) + ' per km' : '') +
+      '. Your rider still comes in the rain; the exact bill is shown at checkout before you pay.');
+  }
+  // What is open right now: real kitchens, real hours, nothing guessed.
+  if (/\b(open undi|open unnayi|em open|what is open|which kitchens are open|open now)\b/.test(both) && !menuWords.length) {
+    const openRests = s.restaurants.filter((r) => openNow(r));
+    if (!openRests.length)
+      return reply('No kitchen is open right now, honestly — I will not pretend one is. Ask me again a little later, or say “notify me” on a kitchen and Floop will tell you when it opens.');
+    return reply('Open right now: ' + openRests.map((r) => r.name + (hoursText(r) ? ' (' + hoursText(r) + ')' : '')).join(', ') +
+      '. Tell me a dish and I will show real options first — nothing is added to your cart yet.',
+      { cards: openRests.slice(0, 10).map((r) => restCard(s, r)) });
+  }
+  // Veg family + one non-veg: both means both, never only non-veg.
+  if (/\bveg\b/.test(both) && /\bnon[ -]?veg\b/.test(both) &&
+      /\b(rendu|both|chupinchu|show|kavali|want)\b/.test(both)) {
+    const byPop = (list) => list.slice().sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise);
+    const vegCards = byPop(openDishes().filter((d) => d.veg)).slice(0, 3);
+    const nonCards = byPop(openDishes().filter((d) => !d.veg)).slice(0, 3);
+    const cards = vegCards.concat(nonCards);
+    if (cards.length)
+      return reply('Both, as you asked: veg for the family and non-veg for you — real dishes from open kitchens, nothing added to your cart yet. Say which ones and I will get them ready.',
+        { cards: cards.map((d) => dishCard(s, d)) });
+  }
+  // A named dish refused ("biryani vaddu") is never shown back.
+  const negM = both.match(/\b([a-z]{3,})\s+(?:vaddu|vaddhu|oddhu|oddu)\b/) ||
+    n.match(/\b(?:no|not|dont want|do not want)\s+([a-z]{3,})\b/);
+  if (negM && menuVocab(s).has(negM[1]) && /\b(chupinchu|show|kavali|want|light|edaina|something|food)\b/.test(both)) {
+    const veg = vegOf(q);
+    const pool = openDishes().filter((d) => !norm(d.name).includes(negM[1]) &&
+        (veg == null || d.veg === veg))
+      .sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise);
+    const seen = new Set(); const picked = [];
+    for (const d of pool) { const k = norm(d.name); if (!seen.has(k)) { seen.add(k); picked.push(d); } if (picked.length >= 6) break; }
+    if (picked.length)
+      return reply('No ' + negM[1] + ', understood — here are real alternatives from open kitchens instead. Nothing is added to your cart yet; say which one and I will get it ready.',
+        { cards: picked.map((d) => dishCard(s, d)) });
+  }
+  // Light / soft / less-spicy for amma, nanna, pillalu: real gentle
+  // plates, and never a promised spice level the kitchen did not list.
+  if (/\b(soft|light|mild)\b/.test(both) || /kaaram\s+(lekunda|takkuva)/.test(both) ||
+      /\b(less spicy|no spice|not spicy)\b/.test(both)) {
+    if (!menuWords.filter((w) => !['light', 'soft', 'mild'].includes(w)).length) {
+      let dishes = [];
+      for (const w of ['idli', 'dosa', 'roti']) dishes = dishes.concat(bestDishes(s, w, { openOnly: true }).slice(0, 3));
+      dishes = [...new Map(dishes.map((d) => [d.id, d])).values()]
+        .filter((d) => !/karam|spicy|chilli|chili/i.test(d.name)).slice(0, 6);
+      if (dishes.length)
+        return reply('Light, gentle options from open kitchens — real dishes with real prices. The kitchen has not listed an exact spice level, so I will not promise one; add a “less spicy” note at checkout and the kitchen sees it. Nothing is added to your cart yet.',
+          { cards: dishes.map((d) => dishCard(s, d)) });
+    }
+  }
+  // In a hurry (train/bus): fastest listed prep first, no time promise.
+  if (/\b(twaraga|fast|quick|hurry)\b/.test(both) && /\b(chupinchu|show|kavali|want|edaina|food)\b/.test(both) && !menuWords.length) {
+    const pool = openDishes().slice().sort((a, b) =>
+      ((a.prep_minutes == null ? 999 : a.prep_minutes) - (b.prep_minutes == null ? 999 : b.prep_minutes)) ||
+      a.price_paise - b.price_paise);
+    const seen = new Set(); const picked = [];
+    for (const d of pool) { const k = norm(d.name); if (!seen.has(k)) { seen.add(k); picked.push(d); } if (picked.length >= 6) break; }
+    if (picked.length)
+      return reply('Fastest first, by the prep time each kitchen has listed — delivery time still depends on distance, so I will not promise a minute. Nothing is added to your cart yet; say which one and I will get it ready.',
+        { cards: picked.map((d) => dishCard(s, d)) });
+  }
+  // "Pocket lo 100 matrame undi": a bare budget is a budget.
+  const pocketM = both.match(/\b(\d{2,6})\s*(?:matrame|matram)\b/) ||
+    n.match(/\bonly\s*(?:rs\s*)?(\d{2,6})\b/) || both.match(/\bpocket[^0-9]*(\d{2,6})\b/);
+  if (pocketM && !menuWords.length) {
+    const capP = Number(pocketM[1]) * 100;
+    const pool = openDishes().filter((d) => d.price_paise <= capP)
+      .sort((a, b) => a.price_paise - b.price_paise || (b.ordered_count || 0) - (a.ordered_count || 0));
+    const seen = new Set(); const picked = [];
+    for (const d of pool) { const k = norm(d.name); if (!seen.has(k)) { seen.add(k); picked.push(d); } if (picked.length >= 6) break; }
+    if (!picked.length)
+      return reply('Honestly, no real dish from an open kitchen fits inside ' + rs(capP) + ' right now — I will not invent one. A little more and I will show real food.');
+    return reply('Inside ' + rs(capP) + ', real dishes from open kitchens, cheapest first. Delivery and the exact bill are at checkout — surge ₹0, always. Nothing is added to your cart yet.',
+      { cards: picked.map((d) => dishCard(s, d)) });
+  }
   // Photo of a dish.
   if (/\b(photo|picture|image|camera)\b/.test(n) && /\b(send|share|upload|take|show|match|identify|this dish|ee dish|pampistha)\b/.test(n + ' ' + raw.toLowerCase()))
     return reply('Yes — tap the camera button beside the mic and send the photo. I will match it against real Floop dishes and show the closest ones with real prices. The photo is not stored.',
@@ -656,15 +745,28 @@ async function flTrainIntent(s, q, original, user, hist, turns) {
       { suggestions: ['Cheapest biryani', 'Veg under \u20b9200', 'Cheapest item in the whole app'] });
   }
   // Explicit cart words but no dish named: ask which, never 'not on Floop'.
-  if ((flExplicitCartIntent(original, q, turns) || /\b(avunu|ide|idhe)\b[^.?!]*\b(pettu|veyyi|add)\b/.test(both)) && !queryWords(q).filter((w) => menuVocab(s).has(w)).length &&
+  // Quantity mechanics ("make it 2", "increase quantity by 1", "one more")
+  // are follow-up code below, never a which-dish question here.
+  const qtyMech = /^(make it|increase quantity|decrease quantity|one more|add \d+|\d+|quantity \d+)$/.test(n) ||
+    /\b(increase|decrease) quantity\b/.test(n);
+  if (!qtyMech && (flExplicitCartIntent(original, q, turns) || /\b(avunu|ide|idhe)\b[^.?!]*\b(pettu|veyyi|add)\b/.test(both)) && !queryWords(q).filter((w) => menuVocab(s).has(w)).length &&
       !/\b(remove|clear|teseyi|teeseyi)\b/.test(n + ' ' + raw.toLowerCase())) {
     const shown = [...new Map((turns || []).flatMap((t) => t.dishes || []).map((d) => [d.id, d])).values()];
-    if (shown.length && /\b(ide|idhe|this|that|avunu|yes|pettu|veyyi|add)\b/.test(both)) {
+    const pronoun = /\b(ide|idhe|this|that|avunu|yes)\b/.test(both);
+    // "raatri 9 ki order pettu" names a time, not a dish: ask, never
+    // silently cart whatever card happens to be on screen.
+    const timed = /\b(at \d|tomorrow|tonight|schedule)\b/.test(n) ||
+      /\b\d{1,2}\s*(ki|ku)\b/.test(raw.toLowerCase());
+    if (timed && !pronoun)
+      return reply('I will not guess the dish. Which dish shall I order for that time — biryani, dosa, idli? Tell me the dish and I will set up one exact card for you to confirm. Nothing is added or ordered yet.',
+        { suggestions: ['Cheapest biryani', 'Veg under \u20b9200'] });
+    if (shown.length && pronoun) {
       const d = shown[0];
       return reply('Added to your cart: 1 \u00d7 ' + d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name + ' at ' + rs(d.price_paise) +
         '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
         { cards: [dishCard(s, d)], actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty: 1 }] }] });
     }
+    if (shown.length) return null; // follow-up mechanics choose/add the shown cards
     return reply('Which dish shall I add to your cart? Name it — biryani, dosa, idli — and I will get it ready. Nothing will be ordered.',
       { suggestions: ['Cheapest biryani', 'Veg under \u20b9200'] });
   }
@@ -678,15 +780,17 @@ async function flTrainIntent(s, q, original, user, hist, turns) {
     const people = peopleM ? Number(peopleM[1]) : null;
     const capM = allText.match(/\b(?:budget|under|within|lopu)\D{0,12}(\d{3,6})\b/) || allText.match(/\b(\d{3,6})\s*(budget|lopu|rupees)\b/);
     const bareM = !capM && allText.match(/\b(\d{3,6})\b/);
-    const budget = capM ? Number(capM[1]) : (bareM && people ? Number(bareM[1]) : null);
+    let budget = capM ? Number(capM[1]) : (bareM && people ? Number(bareM[1]) : null);
     const veg = /\bnon[ -]?veg\b/.test(allText) ? false : (/\bveg\b/.test(allText) ? true : null);
-    const whenM = allText.match(/\b(tomorrow|today|tonight|repu|ivvala|raatri|udayam|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b[^.?!]{0,20}/);
+    const whenM = allText.match(/\b(tomorrow|today|tonight|repu|ivvala|raatri|udayam|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b(?:\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm|ki)?)?/);
+    if (people && budget && /\b(okkokkariki|okkokkari|per person|per head|each person|per member)\b/.test(allText))
+      budget = budget * people; // per head is never the whole budget
     if (!people || !budget) {
       const missing = [];
-      if (!people) missing.push('How many people? (entha mandi?)');
-      if (!budget) missing.push('What is your budget? (budget entha?)');
+      if (!people) missing.push('How many people?');
+      if (!budget) missing.push('What is your budget?');
       if (veg == null) missing.push('Veg, non-veg, or both?');
-      if (!whenM) missing.push('When is it — today, tomorrow, what time? (eppudu?)');
+      if (!whenM) missing.push('When is it — today, tomorrow, what time?');
       return reply('Super, let us plan it properly. ' + missing.join(' ') +
         ' Tell me in one line, like “10 people, 2000 budget, veg, tomorrow 7 PM”, and I will show real dishes with the exact total.',
         { suggestions: ['10 people, 2000 budget', '20 people, 5000 budget, veg', '5 people, 1000 budget'] });
@@ -1489,7 +1593,9 @@ function cleanScheduleText(q) {
     .replace(/\b\d{1,2}(?:[:.]\d{2})?\s*(am|pm)\b/g, ' ')
     .replace(/\b\d{1,2}:\d{2}\b/g, ' ')
     .replace(/\b(?:at|for)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(am|pm|o\s*clock)?\b/g, ' ')
-    .replace(/\b(schedule|scheduled|scheduling|scheduel|scedule|schdule|tonight|tomorrow|today|later|every day|daily|everyday|repeat|weekly|every|days|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night|if|open|opened|opens|restaurant|resturant|kitchen|is|are|the|please|pls|can you|could you|floopi|make it|do it)\b/g, ' ')
+    .replace(/\b(schedule|scheduled|scheduling|scheduel|scedule|schdule|tonight|tomorrow|today|later|every day|daily|everyday|repeat|weekly|every|days|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night|if|open|opened|opens|restaurant|resturant|kitchen|is|are|the|please|pls|can you|could you|floopi|make it|do it|mother|father|parents|amma|nanna|kids|children|pillalu|family|friend|friends|wife|husband|brother|sister|anna|akka|home|house|office|hostel|for)\b/g, ' ')
+    .replace(/\bfor\s+(me|us|him|her|them)\b/g, ' ')
+    .replace(/\bfor\s*$/g, ' ')
     .replace(/\s+/g, ' ').trim();
   return t;
 }
@@ -2369,6 +2475,31 @@ function followupIntent(s, q, user, history, cartCtx, turns) {
     return noCards('One more of what?');
   }
 
+  /* ---- quantity penchu / tagginchu (increase/decrease by N) ---- */
+  const incM = t.match(/^(increase|decrease) quantity(?: by (\d{1,2}|one|two|three|four|five))?$/);
+  if (incM) {
+    const step = incM[2] ? (QTY_WORDS[incM[2]] || Number(incM[2]) || 1) : 1;
+    const delta = incM[1] === 'increase' ? step : -step;
+    let target = null, cur = 1;
+    if (justAdded && justAdded.items.length === 1) {
+      target = s.dishes.find((x) => String(x.id) === String(justAdded.items[0].dish_id)) || null;
+      cur = (inCart(target || {}) || {}).qty || justAdded.items[0].qty || 1;
+    } else if (pool.length === 1) {
+      target = pool[0]; cur = (inCart(target) || {}).qty || 1;
+    } else if (cart.length === 1) {
+      target = s.dishes.find((x) => String(x.id) === String(cart[0].dish_id)) || null;
+      cur = cart[0].qty || 1;
+    }
+    if (!target && pool.length > 1) return chooseReply(pool, Math.max(1, 1 + delta), 'set', '', 'Quantity of which one? ');
+    if (!target) return noCards('Quantity of what?');
+    if (!open(target)) return closedReply(target, pool.filter((x) => x !== target && open(x)));
+    const next = cur + delta;
+    if (next < 1)
+      return reply('It is already at 1 × ' + target.name + ' — quantity cannot go below 1. Say “remove it” if you want it out of the cart. Nothing is changed yet.',
+        { cards: [dishCard(s, target)], suggestions: ['Remove it', 'One more'] });
+    return next > FL_QTY_MAX ? tooMany([target], next, 'set') : setReply(target, next);
+  }
+
   /* ---- make it 5 / 5 instead ---- */
   const setM = t.match(/^(make (it|that|this|them)|change (it|that|this)( to)?|set (it|that|this)( to)?|quantity|qty|i want|want)\s+(.+)$/) ||
     t.match(/^(.+?)\s+(instead|total|in total)$/);
@@ -3220,7 +3351,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
    translation. English asks never touch any of this: no extra call,
    no extra wait. Voice: Whisper now listens in the customer's own
    language instead of being forced to English. */
-const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha sari sarey teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu chestunnav chestunnaru kaavaali biryaani annayya pampistha pampisthanu varsham paduthundi padutundi vedi vediga enti naavi chestha chesthanu kavala chudali tinalani emunnayi daggarlo daggara kadupu ninde dabbulu cheyyacha cheyyali undali kalipi rendi moodu nalugu aaru edu enimidi tommidi padi vandha veyyi mandiki mandi vallu vaaru variki intlo bayata kinda paina mundu venaka pakkana eduru dooram daggaraga takkuvaga ekkuvaga saripothundi saripodu chaalu chalu inkonchem inkoncham peddaga chinnaga kotthaga paathaga ruchi ruchiga kaaramga challaga vediga amma nanna pillalu peddalu chinna pedda avvatledu avvatledhu cheyyana vachindi vachindhi pettina raledu raledhu ayipoyindi ayipoyindhi vesanu pillalaki teseste teeseste avuthundi avuthundhi ekkadiki chesanu taggindo marchali okkate biriyani chupistunna vere adi cheyyaku cheyaku avuthunnadu chota perigindi ani nenu pampu tarvata tarvatha chesi takkuvaki marchi unna cheppi kaledu levu chesaru ivvakapothe petti ippinchu bagane chupistha lekunda ichi pettacha tinna teesukuntam annanu chupistundi kalipina parledhu parledhu chesthunna chesthunnadu nuvvu pilladu teesukunnadu radu raadu ayipoyinda ayipoyindha chudu tinacha safeaa chesthunnav chesthunnaru ivvamani ichesey tintanu tintunnano pampaledu pampalenani').split(' '));
+const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha sari sarey teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu chestunnav chestunnaru kaavaali biryaani annayya pampistha pampisthanu varsham paduthundi padutundi vedi vediga enti naavi chestha chesthanu kavala chudali tinalani emunnayi daggarlo daggara kadupu ninde dabbulu cheyyacha cheyyali undali kalipi rendi moodu nalugu aaru edu enimidi tommidi padi vandha veyyi mandiki mandi vallu vaaru variki intlo bayata kinda paina mundu venaka pakkana eduru dooram daggaraga takkuvaga ekkuvaga saripothundi saripodu chaalu chalu inkonchem inkoncham peddaga chinnaga kotthaga paathaga ruchi ruchiga kaaramga challaga vediga amma nanna pillalu peddalu chinna pedda avvatledu avvatledhu cheyyana vachindi vachindhi pettina raledu raledhu ayipoyindi ayipoyindhi vesanu pillalaki teseste teeseste avuthundi avuthundhi ekkadiki chesanu taggindo marchali okkate biriyani chupistunna vere adi cheyyaku cheyaku avuthunnadu chota perigindi ani nenu pampu tarvata tarvatha chesi takkuvaki marchi unna cheppi kaledu levu chesaru ivvakapothe petti ippinchu bagane chupistha lekunda ichi pettacha tinna teesukuntam annanu chupistundi kalipina parledhu parledhu chesthunna chesthunnadu nuvvu pilladu teesukunnadu radu raadu ayipoyinda ayipoyindha chudu tinacha safeaa chesthunnav chesthunnaru ivvamani ichesey tintanu tintunnano pampaledu pampalenani penchu penchandi tagginchu tagginchandi inkamaina inkemaina inkemi edaina edhaina vastada vastunnaru vastunna vellali vachedi okkokkariki okkokkari saripoye andaru okkadine periguthunda peruguthunda pedala pettala cheyyala petali unde cheppandi chupinchandi').split(' '));
 function flDetectLang(q) {
   const t = String(q || '');
   if (/[\u0C00-\u0C7F]/.test(t)) return 'te'; // Telugu script
@@ -3310,6 +3441,26 @@ function flTePrepare(raw) {
   t = t.replace(/\b(?:inkonchem|konchem|koncham|inka)?\s*takkuva\s*(?:di|dhi|ga)?\s*(?:chupinchu|choopinchu|chupinchi|cheppu)?\b/gi,
       (x) => /takkuva\s*(di|dhi)/i.test(x) || /chupin|choopin|cheppu/i.test(x) ? ' cheaper one ' : x)
     .replace(/\b(?:ade|adhe|ide|idhe|daanni|danni)\s+(?:oka\s+)?(\d{1,2})\s*(?:chey|cheyyi|cheyandi|cheyyandi)\b/gi, ' make it $1 ');
+  // Quantity mechanics are code, never the translator's mood (fresh
+  // battery: "rendu chey" asked which dish, "quantity penchu" answered
+  // in English). Penchu/tagginchu move by N; "rendu chey" sets it to N.
+  const latinNums = Object.entries(FL_TE_NUM).filter(([w]) => /^[a-z]+$/.test(w));
+  for (const [w, num] of latinNums) {
+    t = t.replace(new RegExp('\\b' + w + '\\s+(?:penchu|penchandi)\\b', 'gi'), ' increase quantity by ' + num + ' ')
+         .replace(new RegExp('\\b' + w + '\\s+(?:tagginchu|tagginchandi)\\b', 'gi'), ' decrease quantity by ' + num + ' ')
+         .replace(new RegExp('(^|\\s)(?:ade|adhe|ide|idhe|quantity)\\s+' + w + '\\s+(?:chey|cheyyi|cheyandi|cheyyandi)(?=\\s|$)', 'gi'),
+           (x, pre) => pre + ' make it ' + num + ' ')
+         .replace(new RegExp('^\\s*' + w + '\\s+(?:chey|cheyyi|cheyandi|cheyyandi)\\s*$', 'gi'), ' make it ' + num + ' ');
+  }
+  t = t.replace(/\b(\d{1,2})\s+(?:penchu|penchandi)\b/gi, ' increase quantity by $1 ')
+    .replace(/\b(\d{1,2})\s+(?:tagginchu|tagginchandi)\b/gi, ' decrease quantity by $1 ')
+    .replace(/\bquantity\s+(?:penchu|penchandi)\b/gi, ' increase quantity by 1 ')
+    .replace(/\bquantity\s+(?:tagginchu|tagginchandi)\b/gi, ' decrease quantity by 1 ')
+    .replace(/(^|\s)(?:penchu|penchandi)(?=\s|$)/gi, '$1 increase quantity by 1 ')
+    .replace(/(^|\s)(?:tagginchu|tagginchandi)(?=\s|$)/gi, '$1 decrease quantity by 1 ')
+    .replace(/పెంచు|పెంచండి/g, ' increase quantity by 1 ')
+    .replace(/తగ్గించు|తగ్గించండి/g, ' decrease quantity by 1 ')
+    .replace(/\b(?:inkoti|inkokati)\b/gi, ' one more ');
   // favourites: "roti favourite chey" / "favourite lo pettu" is a save,
   // "favourite nunchi teseyi" already became remove above.
   t = t.replace(/\bfavou?rites?\s+lo\s+(?:pettu|veyyi|vey|add\s+chey\w*)\b/gi, ' add to favourites ')
@@ -3350,7 +3501,9 @@ async function flTranslateOut(out, lang) {
   const chipMap = { 'Cheapest item in the whole app': 'App lo takkuva price edi?', 'Veg under \u20b9200': '\u20b9200 lopu veg chupinchu',
     'Cheapest biryani': 'Takkuva biryani chupinchu', 'Why is there a delivery fee?': 'Delivery fee enduku?', 'Where is my order?': 'Naa order ekkada?',
     'Cheaper': 'Inka takkuvadi chupinchu', 'One more': 'Inkoti', 'First one': 'Modatidi', 'Second one': 'Rendavadi',
-    'Add all to cart': 'Anni cart lo veyyi', 'Add it to cart': 'Cart lo veyyi', 'Add these to cart': 'Ivi cart lo veyyi' };
+    'Add all to cart': 'Anni cart lo veyyi', 'Add it to cart': 'Cart lo veyyi', 'Add these to cart': 'Ivi cart lo veyyi',
+    '10 people, 2000 budget': '10 mandi, 2000 budget', '20 people, 5000 budget, veg': '20 mandi, 5000 budget, veg',
+    '5 people, 1000 budget': '5 mandi, 1000 budget' };
   if (Array.isArray(out.suggestions)) out.suggestions = out.suggestions.map((x) => chipMap[x] || x);
   const fields = [];
   const take = (get, set) => { const v = get(); if (typeof v === 'string' && v.trim()) fields.push({ v, set }); };
@@ -3379,6 +3532,15 @@ async function flTranslateOut(out, lang) {
   if (done && lang === 'te' && !/[\u0C00-\u0C7F]/.test(done[0]))
     done = await flModelStrings(system + ' Your last try used English letters for Telugu words. This time every Telugu word is Telugu script, no exceptions.', fields.map((f) => f.v)) || done;
   if (!done) return out;
+  // Fresh battery: two Tanglish asks came back as plain English
+  // sentences. One retry, only when no Tanglish marker survived.
+  if (lang === 'tanglish' && done[0] && done[0].length > 40 &&
+      !/\b(kavali|chupinchu|cheppu|undi|unnayi|lopu|entha|nunchi|cheyyandi|matrame|ivvala|repu|takkuva|ekkuva|mandi|amma|intiki|pedathanu|chupistha|nokkandi|chudandi|avunu|vaddu|emundi|vastundi|ayindi|kaaledu|ledu|naaku|meeru|ippudu|kuda|anni|edaina|chey|pettu|veyyi|ga|lo|ki|di)\b/i.test(done[0])) {
+    const retry = await flModelStrings(system +
+      ' Your last try was an English sentence. This time the WHOLE line is Tanglish, every clause, no English sentence anywhere.',
+      fields.map((f) => f.v));
+    if (retry) done = retry;
+  }
   fields.forEach((f, i) => {
     // Money can never move in translation: every number in the true
     // line must still be in her Telugu line, or the true line stands.

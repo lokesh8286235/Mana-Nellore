@@ -508,7 +508,7 @@ router.get(
   ah(async (req, res) => {
     const q = String(req.query.q || '').trim();
     const { rows } = await db.query(
-      `SELECT mi.id, mi.name, mi.image_url, mi.price_paise, r.name AS restaurant_name
+      `SELECT mi.id, mi.restaurant_id, mi.name, mi.image_url, mi.price_paise, r.name AS restaurant_name
          FROM menu_items mi JOIN restaurants r ON r.id = mi.restaurant_id
         WHERE mi.available = true AND COALESCE(r.is_coming_soon, false) = false
           AND ($1 = '' OR mi.name ILIKE '%' || $1 || '%')
@@ -1363,6 +1363,11 @@ router.post(
     await audit(req, 'refund', 'order', order.id, { reason, amount_paise: order.total_paise });
     await notify(order.customer_id, 'Refund issued',
       `Rs ${(order.total_paise / 100).toFixed(2)} has been refunded for your order.`);
+    pushToUser(order.customer_id, {
+      title: 'Refund issued',
+      body: `Rs ${(order.total_paise / 100).toFixed(2)} has been refunded for your order.`,
+      data: { type: 'order_status', order_id: order.id, status: 'refunded' },
+    });
     res.json({ ok: true, refunded_paise: order.total_paise });
   })
 );
@@ -1450,6 +1455,11 @@ router.post(
       note = `Refunded Rs ${(order.total_paise / 100).toFixed(2)}. ${note}`;
       await notify(order.customer_id, 'Refund issued 💸',
         `Rs ${(order.total_paise / 100).toFixed(2)} has been refunded for your order. ${note}`);
+      pushToUser(order.customer_id, {
+        title: 'Refund issued 💸',
+        body: `Rs ${(order.total_paise / 100).toFixed(2)} has been refunded for your order. ${note}`,
+        data: { type: 'order_status', order_id: order.id, status: 'refunded' },
+      });
     } else {
       // Reorder: clone the order fresh (no discount carried over) and let the
       // restaurant + rider flow pick it up as a new 'placed' order.
