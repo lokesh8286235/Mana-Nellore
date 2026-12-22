@@ -3828,6 +3828,26 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
       { suggestions: ['Veg under ₹200', 'Cheapest biryani'] });
   }
 
+  /* --- bored of a named dish, wants another: never that dish again --- */
+  if (/\b(bore|bored|boring)\b/.test(n + ' ' + raw.toLowerCase()) &&
+      /\b(inkoti|inkokati|another|something else|different|vere)\b/.test(n + ' ' + raw.toLowerCase()) &&
+      !explicitAdd) {
+    const tiredOf = [...new Set(flNegParse(s, raw).mentions.concat(flNegParse(s, q).mentions)
+      .map((m) => m.phrase.split(' ').pop()))];
+    if (tiredOf.length) {
+      const list = searchDishes(s, '', { veg: mem.veg, openOnly: true, sort: 'popular' })
+        .filter((d) => d.price_paise >= 5000 && !flRawOrGeneric(d) && !flDrinkOnly(d) &&
+          !tiredOf.some((w) => norm(d.name).split(' ').includes(w)))
+        .filter((d, i, a) => a.findIndex((x) => norm(x.name) === norm(d.name)) === i).slice(0, 3);
+      if (list.length)
+        return reply('Bore kottinda? ' + tiredOf[0] + ' vaddu, inkoti try cheyyandi. My pick: ' +
+          list[0].name + ' — ' + reasonFor(list[0], list) + '.' +
+          (list.length > 1 ? ' I kept ' + list.slice(1).map((d) => d.name).join(' and ') + ' under it.' : '') +
+          ' Spicy, crispy, or sweet? Nothing is added yet.',
+          { cards: cards(list), suggestions: ['Add the first one', 'Cheaper', 'Something else'] });
+    }
+  }
+
   /* --- comparisons: real facts, one clear pick, honest unknowns --- */
   let cmpParts = q.split(/\b(?:vs\.?|versus|leda)\b/i);
   if (cmpParts.length !== 2) {
@@ -3845,6 +3865,13 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
     let pair = [];
     if (cmpParts.length === 2) pair = cmpParts.map(findNamed).filter(Boolean);
     if (pair.length < 2 && shown.length >= 2) pair = shown.slice(0, 2);
+    if (pair.length < 2) {
+      const phrases = [...new Set(flNegParse(s, raw).mentions.concat(flNegParse(s, q).mentions)
+        .map((m) => m.phrase))];
+      const fromMentions = phrases.map((ph) => bestDishes(s, ph, {})[0]).filter(Boolean)
+        .filter((d, i, a) => a.findIndex((x) => x.id === d.id) === i);
+      if (fromMentions.length >= 2) pair = fromMentions.slice(0, 2);
+    }
     if (pair.length < 2) {
       const named = findNamed(q);
       if (named) pair = [named, ...shown.filter((d) => d.id !== named.id)].slice(0, 2);
