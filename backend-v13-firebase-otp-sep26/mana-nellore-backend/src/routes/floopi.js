@@ -213,6 +213,207 @@ function priceCap(q) {
 const vegOf = (q) => /\bnon[\s-]?veg\b/.test(norm(q)) ? false : (/\b(veg|vegetarian)\b/.test(norm(q)) ? true : null);
 const CHIPS = ['Cheapest item in the whole app', 'Veg under ₹200', 'Cheapest biryani', 'Why is there a delivery fee?', 'Where is my order?'];
 const reply = (text, extra) => Object.assign({ reply: text, cards: [], actions: [], suggestions: CHIPS.slice(0, 3) }, extra || {});
+/* ---------------- show first, cart only on explicit words (Lokesh,
+   2026-12-21, in his own words: "get me something spicy" must NOT add
+   to cart; only when the user says add / cart / order does Floopi add.
+   Show the dishes, ask "Cart lo add cheyyana?", and add the exact
+   shown dishes only when they say so.) Code has the last word over
+   both brains: any cart_add / cart_set / cart_offer / cart_choose
+   that arrives without explicit intent in the ORIGINAL message (or
+   its translation) is stripped, the cards stay, and she asks. ------ */
+function flExplicitCartIntent(original, translated, turns) {
+  const raw = String(original || '');
+  const t = ' ' + norm(translated || '') + ' ';
+  const o = ' ' + raw.toLowerCase().replace(/[’']/g, '') + ' ';
+  const both = t + o;
+  // A clear no wins over everything.
+  if (/\b(dont|do not|never)\s+(add|put|order|buy)\b/.test(both) ||
+      /\b(add|order)\s+(cheyyaku|cheyaku|cheyyoddu|cheyoddu|pettaku|pettoddu)\b/.test(o) ||
+      /\bcart\s*lo\s+(veyyaku|veyaku|pettaku|add\s*cheyyaku)\b/.test(o) ||
+      /(యాడ్|కార్ట్|ఆర్డర్)[^.!?]{0,24}(వద్దు|ఒద్దు|చేయకు|పెట్టకు|వేయకు)/.test(raw))
+    return false;
+  // Strong explicit: add / cart words, in any of the three languages.
+  const addExcl = /\badd\s+(an?\s+|the\s+|my\s+)?(address|favourite|favorite|notification|name|coupon|money|note|onion|garlic|coriander|chilli|chili|extra|less|more\s+spicy)\b/.test(both) &&
+    !/\bcart\b/.test(both);
+  if (!addExcl && (/\badd\b/.test(t) || /\badd\s+(chey|cheyyi|cheyyandi|cheyyava|cheyava|cheyyana)\b/.test(o) ||
+      /\bcart\s*lo\s+(add|veyyi|vey|vesey|veseyi|pettu|pettandi|pettandi|veseyandi)\b/.test(o) ||
+      /\b(put|add)\s+(it\s+|that\s+|this\s+|them\s+|these\s+|those\s+|all\s+)?(in|into|to)\s+(my\s+|the\s+)?cart\b/.test(t) ||
+      /\bteesuko\b|\bteesukondi\b|\bthisuko\b/.test(o) ||
+      /కార్ట్\s*లో\s*(వేయి|వెయ్యి|వేయండి|పెట్టు|పెట్టండి|యాడ్)/.test(raw) ||
+      /యాడ్\s*(చేయి|చెయ్యి|చేయండి|చెయ్యండి)/.test(raw) || /తీసుకో/.test(raw)))
+    return true;
+  // Order as a verb, never order as a thing being asked about.
+  if (/\b(where|track|tracking|status|cancel|how|when|refund)\b[^.!?]*\border\b/.test(t) ||
+      /\border\s+(status|cancel|history|tracking|details|number|id)\b/.test(t) ||
+      /\b(my|last|previous|group|scheduled)\s+order\b/.test(t) && !/\b(repeat|reorder|again)\b/.test(t) ||
+      /\bhow\s+(do|does|to|can)\b[^.!?]*\border\b/.test(t))
+    return false;
+  if (/^\s*order\b/.test(t) || /\b(please|can you|could you|want to|wanna|go ahead and)\s+order\b/.test(t) ||
+      /\border\s+(it|that|this|them|these|those|me|a|an|the|some|again|\d)/.test(t) ||
+      /\bplace\s+(an\s+|the\s+)?order\b/.test(t) ||
+      /\border\s+(chey|cheyyi|cheyyandi|pettu|petto|pettandi|pettukuntanu)\b/.test(o) ||
+      /ఆర్డర్\s*(పెట్టు|పెట్టండి|చేయి|చెయ్యి|చేయండి)/.test(raw) ||
+      /\bbuy\b/.test(t) && !/\bhow\b[^.!?]*\bbuy\b/.test(t) ||
+      /\b(repeat|reorder)\b/.test(t))
+    return true;
+  // Cart questions are not cart adds.
+  if (/\bcart\b/.test(both)) return false;
+  // Consent to her own question, or a pending choose/offer tap in words.
+  const last = (turns || [])[(turns || []).length - 1] || null;
+  const prevReply = String((last && last.reply) || '');
+  const prevAsked = /shall i add|add (it|that|these|them|all|\d+ dishes?) to your cart\?|cart lo add cheyyana/i.test(prevReply);
+  const pending = last && (last.actions || []).some((a) => a.type === 'cart_choose' || a.type === 'cart_offer');
+  const msg = norm(translated || original || '');
+  const consent = /^(yes|yeah|yep|yup|sure|ok|okay|fine|do it|go ahead|proceed|avunu|haan|ha|chey|cheyyi|cheyyandi|both|all|all of them|them|those|that one|this one|first one|second one|third one|fourth one|fifth one|last one)$/.test(msg) ||
+    /^(avunu|yes|ok|okay)\b/.test(o.trim());
+  if ((prevAsked || pending) && consent) return true;
+  // Cart mechanics on shown cards: quantity is the instruction.
+  const hasCards = (turns || []).some((x) => x.dishes && x.dishes.length);
+  if (hasCards && (/^(one more|another|another one|more|same again)$/.test(msg) ||
+      /^(make|change|set)\s+(it|that|this|them)\s+(to\s+)?\d+$/.test(msg) ||
+      /^\d{1,2}$/.test(msg)))
+    return true;
+  return false;
+}
+function flCartGuard(s, out, original, translated, turns) {
+  if (!out) return out;
+  const CART_ADD = ['cart_add', 'cart_set', 'cart_offer', 'cart_choose'];
+  const actions = out.actions || [];
+  const adds = actions.filter((a) => a && CART_ADD.includes(a.type));
+  const dishCards = (out.cards || []).filter((c) => c && c.type === 'dish');
+  const explicit = flExplicitCartIntent(original, translated, turns);
+  if (explicit) return out;
+  const askFor = (cards) => {
+    const many = cards.length > 1;
+    return { ask: many ? 'Shall I add these to your cart?' : 'Shall I add it to your cart?',
+      chip: many ? 'Add all to cart' : 'Add it to cart' };
+  };
+  const finishAsk = (cards) => {
+    if (!cards.length) return;
+    if (/shall i add|cart lo add cheyyana/i.test(String(out.reply || ''))) return;
+    const { ask, chip } = askFor(cards);
+    out.reply = String(out.reply || '').trim().replace(/\s+$/, '') + ' ' + ask;
+    const sug = (out.suggestions || []).filter((x) => norm(x) !== norm(chip));
+    out.suggestions = [chip].concat(sug).slice(0, 3);
+  };
+  if (!adds.length) {
+    // Show-only answers still ask, unless the reply is plainly not an
+    // offer (closed kitchen, removal, account confirm, order status).
+    const r = String(out.reply || '');
+    if (dishCards.length && !actions.some((a) => a && (a.type === 'confirm' || a.type === 'cart_remove' || a.type === 'cart_clear')) &&
+        !/\b(closed right now|not available|unavailable|nothing to remove|not in your cart|no calories|no protein listed|hasn.t listed|never certify)\b/i.test(r))
+      finishAsk(dishCards);
+    return out;
+  }
+  // Strip the add, keep the food on screen, say so honestly, ask.
+  const items = adds.flatMap((a) => (a.items || []).map((i) => ({ id: String(i.dish_id), qty: Math.max(1, Number(i.qty) || 1) })))
+    .concat(adds.flatMap((a) => (a.dish_ids || []).map((id) => ({ id: String(id), qty: Math.max(1, Number(a.qty) || 1) }))));
+  out.actions = actions.filter((a) => !(a && CART_ADD.includes(a.type)));
+  let cards = dishCards;
+  if (!cards.length && items.length) {
+    const seen = new Set();
+    cards = items.map((i) => s.dishes.find((d) => String(d.id) === i.id))
+      .filter((d) => d && !seen.has(d.id) && seen.add(d.id)).map((d) => dishCard(s, d));
+    out.cards = cards;
+  }
+  const total = items.reduce((sum, i) => {
+    const d = s.dishes.find((x) => String(x.id) === i.id);
+    return sum + (d ? d.price_paise * i.qty : 0);
+  }, 0);
+  const keep = String(out.reply || '').split(/(?<=[.!?])\s+/)
+    .filter((x) => x && !/ready in your cart|ready together|ready for you|in your cart now|i have (added|put)|added to (your )?cart|put it in your cart|nothing is ordered|check the (honest )?bill|tap place order|shall i (put|add)|you can raise it in the cart|goes straight in your cart|in the cart:/i.test(x))
+    .join(' ').trim();
+  out.reply = keep || (cards.length
+    ? 'Here you go: ' + cards.map((c) => c.name + ' ' + rs(c.price_paise) + ' at ' + c.restaurant_name).join(' · ') + '.'
+    : 'I have not added anything to your cart.');
+  if (items.length > 1 || (items[0] && items[0].qty > 1))
+    out.reply += ' Food total ' + rs(total) + '.';
+  out.reply += ' I have not added anything to your cart yet.';
+  finishAsk(cards);
+  return out;
+}
+
+/* "10 people, ₹1000, show me 10 dishes from one restaurant" (Lokesh):
+   code picks ONE real open kitchen and N real dishes inside the
+   budget, shows the true total, asks before any cart move. */
+function flShowManyIntent(s, q, original, explicit) {
+  const text = ' ' + norm(q) + ' ' + String(original || '').toLowerCase() + ' ';
+  const numWord = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+  const countM = text.match(/\b(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(dishes|items|plates|dish)\b/);
+  const peopleM = text.match(/\b(\d{1,2})\s*(people|persons|members|mandi|friends|guests)\b/);
+  const people = peopleM ? Number(peopleM[1]) : null;
+  const cap = priceCap(q) || (() => { const m = text.match(/\b(\d{3,6})\s*(lopu|lope|budget)\b/) ||
+    text.match(/\bbudget[^0-9]*(\d{3,6})\b/); return m ? Number(m[1]) * 100 : null; })();
+  const named = matchRestaurant(s, q);
+  const oneKitchen = /\b(one|single|same)\s+(restaurant|kitchen|hotel|place)\b/.test(text) ||
+    /\b(oka|okka|okate)\s+(restaurant|kitchen|hotel)\b/.test(text) || !!named;
+  let count = countM ? (numWord[countM[1]] || Number(countM[1])) : null;
+  if (!count && people && cap && oneKitchen) count = Math.min(10, people);
+  if (!count || count < 3 || !(oneKitchen || people || cap)) return null;
+  count = Math.min(10, count);
+  const veg = vegOf(q);
+  const ws = queryWords(q).filter((w) => menuVocab(s).has(w) &&
+    !(named && words(named.name).includes(w)));
+  const rawFood = (d) => /\b(onions?|tomatoes?|potatoes?|raw|vegetables? by)\b/i.test(d.name) ||
+    /ingredient/i.test(d.category || '');
+  const sideOnly = (d) => /^(water|roti|naan|plain rice|rice|papad|raita|salad)$/i.test(norm(d.name));
+  const kitchens = (named ? [named] : s.restaurants.filter((r) => openNow(r)))
+    .map((r) => {
+      let pool = s.dishes.filter((d) => d.restaurant_id === r.id && !rawFood(d) &&
+        (veg == null || d.veg === veg) &&
+        (!ws.length || searchDishes(s, ws.join(' '), { words: ws, restaurantId: r.id }).some((x) => x.id === d.id)));
+      const mains = pool.filter((d) => !sideOnly(d));
+      if (mains.length >= count) pool = mains;
+      pool.sort((a, b) => a.price_paise - b.price_paise || (b.ordered_count || 0) - (a.ordered_count || 0));
+      return { r, pool };
+    }).filter((k) => k.pool.length >= 3);
+  if (!kitchens.length)
+    return reply('I checked every open kitchen and I cannot honestly show ' + count +
+      ' real dishes from one kitchen for that — I will not invent a plan. Name a dish or loosen it a little and I will show real food.');
+  const pickFrom = (pool, budget) => {
+    // Cheapest diverse spread that fits: category variety first, then fill.
+    const picked = [], seenName = new Set(), catCount = {};
+    const tryAdd = (d) => {
+      const key = norm(d.name);
+      if (seenName.has(key)) return false;
+      const total = picked.reduce((x, p) => x + p.price_paise, 0) + d.price_paise;
+      if (budget && total > budget) return false;
+      picked.push(d); seenName.add(key);
+      catCount[d.category || ''] = (catCount[d.category || ''] || 0) + 1;
+      return true;
+    };
+    for (const d of pool) { if (picked.length >= count) break;
+      if ((catCount[d.category || ''] || 0) < 3) tryAdd(d); }
+    for (const d of pool) { if (picked.length >= count) break; tryAdd(d); }
+    return picked;
+  };
+  let best = null;
+  for (const k of kitchens) {
+    const picked = pickFrom(k.pool, cap);
+    const total = picked.reduce((x, d) => x + d.price_paise, 0);
+    const score = picked.length * 1000000 + picked.reduce((x, d) => x + (d.ordered_count || 0), 0);
+    if (!best || score > best.score) best = { r: k.r, picked, total, score };
+  }
+  const { r, picked, total } = best;
+  if (!picked.length)
+    return reply('Honestly, no real dish from one open kitchen fits inside ' + rs(cap) +
+      ' for that plan — I will not invent one. Raise the budget a little and I will show real dishes.');
+  const short = picked.length < count;
+  const lead = (people ? 'For ' + people + ' people' : 'Here you go') +
+    (cap ? ' inside ' + rs(cap) : '') + ': ' + picked.length + ' dishes from ' + r.name +
+    ' — food total ' + rs(total) + (cap ? ', ' + rs(cap - total) + ' left of the budget' : '') + '.' +
+    (short ? ' That is honestly how many fit' + (cap ? ' inside the budget' : '') +
+      ' from one kitchen right now; I will not pad it with invented food.' : '');
+  if (explicit)
+    return reply(lead + ' Ready in your cart — nothing is ordered yet, check the bill at checkout and tap Place order yourself.',
+      { cards: picked.map((d) => dishCard(s, d)),
+        actions: [{ type: 'cart_add', items: picked.map((d) => ({ dish_id: d.id, qty: 1, note: '' })) }],
+        suggestions: ['Cheaper', 'Veg under ₹200'] });
+  return reply(lead + ' I have not added anything to your cart yet.',
+    { cards: picked.map((d) => dishCard(s, d)),
+      suggestions: ['Add all to cart', 'Cheaper', 'Veg under ₹200'] });
+}
+
 
 /* ---------------- the tools (the full list — nothing else) ---------------- */
 function feesText(s) {
@@ -1767,7 +1968,7 @@ function followupIntent(s, q, user, history, cartCtx, turns) {
   }
 
   /* ---- both / all of them ---- */
-  if (/^(add |get |order |i want |take )?(both|all|all of them|all of it|everything|both of them|them all)(\s+(\d{1,6}|one|two|three|four|five|ten)( each)?|\s+each)?$/.test(t) ||
+  if (/^(add |get |order |i want |take )?(both|all|all of them|all of it|everything|both of them|them all|these|them|all dishes|all these)(\s+(\d{1,6}|one|two|three|four|five|ten)( each)?|\s+each)?(\s+(to|in|into)( my)? cart)?$/.test(t) ||
       /^(add|get)\s+(\d{1,6}|one|two|three|four|five|ten)\s+(each|of each|of both|of all)$/.test(t)) {
     if (!dishes.length) return noCards('Both of what? I have not shown you dishes yet in this chat.');
     const qty = qtyIn(t) || 1;
@@ -1847,7 +2048,7 @@ function followupIntent(s, q, user, history, cartCtx, turns) {
 
   /* ---- that one / it / same / this ---- */
   if (/^(add|get|order|put|take|i want|want|give me|bring)?\s*(\d{1,6}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)?\s*(of )?(it|that|this|them|those|that one|this one|the same|same|same one|that dish|this dish|it again|that again|same again)(\s+(in|into)( my)? cart|\s+again|\s+x?\s*(\d{1,6}))?$/.test(t) ||
-      /^(that one|this one|that|this|it|same|same one|add it|add that|add this)$/.test(t)) {
+      /^(that one|this one|that|this|it|same|same one|add it|add that|add this|add it to cart|add that to cart)$/.test(t)) {
     const qty = qtyIn(t) || pendingQty || 1;
     if (/\bsame\b/.test(t) && justAdded && !qtyIn(t)) {
       const items = justAdded.items.map((i) => ({ d: s.dishes.find((x) => String(x.id) === String(i.dish_id)), qty: i.qty, note: i.note }))
@@ -1886,6 +2087,18 @@ function followupIntent(s, q, user, history, cartCtx, turns) {
     return want(pool, pendingQty || 1, pendingMode, pendingChoose && pendingChoose.note);
   }
 
+  /* ---- Tanglish explicit add, if translation ever misses it ---- */
+  if (/^(anni\s+)?(cart lo (veyyi|vey|vesey|pettu)|add (chey|cheyyi|cheyyandi)|order (pettu|petto))$/.test(t)) {
+    if (!pool.length) return noCards('Add what?');
+    const all = /^anni\b/.test(t) || /add (these|them|all|\d+ dishes?) to your cart\?/i.test((last && last.reply) || '');
+    if (all && pool.length > 1) {
+      const live = pool.filter(open);
+      if (live.length) return addReply(live.map((d) => ({ d, qty: 1 })));
+      return closedReply(pool[0], []);
+    }
+    return want(pool, pendingQty || 1, pendingMode, pendingChoose && pendingChoose.note);
+  }
+
   /* ---- yes / ok / do it ---- */
   if (/^(yes|yeah|yep|yup|sure|do it|go ahead|proceed|confirm|yes do it|yes add|add please|go|done|haan|ha)$/.test(t) || softOk) {
     if (confirm)
@@ -1909,6 +2122,11 @@ function followupIntent(s, q, user, history, cartCtx, turns) {
         return reply('Okay. Shall I put 1 × ' + d.name + ' from ' + kitchen(d) + ' (' + rs(d.price_paise) + ') in your cart?',
           { cards: [dishCard(s, d)], actions: [{ type: 'cart_offer', label: 'Add 1 × ' + d.name, items: [{ dish_id: d.id, qty: 1 }] }] });
       return addReply([{ d, qty: 1 }]);
+    }
+    if (lastDishes.length > 1 && /add (these|them|all|\d+ dishes?) to your cart\?/i.test(last.reply || '')) {
+      const live = lastDishes.filter(open);
+      if (live.length) return addReply(live.map((d) => ({ d, qty: 1 })));
+      return closedReply(lastDishes[0], []);
     }
     if (lastDishes.length > 1) return chooseReply(lastDishes, 1, 'add', '', 'Yes — which one? ');
     if (last && last.rests.length)
@@ -2291,7 +2509,7 @@ const TOOLS = [
     parameters: { type: 'object', properties: {} } } },
   { type: 'function', function: { name: 'my_taste', description: 'Signed-in customer own taste from real past orders: favourite dishes and kitchens, veg share, typical spend. Use before personal recommendations.',
     parameters: { type: 'object', properties: {} } } },
-  { type: 'function', function: { name: 'find_items', description: 'Several items together. One entry per item, query = CLEAN dish words only, never filler: "I need water bottle and roti and dont forget to add dosa" = water bottle, roti, dosa. Typos corrected (biriyani=biryani, chiken=chicken), qty from 2/two/x4/a couple/for 2 people, notes like less spicy or no onion in note, never as an item. ready_cart true when they want/need/add/order it — code puts it in the cart in this same call. Code prefers one kitchen, otherwise groups kitchens honestly. ALWAYS this for multi-item, never one combined search.',
+  { type: 'function', function: { name: 'find_items', description: 'Several items together. One entry per item, query = CLEAN dish words only, never filler: "I need water bottle and roti and dont forget to add dosa" = water bottle, roti, dosa. Typos corrected (biriyani=biryani, chiken=chicken), qty from 2/two/x4/a couple/for 2 people, notes like less spicy or no onion in note, never as an item. ready_cart true ONLY when they explicitly said add/cart/order/buy — want, need, get, craving or show is NOT permission: show cards and ask shall I add these to your cart. Code strips any cart move without explicit words. Code prefers one kitchen, otherwise groups kitchens honestly. ALWAYS this for multi-item, never one combined search.',
     parameters: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { query: { type: 'string' }, qty: { type: 'number' }, note: { type: 'string' } }, required: ['query'] } }, ready_cart: { type: 'boolean' }, budget_rupees: { type: 'number', description: 'total food budget if the user gave one, e.g. under 1000' } }, required: ['items'] } } },
   { type: 'function', function: { name: 'my_account', description: 'Signed-in own profile name, saved addresses with ids, favourites, coupons, notification settings, referral. Use before any account change.',
     parameters: { type: 'object', properties: {} } } },
@@ -2306,7 +2524,7 @@ const TOOLS = [
     parameters: { type: 'object', properties: { action: { type: 'string', enum: ['clear','remove'] }, dish_ids: { type: 'array', items: { type: 'string' } } }, required: ['action'] } } },
   { type: 'function', function: { name: 'scheduled_order', description: 'The user wants food ordered at a future time, or asks what is scheduled, or to cancel a scheduled order, or accepts a new scheduled price. Code parses the Nellore time, real dish, kitchen, saved address and estimate, and shows ONE confirm card. You never compute a time or a total. Call with no arguments; the exact user sentence is used.',
     parameters: { type: 'object', properties: {} } } },
-  { type: 'function', function: { name: 'cart_ready', description: 'Put dishes in cart by dish_id from tool results. NEVER places an order. Only when user asked to order/add, and the kitchen choice is clear.',
+  { type: 'function', function: { name: 'cart_ready', description: 'Put dishes in cart by dish_id from tool results. NEVER places an order. Only when user explicitly said add/cart/order/buy, and the kitchen choice is clear. Want/get/show/craving is never permission.',
     parameters: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { dish_id: { type: 'string' }, qty: { type: 'number' }, note: { type: 'string' } }, required: ['dish_id'] } } }, required: ['items'] } } }
 ];
 const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery built only for Nellore. ALWAYS answer in plain English, whatever language the earlier chat used: the customer message reaching you is already English, and a separate layer speaks Tanglish when the customer asked in Telugu. Never mix Tanglish words into your English. Keep dish and restaurant names, numbers and ₹ amounts exactly. ' +
@@ -2315,7 +2533,7 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
   'THINK IN STEPS, but be decisive: at most four tool calls, then answer with what you have.  For a hard ask, call tools in sequence: taste first if personal, then search or plan, then fees if money matters, then cart only if asked. Compare real options and give ONE clear recommendation with the reason, not a dump. ' +
   'TRUTH RULES. Never state a dish, price, fee, rating, time, nutrition or order fact unless a tool returned it now. Never do money maths yourself: quote tool totals exactly, and say the exact bill comes at checkout. Tool empty = not on Floop, say so and offer the closest real thing. ' +
   'Never add a filter the user did not ask for. Cheapest in the whole app means query empty and diet any. Closed kitchens and missing hours plainly. Zero ratings is not highly rated. Nutrition only if a tool shows it; allergens never certified. ' +
-  'READ PEOPLE, NOT STRINGS. Filler (dont forget, please, also, pls, I am hungry), typos, lists with no verb ("water bottle roti dosa") and notes (less spicy, no onion) are normal: extract clean items, quantities and notes. Several items = find_items with ready_cart true when they want/need/add/order/get them; never ask would-you-like. Two kitchens is fine: say each has its own cart and bill, never promise a delivery fee or on-the-way saving before checkout. Never say backend. Plans cheapest first. ' +
+  'READ PEOPLE, NOT STRINGS. Filler (dont forget, please, also, pls, I am hungry), typos, lists with no verb ("water bottle roti dosa") and notes (less spicy, no onion) are normal: extract clean items, quantities and notes. CART RULE (Lokesh): never add to cart unless the user explicitly said add/cart/order/buy. Want, need, get me, craving, show me = show real cards only, then ask Shall I add it to your cart. Several items = find_items, ready_cart true only on those explicit words. Two kitchens is fine: say each has its own cart and bill, never promise a delivery fee or on-the-way saving before checkout. Never say backend. Plans cheapest first. ' +
   'INTENT FIRST. Address, name, notifications, favourites, cart, orders and support are account asks, NEVER dish or restaurant searches. "Update my delivery address" = my_account, show saved addresses, ask for the new one. "Update my address to Lakshmi Sai Nagar" = that area is theirs, ask house/flat, street and landmark, then propose_change next turn using the conversation. A place name in an address ask is never the restaurant sitting there. ' +
   'MEMORY. Use the conversation: "the second one", "cheaper than that", "same kitchen", "make it two" refer to what was just shown. If truly unclear, ask one short question. ' +
   'ORDERING. You cannot place an immediate order, pay, discount, cancel a placed order or refund. You get a cart ready; the user taps Place order himself. ONE exception, scheduled orders: food at a future time, what is scheduled, cancelling a schedule, or accepting a scheduled price = the scheduled_order tool, always. Code owns the time and money and the user pre-confirms one exact card; at that minute Floop rechecks open, available and price, and only then orders cash on delivery, or does not order and tells them. One-time only, no daily repeats yet, up to 7 days ahead. If several kitchens match an order, show the real choices and ask, never silently pick, unless the user named the kitchen or said cheapest. A spicy note is a kitchen note, not a promise. ' +
@@ -3178,6 +3396,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] code intent:', e.message); }
   }
+  if (!out && !gated) {
+    try { const many = flShowManyIntent(s, q, qRaw, flExplicitCartIntent(qRaw, q, turns));
+      if (many) out = Object.assign(many, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] show-many:', e.message); }
+  }
   /* Quantity honesty: 10000 is not 1, 0 is not 1, -5 is not 5.
      All three happened live in the bug hunt. */
   if (!out && !gated) {
@@ -3274,6 +3497,9 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       } else if (cf.kind !== 'notify_open' && cf.kind !== 'support_ticket') out.cards = [];
       out.actions = (out.actions || []).filter((a) => a.type === 'confirm' || a.type === 'link');
     } }
+  /* Lokesh's cart rule, code-enforced over both brains: show first,
+     ask, add only on explicit add/cart/order words. */
+  flCartGuard(s, out, qRaw, q, turns);
   if (out.reply) out.reply = String(out.reply).replace(/[\u00a0\u202f\u2009]/g, ' '); // model narrow spaces looked like TapConfirmon (b1037)
   if (out.reply) out.reply = out.reply
     .replace(/\s*\(?[0-9a-f]{8}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{12}\)?/gi, '')
@@ -3295,6 +3521,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     out = det ? Object.assign(det, { brain: 'deterministic' })
       : Object.assign(reply('I have not changed your cart. Tell me a dish, a budget, or say “cheaper” and I will show real options.'), { brain: 'deterministic' });
   }
+  flCartGuard(s, out, qRaw, q, turns); // a fallback answer obeys the same rule
   { const adds = (out.actions || []).filter((a) => a && (a.type === 'cart_add' || a.type === 'cart_set'))
       .flatMap((a) => a.items || []).map((i) => String(i.dish_id));
     if (adds.length) { // the cards under "ready" are the food that is ready, nothing else
@@ -3866,4 +4093,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply };
