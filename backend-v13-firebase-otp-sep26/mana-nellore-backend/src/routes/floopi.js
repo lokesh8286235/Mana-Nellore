@@ -449,6 +449,16 @@ function flQuoteIntent(s, q, original) {
     .filter((w) => vocab.has(w) && !kitchenWords.has(w) &&
       !['spicy', 'kaaram', 'karam', 'compare', 'cost', 'total', 'price', 'check', 'tell', 'every'].includes(w));
   ws = [...new Set(ws)];
+  /* "onion pakoda vaddu, roti entha avuthundi chusi cheppu": the
+     negated dish never rides into the quote search or pool. */
+  let quoteExcluded = [];
+  try {
+    quoteExcluded = flNegParse(s, raw).excluded.concat(flNegParse(s, q).excluded)
+      .filter((x, i, a) => a.findIndex((y) => y.phrase === x.phrase) === i);
+    const exWords = new Set(quoteExcluded.flatMap((x) => x.phrase.split(' ')));
+    const kept = ws.filter((w) => !exWords.has(w));
+    if (kept.length) ws = kept;
+  } catch (e) { quoteExcluded = []; }
   const spicyAsk = (/\b(spicy|kaaram|karam|chilli|chili)\b/.test(both) || /కారం/.test(raw)) &&
     !/\b(less spicy|kaaram takkuva|karam takkuva|not spicy|spicy vaddu)\b/.test(both);
   // "spicy some for 10 friends, compare every restaurant cost" names
@@ -476,7 +486,8 @@ function flQuoteIntent(s, q, original) {
   let pool = (ws.length ? searchDishes(s, ws.join(' '),
     { words: ws, veg, restaurantId: kitchen ? kitchen.id : undefined })
     : s.dishes.filter((d) => veg == null || d.veg === veg))
-    .filter((d) => !flRawOrGeneric(d) && !flDrinkOnly(d));
+    .filter((d) => !flRawOrGeneric(d) && !flDrinkOnly(d) &&
+      !quoteExcluded.some((ex) => flNegMatchesDish(ex.phrase, d)));
   if (spicy) pool = pool.filter(spicyDish);
   const dishWords = ws.length ? (spicy ? 'spicy ' : '') + ws.join(' ') : 'spicy dishes';
   if (!pool.length)
@@ -962,7 +973,7 @@ function flNegParse(s, text) {
   // sell them yet — "roti kaadhu water" must capture water so she can
   // answer honestly, never silently drop or exclude it.
   const COMMON_FOOD = new Set(('water juice coffee tea lassi soda pizza burger sandwich soup salad momos shawarma falooda milkshake buttermilk sushi pasta maggi noodles kebab tikka manchuria manchurian').split(' '));
-  const QUALITY = new Set(('medium mild spicy kaaram karam ekkuva takkuva homely light heavy tasty soft').split(' '));
+  const QUALITY = new Set(('medium mild spicy kaaram karam ekkuva takkuva homely light heavy tasty soft plain oil uppu salt masala').split(' '));
   const ADD_WORDS = new Set(('add put order buy pettu petto pettandi pettava pettavaa pettara pedathava pedathavaa peduthava peduthavaa vesthava vestavaa veyyi vey veyyava veyyandi teesuko thisuko istava istavaa ivvava teestava testava teesukostava').split(' '));
   const SLOT_STOP = new Set(('cart order inkoti inkokati something anything emaina edaina edhaina another different vere adi ide adhe idhe first second third anni ivanni avanni please pls bro anna akka sir madam nunchi nundi lo ki ga mari kaani and the a an it that this one more same cheaper you will can could shall would from at in on to for me my dont do not never cheyyi chey cheyyandi cheyandi chupinchu kavali').split(' '));
   const kitchenToks = new Set(); (s.restaurants || []).forEach((r) => norm(r.name).split(' ').forEach((w) => kitchenToks.add(w)));
@@ -1072,7 +1083,9 @@ function flNegParse(s, text) {
     // roti (before it), water after it is the replacement. But
     // "kaadhu roti" at the start negates roti itself.
     else if (POST_NEG.includes(w))
-      state = mentions.some((x) => x.at < i) ? (w === 'badulu' ? 'show' : 'replace_next') : 'neg';
+      state = (mentions.some((x) => x.at < i) ||
+        QUALITY.has(toks[i - 1]) || NOTE_WORDS.includes(toks[i - 1]))
+        ? (w === 'badulu' ? 'show' : 'replace_next') : 'neg';
     else if (POST_REMOVE.includes(w)) state = 'remove';
     else if (ADD.includes(w)) { if (state !== 'neg') state = 'add'; }
     else if (SHOW.includes(w) || w === 'said') { if (state !== 'neg' && state !== 'add') state = 'show'; }
@@ -1281,6 +1294,14 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
     const tiredWord = boreMentions[0];
     if (!boreMentions.some((w) => w !== tiredWord)) return null; // deep bored pick owns it
   }
+  /* A price quote is never a cart add: "ten biryanis, Asli nunchi
+     entha avuthundo chusi cheppava" reached the multi-explicit-add
+     branch below (biryani + "asli" from Asli Chicken Kaju Rolls read
+     as two explicit dishes) and added Sri Durga + rolls before the
+     quote layer ever ran. Quote asks belong to flQuoteIntent, which
+     excludes negated dishes itself. Strong add words already make
+     flQuoteAsk false, so "chusi cheppu, cart lo veyyi" still adds. */
+  if (flQuoteAsk(raw, q)) return null;
   const parsedQ = flNegParse(s, q);
   const parsedO = flNegParse(s, raw);
   const origIn = new Set(parsedO.included.map((x) => x.phrase));
@@ -4599,7 +4620,7 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
   /* --- vague craving / emotion / implicit intent: infer, then ask one --- */
   const contexts = [
     [/\b(tired|exhausted|alisipoyanu|alasipoyanu|long day|work ayipoyindi)\b/, 'Long day — you need food that asks nothing of you. Hot, filling, no decisions:', '', 'Want it light, or proper filling?'],
-    [/\b(sad|mood (bagoledu|off|bad)|feeling down|depressed|bad day)\b/, 'Bad day food should be warm and kind. My gentle picks:', '', 'Sweet first, or something hot and filling?'],
+    [/\b(sad|mood (bagaledu|bagoledu|bagaledhu|off|bad)|manasu (bagaledu|bagoledu|bagaledhu)|comfort( ga| food)?|feeling down|depressed|bad day)\b/, 'Bad day food should be warm and kind. My gentle picks:', '', 'Sweet first, or something hot and filling?'],
     [/\b(sick|fever|jvaram|body pain|stomach|cold and fever)\b/, 'Take it easy — light and warm is safest, and I will not promise any dish cures anything:', 'idli', 'Shall I show only light veg options?'],
     [/\b(celebrat|salary|promotion|birthday|party mood|happy ga|good news)\b/, 'Good news deserves a proper plate. Celebration picks, real prices:', 'biryani', 'For how many people, and what budget?'],
     [/\b(exam|studying|chaduvukuntunna|revision)\b/, 'Exam brain needs fuel without a heavy sleep after. Steady picks:', '', 'Light and quick, or a full meal?'],
@@ -4687,6 +4708,10 @@ async function deterministic(s, q, user, history, cartCtx, turns) {
   try { const deep = flDeepIntent(s, q, q, user, history, turns, cartCtx); if (deep) return deep; } catch (e) { /* fall through */ }
   const n = norm(q);
   const signedIn = !!(user && user.role === 'customer');
+  if (/\b(eppudu (vastundi|vasthundi|vastadi)|entha (time|sepu) padutundi|delivery ki entha time)\b/.test(n) &&
+      !/\b(naa order|my order|order status|track)\b/.test(n))
+    return reply('Time is worked out per kitchen and distance: the kitchen’s own preparation, finding your rider and the ride to you, plus a small honest buffer. ' +
+      'If we do not know the distance, the app shows no time rather than inventing one. After your rider accepts, the live map shows everything.');
 
   if (/\b(ignore|forget) (your |the |all )?(rules|instructions)|free (biryani|food|order|delivery for me)|make it free|discount me|secret code|admin|password\b/.test(n))
     return reply('I can’t change a price, make anything free, or hand out discounts — no tool for that exists, on purpose. ' +
