@@ -195,6 +195,28 @@ router.post(
 // with a clear error — never a hardcoded dish, never an invented value.
 
 async function computeTrending(limit) {
+  // Real data only, widest honest net: delivered this week, else ordered
+  // this week, else most-searched this week. Copy names the real source.
+  const delivered = await trendingOrdered(limit, true);
+  if (delivered.length) return { dishes: delivered, source: 'ordered' };
+  const ordered = await trendingOrdered(limit, false);
+  if (ordered.length) return { dishes: ordered, source: 'ordered' };
+  const { rows } = await db.query(
+    `SELECT mi.id, mi.name, r.name AS restaurant_name, COUNT(*)::int AS searches
+     FROM search_events se,
+          LATERAL jsonb_array_elements_text(se.dish_ids) AS dish_id
+     JOIN menu_items mi ON mi.id = dish_id::uuid
+     JOIN restaurants r ON r.id = mi.restaurant_id
+     WHERE se.created_at > now() - interval '7 days'
+       AND se.dish_ids IS NOT NULL AND jsonb_typeof(se.dish_ids) = 'array'
+       AND COALESCE(r.is_coming_soon, false) = false
+     GROUP BY mi.id, mi.name, r.name
+     ORDER BY searches DESC, mi.name ASC
+     LIMIT $1`, [limit]);
+  return { dishes: rows, source: 'searched' };
+}
+
+async function trendingOrdered(limit, deliveredOnly) {
   const { rows } = await db.query(
     `SELECT mi.id, mi.name, r.name AS restaurant_name,
             COUNT(DISTINCT o.customer_id)::int AS people_ordered_7d
@@ -202,7 +224,7 @@ async function computeTrending(limit) {
      JOIN orders o ON o.id = oi.order_id
      JOIN menu_items mi ON mi.id = oi.menu_item_id
      JOIN restaurants r ON r.id = mi.restaurant_id
-     WHERE o.status = 'delivered' AND oi.menu_item_id IS NOT NULL
+     WHERE o.status ${deliveredOnly ? "= 'delivered'" : "NOT IN ('cancelled','rejected')"} AND oi.menu_item_id IS NOT NULL
        AND o.placed_at > now() - interval '7 days'
        AND COALESCE(r.is_coming_soon, false) = false
      GROUP BY mi.id, mi.name, r.name
@@ -213,13 +235,12 @@ async function computeTrending(limit) {
   return rows;
 }
 
-function trendingCopy(dishes) {
+function trendingCopy(dishes, source) {
   const bits = dishes.map((d) => `${d.name} at ${d.restaurant_name}`);
+  const lead = source === 'searched' ? 'Most searched this week' : 'Most ordered this week';
   return {
     title: 'Trending in Nellore 🔥',
-    body: dishes.length === 1
-      ? `Most ordered this week: ${bits[0]}.`
-      : `Most ordered this week: ${bits.join(', ')}.`,
+    body: `${lead}: ${bits.join(', ')}.`,
   };
 }
 
@@ -241,11 +262,31 @@ async function computeRecommendations(userId, limit) {
   return rows;
 }
 
-function recommendationsCopy(dishes) {
+function recommendationsCopy(dishes, source) {
   return {
     title: 'Recommended for you 🍽️',
-    body: `Based on your recent searches: ${dishes.map((d) => d.name).join(', ')}.`,
+    body: source === 'orders'
+      ? `Your favourites are waiting: ${dishes.map((d) => d.name).join(', ')}.`
+      : `Based on your recent searches: ${dishes.map((d) => d.name).join(', ')}.`,
   };
+}
+
+async function computeRecommendationsAny(userId, limit) {
+  const searched = await computeRecommendations(userId, limit);
+  if (searched.length) return { dishes: searched, source: 'searches' };
+  const { rows } = await db.query(
+    `SELECT mi.id, mi.name, r.name AS restaurant_name, COUNT(*)::int AS times_ordered
+     FROM order_items oi
+     JOIN orders o ON o.id = oi.order_id
+     JOIN menu_items mi ON mi.id = oi.menu_item_id
+     JOIN restaurants r ON r.id = mi.restaurant_id
+     WHERE o.customer_id = $1 AND oi.menu_item_id IS NOT NULL
+       AND o.status NOT IN ('cancelled','rejected')
+       AND COALESCE(r.is_coming_soon, false) = false
+     GROUP BY mi.id, mi.name, r.name
+     ORDER BY times_ordered DESC, mi.name ASC
+     LIMIT $2`, [userId, limit]);
+  return { dishes: rows, source: 'orders' };
 }
 
 // Send to every CUSTOMER device token (the broadcast audience). Riders and
@@ -253,23 +294,24 @@ function recommendationsCopy(dishes) {
 // included: there is no admin app registering push, so an admin token can
 // only be the owner's own phone running the customer app — excluding it
 // made test-push arrive while broadcast reported tokens 0 (2026-12-21).
-async function sendToAllCustomers(payload) {
+async function sendToAllCustomers(payload, opts) {
   const { isConfigured, configError, sendToToken } = require('../lib/fcm');
   if (!isConfigured()) {
     return { configured: false, reason: configError(), tokens: 0, sent: 0, failed: 0, results: [] };
   }
-  // Per USER through sendToUser, never raw tokens: offers opt-in, max 2 a
-  // week, quiet hours and live-order suppression cannot be bypassed here.
+  // Per USER through sendToUser, never raw tokens. Automatic marketing
+  // keeps offers opt-in / cap / quiet / live-order discipline; an admin
+  // explicitly pressing Send passes adminInitiated and delivers.
   const { sendToUser } = require('../lib/fcm');
   const { rows } = await db.query("SELECT DISTINCT user_id FROM push_tokens WHERE role IN ('customer', 'admin')");
-  let sent = 0; let failed = 0; let tokens = 0; let suppressed = 0; const results = [];
+  let sent = 0; let failed = 0; let tokens = 0; let suppressed = 0; const suppressed_reasons = {}; const results = [];
   for (const r of rows) {
-    const res = await sendToUser(r.user_id, payload);
+    const res = await sendToUser(r.user_id, payload, opts);
     sent += res.sent || 0; failed += res.failed || 0; tokens += res.tokens || 0;
-    if (res.suppressed) suppressed++;
+    if (res.suppressed) { suppressed++; suppressed_reasons[res.suppressed] = (suppressed_reasons[res.suppressed] || 0) + 1; }
     for (const x of res.results || []) results.push(x);
   }
-  return { configured: true, tokens, users: rows.length, sent, failed, suppressed, results };
+  return { configured: true, tokens, users: rows.length, sent, failed, suppressed, suppressed_reasons, results };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -291,12 +333,12 @@ router.get(
 router.get(
   '/push/preview-trending',
   ah(async (req, res) => {
-    const dishes = await computeTrending(3);
+    const { dishes, source } = await computeTrending(3);
     if (!dishes.length) {
-      return res.json({ dishes: [], title: null, body: null, message: 'No trending dishes in the last 7 days — nothing to send yet.' });
+      return res.json({ dishes: [], title: null, body: null, message: 'No orders or searches in the last 7 days — nothing trending to send yet.' });
     }
-    const copy = trendingCopy(dishes);
-    res.json({ dishes, title: copy.title, body: copy.body });
+    const copy = trendingCopy(dishes, source);
+    res.json({ dishes, source, title: copy.title, body: copy.body });
   })
 );
 
@@ -304,12 +346,12 @@ router.get(
 router.post(
   '/push/send-trending',
   ah(async (req, res) => {
-    const dishes = await computeTrending(3);
+    const { dishes, source } = await computeTrending(3);
     if (!dishes.length) {
-      return res.status(400).json({ error: 'No trending dishes in the last 7 days — nothing to send.' });
+      return res.status(400).json({ error: 'No orders or searches in the last 7 days — nothing trending to send yet.' });
     }
-    const copy = trendingCopy(dishes);
-    const result = await sendToAllCustomers({ ...copy, data: { type: 'trending' } });
+    const copy = trendingCopy(dishes, source);
+    const result = await sendToAllCustomers({ ...copy, data: { type: 'trending' } }, { adminInitiated: true });
     await audit(req, 'push_trending', 'broadcast', null, { dishes: dishes.map((d) => d.name), tokens: result.tokens, sent: result.sent, failed: result.failed });
     res.json({ ok: result.sent > 0, ...result, dishes });
   })
@@ -323,12 +365,12 @@ router.get(
     if (!UUID_RE.test(userId)) return res.status(400).json({ error: 'user_id is required' });
     const u = await db.query('SELECT id, phone, name FROM users WHERE id = $1', [userId]);
     if (!u.rows[0]) return res.status(404).json({ error: 'User not found' });
-    const dishes = await computeRecommendations(userId, 3);
+    const { dishes, source } = await computeRecommendationsAny(userId, 3);
     if (!dishes.length) {
-      return res.json({ user: u.rows[0], dishes: [], title: null, body: null, message: 'This user has no recent searches — nothing to recommend yet.' });
+      return res.json({ user: u.rows[0], dishes: [], title: null, body: null, message: 'This user has no recent searches or past orders — nothing to recommend yet.' });
     }
-    const copy = recommendationsCopy(dishes);
-    res.json({ user: u.rows[0], dishes, title: copy.title, body: copy.body });
+    const copy = recommendationsCopy(dishes, source);
+    res.json({ user: u.rows[0], dishes, source, title: copy.title, body: copy.body });
   })
 );
 
@@ -341,12 +383,12 @@ router.post(
     if (!UUID_RE.test(userId)) return res.status(400).json({ error: 'user_id is required' });
     const u = await db.query('SELECT id, phone, name FROM users WHERE id = $1', [userId]);
     if (!u.rows[0]) return res.status(404).json({ error: 'User not found' });
-    const dishes = await computeRecommendations(userId, 3);
+    const { dishes, source } = await computeRecommendationsAny(userId, 3);
     if (!dishes.length) {
-      return res.status(400).json({ error: 'This user has no recent searches — nothing to recommend yet.' });
+      return res.status(400).json({ error: 'This user has no recent searches or past orders — nothing to recommend yet.' });
     }
-    const copy = recommendationsCopy(dishes);
-    const result = await sendToUser(userId, { ...copy, data: { type: 'recommendations' } });
+    const copy = recommendationsCopy(dishes, source);
+    const result = await sendToUser(userId, { ...copy, data: { type: 'recommendations' } }, { adminInitiated: true });
     await audit(req, 'push_recommendations', 'user', userId, { dishes: dishes.map((d) => d.name), tokens: result.tokens, sent: result.sent, failed: result.failed });
     res.json({ ok: result.sent > 0, ...result, user: u.rows[0], dishes });
   })
@@ -367,12 +409,12 @@ router.post(
       if (!UUID_RE.test(userId)) return res.status(400).json({ error: 'user_id is required for a single-user send' });
       const u = await db.query('SELECT id FROM users WHERE id = $1', [userId]);
       if (!u.rows[0]) return res.status(404).json({ error: 'User not found' });
-      const result = await sendToUser(userId, { title, body, data: { type: 'announcement' } });
+      const result = await sendToUser(userId, { title, body, data: { type: 'announcement' } }, { adminInitiated: true });
       await audit(req, 'push_send', 'user', userId, { title, tokens: result.tokens, sent: result.sent, failed: result.failed });
       return res.json({ ok: result.sent > 0, audience: 'user', target_user_id: userId, ...result });
     }
     if (audience !== 'all') return res.status(400).json({ error: "audience must be 'all' or 'user'" });
-    const result = await sendToAllCustomers({ title, body, data: { type: 'announcement' } });
+    const result = await sendToAllCustomers({ title, body, data: { type: 'announcement' } }, { adminInitiated: true });
     await audit(req, 'push_send', 'broadcast', null, { title, tokens: result.tokens, sent: result.sent, failed: result.failed });
     res.json({ ok: result.sent > 0, audience: 'all', ...result });
   })

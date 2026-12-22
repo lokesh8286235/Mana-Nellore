@@ -11,9 +11,15 @@ const SOUND_STATUSES = ['accepted', 'almost_here', 'delivered', 'cancelled', 're
 const TERMINAL = ['delivered', 'cancelled', 'rejected'];
 const LIVE_STATUSES = ['placed','scheduled','accepted','preparing','ready','rider_assigned','at_kitchen','rider_cancelled','picked_up','on_way','almost_here'];
 
-function categoryFor(data) {
+function categoryFor(data, opts) {
   const d = data || {}; const t = String(d.type || '');
   if (t === 'order_status') return 'order';
+  // Admin explicitly pressing Send (trending / recommendations / broadcast)
+  // is announcement-class and must deliver (2026-12-22: Lokesh sent both
+  // from admin and they silently suppressed under the offers gate).
+  // AUTOMATIC marketing (no adminInitiated flag) keeps full discipline:
+  // opt-in, quiet hours, weekly cap, live-order suppression.
+  if (opts && opts.adminInitiated && MARKETING.includes(t)) return 'general';
   if (MARKETING.includes(t)) return 'offers';
   if (t === 'restaurant_open') return 'restaurant_open';
   if (t === 'scratch_ready' || t === 'coupon_scratch' || t === 'reward') return 'rewards';
@@ -21,10 +27,10 @@ function categoryFor(data) {
   if (t === 'new_order' || t === 'rider_offer') return 'work';
   return 'general';
 }
-function policyFor(payload) {
+function policyFor(payload, opts) {
   const d = (payload && payload.data) || {};
   const type = String(d.type || ''); const status = String(d.status || '');
-  const category = categoryFor(d);
+  const category = categoryFor(d, opts);
   const orderId = d.order_id ? String(d.order_id) : '';
   const pickupReady = status === 'ready' && String(d.order_type || '') === 'pickup';
   let sound = true, channel = CHANNELS.general, silentLive = false;

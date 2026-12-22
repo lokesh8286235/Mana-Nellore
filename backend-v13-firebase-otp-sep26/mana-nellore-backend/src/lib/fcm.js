@@ -154,8 +154,8 @@ function cleanDataOf(payload, pol) {
   out.sound = pol.sound ? '1' : '0';
   return out;
 }
-function fcmMessages(token, payload) {
-  const pol = policyFor(payload);
+function fcmMessages(token, payload, opts) {
+  const pol = policyFor(payload, opts);
   const data = cleanDataOf(payload, pol);
   const alert = {
     token,
@@ -167,6 +167,7 @@ function fcmMessages(token, payload) {
       ttl: pol.category === 'offers' ? '86400s' : '3600s',
       notification: {
         channel_id: pol.channel,
+        icon: 'ic_floop_notif', // white chef-hat silhouette in the app res (Android small-icon rule)
         ...(pol.tag ? { tag: pol.tag } : {}),
         color: '#F4510B',
         default_sound: pol.sound,
@@ -225,7 +226,7 @@ async function sendOneMessage(access, token, message) {
 }
 
 // ---- single-token send (awaited; returns a plain result, never throws) ----
-async function sendToToken(token, payload) {
+async function sendToToken(token, payload, opts) {
   const sa = loadServiceAccount();
   if (sa.error) return { ok: false, skipped: true, reason: sa.error };
   let access;
@@ -233,7 +234,7 @@ async function sendToToken(token, payload) {
   catch (e) { console.error('[fcm] access token failed:', e.message); return { ok: false, error: e.message }; }
   if (!access) return { ok: false, skipped: true, reason: 'no access token' };
   let last = { ok: false, error: 'no message' };
-  for (const m of fcmMessages(token, payload)) {
+  for (const m of fcmMessages(token, payload, opts)) {
     last = await sendOneMessage(access, token, m);
     if (!last.ok && (last.unregistered || /INVALID_ARGUMENT|SENDER_ID_MISMATCH/.test(last.error || ''))) break;
   }
@@ -316,14 +317,14 @@ async function maybeScratchReady(userId) {
 // Customer preferences and the offers discipline are enforced HERE, so no
 // call site (admin included) can bypass them. Work pushes (new order, rider
 // offer) and non-customers are never gated.
-async function sendToUser(userId, payloadIn) {
+async function sendToUser(userId, payloadIn, opts) {
   const sa = loadServiceAccount();
   if (sa.error) return { configured: false, reason: sa.error, tokens: 0, sent: 0, failed: 0, results: [] };
   let payload = await enrichOrder(userId, payloadIn);
-  const pol = policyFor(payload);
+  const pol = policyFor(payload, opts);
   try {
     const u = (await db.query('SELECT role FROM users WHERE id = $1', [userId])).rows[0];
-    if (u && u.role === 'customer' && pol.category !== 'work') {
+    if (u && u.role === 'customer' && pol.category !== 'work' && !(opts && opts.adminInitiated)) {
       const prefs = await prefsFor(userId);
       let reason = preferenceGate(pol.category, pol.status, prefs);
       if (!reason && pol.category === 'offers') {
@@ -352,7 +353,7 @@ async function sendToUser(userId, payloadIn) {
   }
   let sent = 0; let failed = 0; const results = [];
   for (const r of rows) {
-    const res = await sendToToken(r.token, payload);
+    const res = await sendToToken(r.token, payload, opts);
     if (res.ok) sent++;
     else { failed++; results.push({ error: res.unregistered ? 'unregistered (token removed)' : (res.error || 'send failed') }); }
   }
