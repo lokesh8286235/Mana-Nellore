@@ -234,8 +234,9 @@ function matchRestaurant(s, q) {
 }
 function priceCap(q) {
   const m = norm(q).match(/(?:under|below|less than|within|upto|up to|max|budget(?: of)?)\s*(?:rs\s*)?(\d+(?:\.\d+)?)/) ||
+            String(q || '').match(/(?:under|below|less than|within|upto|up to|max|budget(?: of)?)\s*(?:₹|rs\.?)?\s*(\d[\d,]*)/i) ||
             norm(q).match(/(\d+(?:\.\d+)?)\s*(?:rs|rupees)\b/);
-  return m ? Math.round(Number(m[1]) * 100) : null;
+  return m ? Math.round(Number(String(m[1]).replace(/,/g, '')) * 100) : null;
 }
 const vegOf = (q) => /\bnon[\s-]?veg\b/.test(norm(q)) ? false : (/\b(veg|vegetarian)\b/.test(norm(q)) ? true : null);
 const CHIPS = ['Cheapest item in the whole app', 'Veg under ₹200', 'Cheapest biryani', 'Why is there a delivery fee?', 'Where is my order?'];
@@ -471,6 +472,155 @@ function flSeeAll(s, q, orig, total) {
     filters: { near: flNearAsk(q, orig), veg: vegOf(q), max_paise: cap,
       cheapest: /\bcheapest\b/.test(norm(q)), open_now: /\bopen now\b/.test(norm(q)) } };
 }
+/* People + total budget honesty (Lokesh screenshot 2026-12-22:
+   "10 members ki 200 ki em vastaya" was answered with ₹280 kebabs).
+   ₹200 for 10 people is ₹20 a head: a full meal for everyone is
+   honestly impossible, and no dish dearer than the WHOLE budget may
+   ever be shown as the plan. Code does the per-head maths, shows
+   the cheapest real sharing/snack set whose total fits, and asks:
+   snacks only, or raise the budget? Runs before deep/train/brain
+   so a snack search can never hijack the numbers again. */
+function flPeopleBudgetParse(q, original) {
+  const text = ' ' + norm(q) + ' ' + String(original || '').toLowerCase() + ' ';
+  const raw = String(original || '');
+  const numWord = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, padi: 10 };
+  const pm = text.match(/\b(\d{1,3}|two|three|four|five|six|seven|eight|nine|ten|padi)\s*(people|persons|members|member|mandi|friends|guests|vallu)\b/) ||
+    raw.match(/(\d{1,3})\s*(?:మంది|మెంబర్స్|మెంబర్లు|మెంబర్|జనం)/);
+  const people = pm ? (numWord[pm[1]] || Number(pm[1])) : null;
+  if (!people || people < 2 || people > 200) return null;
+  let cap = priceCap(q) || priceCap(original);
+  if (!cap) {
+    const m = text.match(/\b(\d{2,6})\s*(lopu|lope|budget|rupees|rupayalu|rupayalaki)\b/) ||
+      text.match(/\bbudget[^0-9₹]*₹?\s*(\d{2,6})\b/) ||
+      text.match(/\b(?:oka|okaa|around|about)\s+(\d{3,6})\b/) ||
+      text.match(/\b(\d{2,6})\s*(?:per person|per head|each person|per member|each)\b/) ||
+      text.match(/\b(?:okkokkariki|okkokkari)\s*(\d{2,6})\b/) ||
+      // "200 ki" beside people is the money for everyone, never a clock
+      text.match(/\b(\d{3,6})\s*(?:ki|ku)\b/) ||
+      raw.match(/(\d{2,6})\s*(?:రూపాయలకి|రూపాయలు)?\s*(?:కి|కు|లోపు)(?=\s|$)/);
+    if (m) cap = Number(m[1]) * 100;
+  }
+  if (!cap || cap < 1000) return null;
+  // Per-head money is never the whole budget ("okkokkariki 20" x 10).
+  const perHeadAsk = /\b(okkokkariki|okkokkari|per person|per head|each person|per member|each)\b/.test(text) ||
+    /ఒక్కొక్కరికి/.test(raw);
+  if (perHeadAsk) cap = cap * people;
+  return { people, cap, perHeadAsk };
+}
+function flPeopleBudgetIntent(s, q, original, explicit) {
+  const parsed = flPeopleBudgetParse(q, original);
+  if (!parsed) return null;
+  const { people, cap, perHeadAsk } = parsed;
+  const text = ' ' + norm(q) + ' ' + String(original || '').toLowerCase() + ' ';
+  // Other owners keep their asks: schedule, status, fees, group how.
+  if (/\b(schedule|at \d|tomorrow|repu|order status|where is|track|delivery fee|surge|gst|group order|how does|remove|cancel)\b/.test(text) &&
+      !/\b(em vast|what will|what can|plan|food|eat|snacks?|meal|dinner|lunch|breakfast|party|function)\b/.test(text))
+    return null;
+  const perHead = Math.floor(cap / people);
+  const veg = vegOf(q);
+  const snacksOnly = /\b(snacks? only|only snacks?|snacks? matrame|just snacks?)\b/.test(text);
+  const named = matchRestaurant(s, q);
+  const dishWs = queryWords(q).filter((w) => menuVocab(s).has(w) &&
+    !['snack', 'snacks', 'members', 'people'].includes(w) &&
+    !(named && words(named.name).includes(w)));
+  const rawFood = (d) => /\b(onions?|tomatoes?|potatoes?|raw|vegetables? by)\b/i.test(d.name) ||
+    /ingredient/i.test(d.category || '');
+  const sideOnly = (d) => /^(water|water bottle|roti|naan|plain rice|rice|papad|raita|salad)$/i.test(norm(d.name));
+  const drinkOnly = (d) => /bever/i.test(d.category || '') ||
+    /\b(water|lassi|juice|coffee|tea|cool drink|butter milk|soda)\b/i.test(d.name);
+  let pool = s.dishes.filter((d) => openNow(s.byId[d.restaurant_id]) && !rawFood(d) &&
+    (veg == null || d.veg === veg) && (!named || d.restaurant_id === named.id));
+  if (dishWs.length) {
+    const hit = new Set(searchDishes(s, dishWs.join(' '), { words: dishWs, openOnly: true }).map((d) => d.id));
+    const namedPool = pool.filter((d) => hit.has(d.id));
+    if (namedPool.length) pool = namedPool;
+  }
+  pool.sort((a, b) => a.price_paise - b.price_paise || (b.ordered_count || 0) - (a.ordered_count || 0));
+  // A full meal means a real main each: cheapest substantial dish.
+  const mains = pool.filter((d) => !sideOnly(d) && !drinkOnly(d) && d.price_paise >= 5000);
+  const cheapestMain = mains[0] || pool.filter((d) => !sideOnly(d) && !drinkOnly(d))[0] || pool[0] || null;
+  const mealFits = !!(cheapestMain && cheapestMain.price_paise * people <= cap);
+  const eventAsk = /\b(party|function|birthday|celebration|guests coming|family dinner|family lunch|office lunch)\b/.test(text);
+  if (mealFits && !snacksOnly) {
+    // Feasible: party planner / near-me keep their richer asks.
+    if (eventAsk || flNearAsk(q, original)) return null;
+    const count = Math.min(10, Math.max(3, people));
+    const plan = flShowManyIntent(s, people + ' people under ' + Math.round(cap / 100) +
+      ' show ' + count + ' dishes from one restaurant' + (veg === true ? ' veg' : ''),
+      String(original || '').replace(/\b(okkokkariki|okkokkari|per person|per head|each person|per member|each)\b/gi, ' '), explicit);
+    if (plan && (plan.cards || []).length &&
+        plan.cards.reduce((x, c) => x + c.price_paise, 0) <= cap) {
+      plan.reply = rs(cap) + ' for ' + people + ' people is ' + rs(perHead) + ' per person. ' + plan.reply;
+      return plan;
+    }
+    const d = cheapestMain;
+    return reply(rs(cap) + ' for ' + people + ' people is ' + rs(perHead) + ' per person. My pick: ' +
+      people + ' × ' + d.name + ' from ' + (s.byId[d.restaurant_id] || {}).name +
+      ' — food total ' + rs(d.price_paise * people) + ', ' + rs(cap - d.price_paise * people) +
+      ' left of the budget. I have not added anything to your cart yet.',
+      { cards: [dishCard(s, d)], suggestions: ['Add all to cart', 'Cheaper'] });
+  }
+  // Impossible as a full meal (or snacks were asked for): cheapest
+  // real sharing set from ONE kitchen, total inside the budget,
+  // and never a card dearer than the whole budget.
+  const byKitchen = {};
+  for (const d of pool) {
+    if (d.price_paise > cap || drinkOnly(d)) continue;
+    (byKitchen[d.restaurant_id] = byKitchen[d.restaurant_id] || []).push(d);
+  }
+  let best = null;
+  for (const [rid, list] of Object.entries(byKitchen)) {
+    const picked = [], seen = new Set();
+    let total = 0;
+    for (const d of list) {
+      if (picked.length >= 6 || seen.has(norm(d.name))) continue;
+      if (total + d.price_paise > cap) continue;
+      picked.push(d); seen.add(norm(d.name)); total += d.price_paise;
+    }
+    const score = picked.length * 1000000 + total;
+    if (picked.length && (!best || score > best.score))
+      best = { r: s.byId[rid], picked, total, score };
+  }
+  const need = cheapestMain ? cheapestMain.price_paise * people : null;
+  const maths = rs(cap) + ' for ' + people + ' people is ' + rs(perHead) + ' per person';
+  const raiseChip = need ? people + ' people, ' + Math.ceil(need / 10000) * 100 + ' budget' : 'Cheapest item in the whole app';
+  if (!best) {
+    const closest = pool[0];
+    return reply('Honestly, ' + maths + ' — a full meal for everyone is not possible on Floop at that budget' +
+      (closest ? ', and even the cheapest real option, ' + closest.name + ' at ' + rs(closest.price_paise) +
+        ' from ' + (s.byId[closest.restaurant_id] || {}).name + ', is more than the whole ' + rs(cap) : '') +
+      '. I will not show dishes over your budget as a plan. ' +
+      (need ? 'For proper food for ' + people + ', keep at least ' + rs(need) + ' (' + people + ' × ' +
+        rs(cheapestMain.price_paise) + '). ' : '') +
+      'Shall we raise the budget, or keep it to the cheapest snacks only?',
+      { suggestions: [raiseChip, 'Snacks only under ' + rs(cap)] });
+  }
+  const shareLine = best.picked.length + ' cheapest real dish' + (best.picked.length > 1 ? 'es' : '') +
+    ' from ' + best.r.name + ' — food total ' + rs(best.total) +
+    (cap > best.total ? ', ' + rs(cap - best.total) + ' left' : '') + '.';
+  if (snacksOnly) {
+    const lead = 'Snacks only, then: ' + maths + '. ' + shareLine +
+      ' That is sharing snacks, not a full meal for ' + people + '.';
+    if (explicit)
+      return reply(lead + ' Ready in your cart — nothing is ordered yet, check the bill at checkout and tap Place order yourself.',
+        { cards: best.picked.map((d) => dishCard(s, d)),
+          actions: [{ type: 'cart_add', items: best.picked.map((d) => ({ dish_id: d.id, qty: 1, note: '' })) }],
+          suggestions: [raiseChip] });
+    return reply(lead + ' I have not added anything to your cart yet.',
+      { cards: best.picked.map((d) => dishCard(s, d)),
+        suggestions: ['Add all to cart', raiseChip] });
+  }
+  return reply('Honestly, ' + maths + ' — a full meal for everyone is not possible on Floop at that budget, ' +
+    'and I will not pretend a dish over ' + rs(cap) + ' fits it. ' +
+    'Cheapest real sharing option inside ' + rs(cap) + ': ' + shareLine +
+    ' That is snacks/sharing only, not ' + people + ' full meals. ' +
+    (need ? 'For proper food for ' + people + ', keep at least ' + rs(need) + ' (' + people + ' × ' +
+      rs(cheapestMain.price_paise) + ' for the cheapest main, ' + cheapestMain.name + '). ' : '') +
+    'Shall I keep it snacks only inside ' + rs(cap) + ', or shall we raise the budget?',
+    { cards: best.picked.map((d) => dishCard(s, d)),
+      suggestions: ['Snacks only under ' + rs(cap), raiseChip] });
+}
+
 /* Near-me, code-first: real distance from the customer's chosen
    address, budget/veg as filters, unknown-pin kitchens last and
    said so. No location on the phone = ask for the address, show
@@ -630,12 +780,18 @@ function flNegParse(s, text) {
   // sell them yet — "roti kaadhu water" must capture water so she can
   // answer honestly, never silently drop or exclude it.
   const COMMON_FOOD = new Set(('water juice coffee tea lassi soda pizza burger sandwich soup salad momos shawarma falooda milkshake buttermilk sushi pasta maggi noodles kebab tikka manchuria manchurian').split(' '));
+  const QUALITY = new Set(('medium mild spicy kaaram karam ekkuva takkuva homely light heavy tasty soft').split(' '));
   const ADD_WORDS = new Set(('add put order buy pettu petto pettandi pettava pettavaa pettara pedathava pedathavaa peduthava peduthavaa vesthava vestavaa veyyi vey veyyava veyyandi teesuko thisuko istava istavaa ivvava teestava testava teesukostava').split(' '));
   const SLOT_STOP = new Set(('cart order inkoti inkokati adi ide adhe idhe first second third anni ivanni avanni please pls bro anna akka sir madam nunchi nundi lo ki ga mari kaani and the a an it that this one more same cheaper you will can could shall would from at in on to for me my dont do not never cheyyi chey cheyyandi cheyandi chupinchu kavali').split(' '));
   const kitchenToks = new Set(); (s.restaurants || []).forEach((r) => norm(r.name).split(' ').forEach((w) => kitchenToks.add(w)));
   // Mentions: longest real dish-name / menu-word runs, in order.
   const mentions = [];
   for (let i = 0; i < toks.length;) {
+    /* "non veg" is one filter phrase, never a veg mention: "veg
+       matrame chupinchu, non veg vaddu" excluded veg itself live. */
+    if (toks[i] === 'non' && toks[i + 1] === 'veg') {
+      mentions.push({ phrase: 'non veg', at: i, len: 2 }); i += 2; continue;
+    }
     let hit = null;
     for (let len = Math.min(4, toks.length - i); len >= 1; len--) {
       const p = toks.slice(i, i + len).join(' ');
@@ -646,8 +802,8 @@ function flNegParse(s, text) {
         ((['kaadhu','kaadu','kadu','vaddu','vaddhu','oddhu','badulu'].includes(toks[i - 1]) &&
           mentions.some((x) => x.at < i - 1)) ||
          ADD_WORDS.has(toks[i + 1]) || ADD_WORDS.has(toks[i - 1]));
-      if (dishNames.has(p) || (len > 1 && inDishName(toks.slice(i, i + len))) ||
-          (len === 1 && (isVocab(p) || COMMON_FOOD.has(p) || slot) && p.length >= 3)) { hit = { phrase: p, at: i, len }; break; }
+      if (!(len === 1 && QUALITY.has(p)) && (dishNames.has(p) || (len > 1 && inDishName(toks.slice(i, i + len))) ||
+          (len === 1 && (isVocab(p) || COMMON_FOOD.has(p) || slot) && p.length >= 3))) { hit = { phrase: p, at: i, len }; break; }
     }
     if (hit) { mentions.push(hit); i += hit.len; } else i++;
   }
@@ -740,9 +896,12 @@ function flNegParse(s, text) {
   }
   // A dish both negated and included ("no chicken, add chicken
   // biryani") is a contradiction to clarify, never a coin toss.
-  const clash = included.some((inc) => excluded.some((ex) =>
-    inc.phrase.split(' ').some((w) => ex.phrase.split(' ').includes(w) ||
-      ex.phrase.split(' ').includes(sing(w)))));
+  const FILTER_WORDS = ['veg', 'non veg', 'nonveg'];
+  const clash = included.some((inc) => excluded.some((ex) => {
+    if (FILTER_WORDS.includes(inc.phrase) && FILTER_WORDS.includes(ex.phrase)) return false;
+    const iw = inc.phrase.split(' ').map(sing), ew = ex.phrase.split(' ').map(sing);
+    return iw.every((w) => ew.includes(w)) || ew.every((w) => iw.includes(w));
+  }));
   return { toks, mentions, excluded, included, clash };
 }
 function flNegMatchesDish(phrase, d) {
@@ -928,14 +1087,27 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
   /* Reference correction: "adi vaddu" (that one, no), "ide kaadhu". */
   const refNeg = /\b(adi|adhe|that one|that|ide|idhe|this one|this)\s+(vaddu|vaddhu|oddhu|kaadhu|kaadu|kadu|no|not)\b/.test(o + ' ' + n) ||
     /\b(no|not)\s+(that one|that|this one|this)\b/.test(n);
+  /* A comparison question is not a negation: "dosa na idli na, edi
+     better" was read as "no idli". The deep compare owns it. */
+  if (/\b(better|edi)\b/.test(n + ' ' + o) && /\b(or|na|leda|vs|versus)\b/.test(n + ' ' + o) &&
+      !/\b(add|pettu|veyyi|cart lo)\b/.test(n + ' ' + o)) return null;
   const parsedQ = flNegParse(s, q);
   const parsedO = flNegParse(s, raw);
-  const excluded = parsedQ.excluded.concat(parsedO.excluded)
+  const origIn = new Set(parsedO.included.map((x) => x.phrase));
+  const origEx = new Set(parsedO.excluded.map((x) => x.phrase));
+  const excluded = parsedO.excluded
+    .concat(parsedQ.excluded.filter((x) => !origIn.has(x.phrase)))
     .filter((x, i, a) => a.findIndex((y) => y.phrase === x.phrase) === i);
-  let included = parsedQ.included.concat(parsedO.included)
+  let included = parsedO.included
+    .concat(parsedQ.included.filter((x) => !origEx.has(x.phrase)))
     .filter((x, i, a) => a.findIndex((y) => y.phrase === x.phrase) === i)
     .filter((inc) => !excluded.some((ex) => ex.phrase === inc.phrase));
-  const clash = parsedQ.clash || parsedO.clash;
+  const clash = parsedO.clash || (parsedQ.clash && !parsedO.included.length);
+  /* Pure filter correction ("veg matrame chupinchu, non veg vaddu")
+     is a veg search, not a dish negotiation. */
+  if (included.length && excluded.length &&
+      included.every((x) => ['veg', 'non veg', 'nonveg'].includes(x.phrase)) &&
+      excluded.every((x) => ['veg', 'non veg', 'nonveg'].includes(x.phrase))) return null;
   if (refNeg && !excluded.length && lastDishes.length) {
     const target = lastDishes[lastDishes.length - 1];
     const inCart = cartDishes.some((d) => d.id === target.id);
@@ -1086,8 +1258,10 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
    ride back in on a card or a cart action, whatever the brain said. */
 function flNegationGuard(s, out, original, translated) {
   if (!out) return out;
-  const ex = flNegParse(s, translated || '').excluded
-    .concat(flNegParse(s, original || '').excluded);
+  const origParse = flNegParse(s, original || '');
+  const origIn = new Set(origParse.included.map((x) => x.phrase));
+  const ex = origParse.excluded
+    .concat(flNegParse(s, translated || '').excluded.filter((x) => !origIn.has(x.phrase)));
   if (!ex.length) return out;
   const bad = (d) => d && ex.some((x) => flNegMatchesDish(x.phrase, d));
   const before = (out.cards || []).length;
@@ -1327,7 +1501,10 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   }
   // Veg family + one non-veg: both means both, never only non-veg.
   if (/\bveg\b/.test(both) && /\bnon[ -]?veg\b/.test(both) &&
-      /\b(rendu|both|chupinchu|show|kavali|want)\b/.test(both)) {
+      /\b(rendu|both|chupinchu|show|kavali|want)\b/.test(both) &&
+      !/\b(matrame|only)\b/.test(both) &&
+      !/non[ -]?veg\s+(vaddu|vaddhu|oddhu|oddu)\b/.test(both) &&
+      !/\b(no|not)\s+non[ -]?veg\b/.test(both)) {
     const byPop = (list) => list.slice().sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise);
     const vegCards = byPop(openDishes().filter((d) => d.veg)).slice(0, 3);
     const nonCards = byPop(openDishes().filter((d) => !d.veg)).slice(0, 3);
@@ -1352,9 +1529,9 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   }
   // Light / soft / less-spicy for amma, nanna, pillalu: real gentle
   // plates, and never a promised spice level the kitchen did not list.
-  if (/\b(soft|light|mild)\b/.test(both) || /kaaram\s+(lekunda|takkuva)/.test(both) ||
-      /\b(less spicy|no spice|not spicy)\b/.test(both)) {
-    if (!menuWords.filter((w) => !['light', 'soft', 'mild'].includes(w)).length) {
+  if (/\b(soft|light|mild)\b/.test(both) || /kaaram\s+(lekunda|takkuva|ekkuva vaddu)/.test(both) ||
+      /\b(less spicy|no spice|not spicy|not too spicy|medium spicy|medium ga)\b/.test(both)) {
+    if (!menuWords.filter((w) => !['light', 'soft', 'mild', 'medium', 'kaaram', 'karam', 'spicy'].includes(w)).length) {
       let dishes = [];
       for (const w of ['idli', 'dosa', 'roti']) dishes = dishes.concat(bestDishes(s, w, { openOnly: true }).slice(0, 3));
       dishes = [...new Map(dishes.map((d) => [d.id, d])).values()]
@@ -1502,7 +1679,9 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   const allText = (bareAnswer && prevAsked
     ? (hist || []).filter((h) => h.role === 'user').slice(-6).map((h) => String(h.text || '')).join(' ') + ' ' + q + ' ' + raw
     : curText).toLowerCase();
-  if (eventWords.test(n) || eventWords.test(raw.toLowerCase()) || bareAnswer && prevAsked && eventWords.test(histText.toLowerCase())) {
+  const hostelGroup = /\bhostel\b/.test(curText) &&
+    /(\d+\s*(mandi|people|members|friends)|em order|what should we order|order cheyyali)/.test(curText);
+  if (eventWords.test(n) || eventWords.test(raw.toLowerCase()) || hostelGroup || bareAnswer && prevAsked && eventWords.test(histText.toLowerCase())) {
     const peopleM = allText.match(/\b(\d{1,3})\s*(people|persons|members|mandi|friends|guests|vallu)\b/);
     const people = peopleM ? Number(peopleM[1]) : null;
     // "oka 1000 ki" = around 1000 rupees: amount beside ki/rupees, a
@@ -1561,7 +1740,9 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
     let dishes = [];
     for (const w of wants) { dishes = dishes.concat(bestDishes(s, w, { openOnly: true }).slice(0, 3)); if (dishes.length >= 6) break; }
     dishes = [...new Map(dishes.map((d) => [d.id, d])).values()].slice(0, 6);
-    if (!dishes.length) dishes = searchDishes(s, '', { words: [], openOnly: true, sort: 'popular' }).slice(0, 6);
+    const altCap = priceCap(q) || priceCap(original);
+    if (altCap) dishes = dishes.filter((d) => d.price_paise <= altCap);
+    if (!dishes.length && !altCap) dishes = searchDishes(s, '', { words: [], openOnly: true, sort: 'popular' }).slice(0, 6);
     if (!dishes.length) break;
     const word = (n.match(re) || ['that'])[0];
     return reply(lead || ('Honestly, ' + word + ' is not on Floop right now, so I will not invent it. Closest real food from open kitchens:'),
@@ -1631,7 +1812,7 @@ const STATUS_WORDS = { placed: 'sent to the kitchen', accepted: 'accepted by the
 
 /* ---------------- deterministic engine ---------------- */
 const OUTSIDE = /\b(capital of|essay|homework|poem|poetry|story about|write (me )?(a|an|the)|translate|news|weather|stock|shares|cricket|football|movie|song|president|prime minister|election|coding|python|javascript|maths? problem|solve|who (is|was|won)|history of|meaning of life|girlfriend|boyfriend|doctor|medicine|disease|legal advice|loan|job interview|resume)\b/;
-const FLOOP_WORDS = new Set(('food dish dishes restaurant restaurants kitchen kitchens order orders cart delivery deliver fee fees charge charges price prices cost menu veg nonveg biryani dosa idli roti naan chicken mutton fish egg paneer pizza burger sushi noodles chinese tiffin breakfast lunch dinner snack snacks dessert desserts sweet sweets drink drinks juice lassi coffee tea curry rice fried chilli kebab roll shawarma sandwich cake ice cream coupon coupons offer offers discount surge gst tax platform pickup group tracking track rider eta payment cod cash upi card refund cancel repeat hungry eat nellore floop floopi item items app help support address location open closed hours timing time protein calories healthy spicy cheapest cheap expensive budget popular trending rated rating favourite favorite checkout bill total route way home chef available unavailable allergen allergens spicy mild student referral ticket scratch reward rewards notify notification sign login account profile passport distance far minutes long wait waiting kitchen cook cooking packed ready delivered refund money pay online soon coming new favourite veg mode modes search category categories cuisine cuisines south north indian combo combos family portion serve serves update change delete save saved default favourites favorites heart terms privacy referral clear remove settings ticket complaint issue problem refund name phone email birthday vegonly preferences preference offers notifications scratch passport repeat again same second first cheaper that this it them those rupees under budget cart coupons passport modes terms privacy support notify phone minimum invoice bill combo drinks kids rain light sick tired taste recommend suggest tonight usually starving craving people family children feeling cousins guests hungry meal plate portions party office light mild why versus funny tired sad happy bored sick rain misunderstood wrong remember teach instead actually previous same other friend cute smart robot human alive eat marry celebrate guests kids elders hostel month student broke confused craving different usual').split(' '));
+const FLOOP_WORDS = new Set(('food dish dishes restaurant restaurants kitchen kitchens order orders cart delivery deliver fee fees charge charges price prices cost menu veg nonveg biryani dosa idli roti naan chicken mutton fish egg paneer pizza burger sushi noodles chinese tiffin breakfast lunch dinner snack snacks dessert desserts sweet sweets drink drinks juice lassi coffee tea curry rice fried chilli kebab roll shawarma sandwich cake ice cream coupon coupons offer offers discount surge gst tax platform pickup group tracking track rider eta payment cod cash upi card refund cancel repeat hungry eat nellore floop floopi item items app help support address location open closed hours timing time protein calories healthy spicy cheapest cheap expensive budget popular trending rated rating favourite favorite checkout bill total route way home chef available unavailable allergen allergens spicy mild student referral ticket scratch reward rewards notify notification sign login account profile passport distance far minutes long wait waiting kitchen cook cooking packed ready delivered refund money pay online soon coming new favourite veg mode modes search category categories cuisine cuisines south north indian combo combos family portion serve serves update change delete save saved default favourites favorites heart terms privacy referral clear remove settings ticket complaint issue problem refund name phone email birthday vegonly preferences preference offers notifications scratch passport repeat again same second first cheaper that this it them those rupees under budget cart coupons passport modes terms privacy support notify phone minimum invoice bill combo drinks kids rain light sick tired taste recommend suggest tonight usually starving craving people family children feeling cousins guests hungry meal plate portions party office light mild why versus funny tired sad happy bored sick rain misunderstood wrong remember teach instead actually previous same other friend cute smart robot human alive eat marry celebrate guests kids elders hostel month student broke confused craving different usual eating feel homely homemade comfort boring').split(' '));
 
 function isFloopQuestion(s, q) {
   const ws = words(q);
@@ -2893,6 +3074,13 @@ const FL_QTY_MAX = 20;
 const flSleepyIST = () => { const m = istMinutes(); return m >= 23 * 60 || m < 7 * 60; };
 const FL_SLEEP_LINE = 'I am sleeping but you can wake me any time 💤';
 
+/* The app always sends context+history; both explicitly empty is a
+   brand-new chat. Older apps send neither field — backstop stands. */
+function flFreshChat(body) {
+  const b = body || {};
+  return Array.isArray(b.context) && !b.context.length &&
+    Array.isArray(b.history) && !b.history.length;
+}
 function flContextTurns(s, raw) {
   if (!Array.isArray(raw)) return [];
   const dishOf = (id) => s.dishes.find((d) => String(d.id) === String(id)) || null;
@@ -3480,9 +3668,9 @@ function flMemoryLine(s, hist, turns, cartCtx) {
 }
 function flConversational(q) {
   const n = norm(q);
-  return /\b(why|compare|versus|vs|better|difference|what if|suppose|joke|funny|laugh|sarcasm|tired|sad|happy|bored|bore|sick|celebrat|salary|exam|gym|rain|decide|surprise|recommend|suggest|misunderstood|wrong|you decide|dont know|do not know|confused|mood|love you|cute|smart|useless|robot|human|alive|eat|marry|friend|thank|thanks|sorry|hello|hi|hey|bye|remember|teach|means|instead|actually|wait)\b/.test(n) ||
+  return /\b(why|compare|versus|vs|better|difference|what if|suppose|joke|funny|laugh|sarcasm|tired|sad|happy|bored|bore|boring|sick|celebrat|salary|exam|gym|rain|decide|surprise|recommend|suggest|misunderstood|wrong|you decide|dont know|do not know|confused|mood|love you|cute|smart|useless|robot|human|alive|eat|marry|friend|thank|thanks|sorry|hello|hi|hey|bye|remember|teach|means|instead|actually|wait)\b/.test(n) ||
     /\b(that one|this one|same|cheaper|other one|previous|last one)\b/.test(n) ||
-    /\b(what do you think|your opinion|should i|shall i|help me choose|choose for me|pick for me|i feel|feeling|hungry|craving|tasty|something light|something heavy|light food|heavy food|good for|is it good|worth it|idea|plan my|what should|which should|how are you|who are you|your name|do you like|favourite|favorite)\b/.test(n) ||
+    /\b(what do you think|your opinion|should i|shall i|help me choose|choose for me|pick for me|i feel|feeling|hungry|craving|tasty|something light|something heavy|light food|heavy food|good for|is it good|worth it|idea|plan my|what should|which should|how are you|who are you|your name|do you like|favourite|favorite|homely|homemade|comfort food|something else|inkoti)\b/.test(n) ||
     /^(how|what|which|should|can you suggest|any idea)\b/.test(n);
 }
 /* A brain answer with no tool behind it is dialogue, not invention,
@@ -3831,7 +4019,7 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
     [/\b(mother|amma|parents|nanna).*(coming|vastundi|vastunnaru|visiting)|\bguests coming\b/, 'Amma is coming — food should feel like home and arrive without drama. Family-safe picks:', '', 'How many people, and veg or both?'],
     [/\b(kids|pillalu|children).*(hungry|aakali|want|kavali)|\bfor (the )?kids\b/, 'For pillalu, mild and familiar first — no spice:', '', 'Veg only for them, or egg is fine?'],
     [/\b(broke|month end|dabbulu levu|no money|tight budget|student budget)\b/, 'Month-end mode: real food, smallest honest price, no shame:', '', 'What is the most you want to spend?'],
-    [/\b(bored|bore kottindi|bore ga undi)\b/, 'Bore kottinda? Then something with a little drama on the plate:', '', 'Spicy, crispy, or sweet?'],
+    [/\b(bored|boring|bore kottindi|bore ga undi|bore ayindi|bore ayipoyindi)\b/, 'Bore kottinda? Then something with a little drama on the plate:', '', 'Spicy, crispy, or sweet?'],
     [/\b(dont know|do not know|telidu|teliyadu|cant decide|cannot decide|confused|em tinalo|what to eat|decide cheyyi|you decide|surprise me|edaina|anything tasty|something tasty|something good|something different|usual but different)\b/,
       'Sare, nene chestha — one clear pick, not twenty questions. Based on open kitchens, real orders and price:', '',
       'Take this one, or shall I go cheaper / spicier / veg?']
@@ -3843,6 +4031,11 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
     let list = searchDishes(s, query, { veg: mem.veg, maxPaise: mem.budget, openOnly: true,
       sort: /broke|month end|dabbulu|student/.test(n + ' ' + raw.toLowerCase()) ? 'price' : 'popular' })
       .filter((d) => d.price_paise >= 5000 && !flRawOrGeneric(d) && !flDrinkOnly(d));
+    if (/\b(bored|boring|bore)\b/.test(n + ' ' + raw.toLowerCase()) &&
+        /\b(inkoti|another|something else|different|vere)\b/.test(n + ' ' + raw.toLowerCase())) {
+      const tiredOf = flNegParse(s, raw + ' ' + q).mentions.map((m) => m.phrase.split(' ').pop());
+      if (tiredOf.length) list = list.filter((d) => !tiredOf.some((w) => norm(d.name).split(' ').includes(w)));
+    }
     if (/gym|protein/.test(n)) list = list.filter((d) => Number(d.protein_g) > 0)
       .sort((a, b) => (Number(b.protein_g) || 0) - (Number(a.protein_g) || 0));
     if (/sick|fever|jvaram|exam|studying/.test(n + ' ' + raw.toLowerCase()))
@@ -3899,6 +4092,7 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
 }
 
 async function deterministic(s, q, user, history, cartCtx, turns) {
+  try { const pb = flPeopleBudgetIntent(s, q, q, flExplicitCartIntent(q, q, turns)); if (pb) return pb; } catch (e) { /* fall through */ }
   try { const deep = flDeepIntent(s, q, q, user, history, turns, cartCtx); if (deep) return deep; } catch (e) { /* fall through */ }
   const n = norm(q);
   const signedIn = !!(user && user.role === 'customer');
@@ -4721,7 +4915,9 @@ function flTePrepare(raw) {
     .replace(/(\d{2,6})\s*(?:లోపు|కంటే\s*తక్కువ)/g, ' under ₹$1 ')
     .replace(/\b(\d{3,6})\s+lo\b/gi, ' under ₹$1 ')
     .replace(/\b(\d{1,2})\s*(?:members?|mandi|vallu|vaallu|manushulu|janam)\b/gi, ' $1 people ')
-    .replace(/(\d{1,2})\s*మంది/g, ' $1 people ');
+    .replace(/(\d{1,2})\s*(?:మంది|మెంబర్స్|మెంబర్లు|మెంబర్|జనం)/g, ' $1 people ')
+    .replace(/\b(?:em\s+)?(?:vastaya|vastayi|vastayaa|vasthaya|vastundi|vasthundi)\b/gi, ' what will we get ')
+    .replace(/(?:ఏం|ఏమి|ఏమే)?\s*(?:వస్తాయి|వస్తాయా|వస్తుంది|నాస్తాయా|నాస్తాయి)/g, ' what will we get ');
   // verbs, every spelling Nellore types (Lokesh: "plain biryani
   // teseyi" was ADDED, because teseyi was not in the book)
   t = t.replace(/\b(?:teseyi|teeseyi|tesey|teesey|teseyyi|teeseyyi|theesey|thisey|thiseyi|tisei|teseyandi|teeseyandi|teesi\s*vey|teesi\s*veyyi)\b/gi, ' remove ')
@@ -5247,7 +5443,8 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   const cartCtx = Array.isArray((req.body || {}).cart) ? req.body.cart : [];
   const flLoc = flValidLoc((req.body || {}).location);
   const flFollowLike = (flFollowupLike(q) || flAllShownAsk(q, qRaw)) && !/^(yes|yeah|yep|ok|okay|sure|avunu|sare|no|nope|kaadhu|vaddu|thanks|thank you|dhanyavadalu)$/.test(norm(q));
-  if (req.user && req.user.role === 'customer' && hist.length < 2 && flFollowLike) {
+  const flFresh = flFreshChat(req.body);
+  if (req.user && req.user.role === 'customer' && hist.length < 2 && flFollowLike && !flFresh) {
     try { const { rows } = await db.query(
       `SELECT role, body FROM (SELECT id, role, body FROM floopi_messages WHERE user_id=$1 ORDER BY id DESC LIMIT 14) t ORDER BY id ASC`,
       [req.user.id]);
@@ -5260,7 +5457,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
      Signed in with nothing sent (an older app, a fresh tab), her own
      saved chat is the backstop. */
   let turns = flContextTurns(s, (req.body || {}).context);
-  if (req.user && req.user.role === 'customer' && flFollowLike &&
+  if (req.user && req.user.role === 'customer' && flFollowLike && !flFresh &&
       !turns.some((x) => (x.dishes || []).length)) {
     /* Saved-chat backstop: the phone may send only recent text turns
        while the shown cards sit older in this account's saved chat.
@@ -5282,6 +5479,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try { const sc = (await everythingIntent(s, q, req.user)) || (gated ? null : await scheduleIntent(s, q, req.user, turns));
       if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] schedule-first:', e.message); }
+  }
+  if (!out && !gated) {
+    try { const pb = flPeopleBudgetIntent(s, q, qRaw, flExplicitCartIntent(qRaw, q, turns));
+      if (pb) out = Object.assign(pb, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] people-budget:', e.message); }
   }
   if (!out && !gated) {
     try { const nr = flNearIntent(s, q, qRaw, flLoc);
@@ -5361,7 +5563,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // Exact facts are code, always: fees, surge, GST, nutrition and a
   // plain cheapest are arithmetic over the snapshot, and a brain
   // paraphrasing arithmetic is how "₹501 lopu" happened live.
-  if (!out && !gated && /\b(delivery fee|surge|gst|platform fee|free delivery|protein|calories|gym|cheapest|most expensive)\b/.test(n) &&
+  if (!out && !gated && /\b(delivery fee|surge|gst|platform fee|free delivery|protein|calories|gym|cheapest|most expensive|offers|coupons|promo)\b/.test(n) &&
       !/\b(people|family|plan|members|children|kids|party|guests)\b/.test(n)) {
     try { const det = await deterministic(s, q, req.user, hist, cartCtx, turns);
       if (det) out = Object.assign(det, { brain: 'deterministic' }); } catch (e) { /* brain still there */ }
@@ -6036,4 +6238,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flBrainWordsSafe, flAllShownAsk, flAllShownIntent };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flFreshChat, isFloopQuestion };
