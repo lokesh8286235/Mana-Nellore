@@ -4704,6 +4704,12 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
 }
 
 async function deterministic(s, q, user, history, cartCtx, turns) {
+  /* ETA first: "if I order now, how much time will it take" is a time
+     question, never a what-if recompute or a budget plan. */
+  if (/\b(eppudu (vastundi|vasthundi|vastadi)|entha (time|sepu) padutundi|delivery ki entha time|how long|delivery time|how many minutes|when will.*arrive|how much time.*take|time will it take)\b/.test(norm(q)) &&
+      !/\b(naa order|my order|order status|track)\b/.test(norm(q)))
+    return reply('Time is worked out per kitchen and distance: the kitchen’s own preparation, finding your rider and the ride to you, plus a small honest buffer. ' +
+      'If we do not know the distance, the app shows no time rather than inventing one. After your rider accepts, the live map shows everything.');
   try { const qt = flQuoteIntent(s, q, q); if (qt) return qt; } catch (e) { /* fall through */ }
   try { const pb = flPeopleBudgetIntent(s, q, q, flExplicitCartIntent(q, q, turns)); if (pb) return pb; } catch (e) { /* fall through */ }
   try { const deep = flDeepIntent(s, q, q, user, history, turns, cartCtx); if (deep) return deep; } catch (e) { /* fall through */ }
@@ -6507,7 +6513,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // Exact facts are code, always: fees, surge, GST, nutrition and a
   // plain cheapest are arithmetic over the snapshot, and a brain
   // paraphrasing arithmetic is how "₹501 lopu" happened live.
-  if (!out && !gated && (/\b(delivery fee|surge|gst|platform fee|free delivery|protein|calories|gym|cheapest|most expensive|offers|coupons|promo|how long|delivery time|eta|how many minutes|when will.*arrive)\b/.test(n) || /\b(eppudu (vastundi|vasthundi|vastadi)|entha (time|sepu) padutundi|delivery ki entha time)\b/.test(norm(qRaw))) &&
+  if (!out && !gated && (/\b(delivery fee|surge|gst|platform fee|free delivery|protein|calories|gym|cheapest|most expensive|offers|coupons|promo|how long|delivery time|eta|how many minutes|when will.*arrive|how much time.*take|time will it take)\b/.test(n) || /\b(eppudu (vastundi|vasthundi|vastadi)|entha (time|sepu) padutundi|delivery ki entha time)\b/.test(norm(qRaw))) &&
       !/\b(people|family|plan|members|children|kids|party|guests)\b/.test(n)) {
     try { const det = await deterministic(s, q, req.user, hist, cartCtx, turns);
       if (det) out = Object.assign(det, { brain: 'deterministic' }); } catch (e) { /* brain still there */ }
