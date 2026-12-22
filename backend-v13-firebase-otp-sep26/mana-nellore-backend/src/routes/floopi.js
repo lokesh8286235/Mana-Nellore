@@ -1027,7 +1027,7 @@ function addressConfirm(rows, full, wantUpdate) {
 }
 
 // Returns a reply, or null when this is not an account ask at all.
-async function accountIntent(s, q, user, history, cartCtx) {
+async function accountIntent(s, q, user, history, cartCtx, turns) {
   const n = norm(q), signedIn = !!(user && user.role === 'customer');
   const hist = (history || []).filter((h) => h && h.text);
   const lastAssistant = [...hist].reverse().find((h) => h.role !== 'user');
@@ -1148,21 +1148,56 @@ async function accountIntent(s, q, user, history, cartCtx) {
       { actions: [{ type: 'cart_remove', dish_ids: hit.map((c) => c.dish_id) }] });
   }
 
-  /* ----- favourites ----- */
-  if (/\b(favourite|favorite|favourites|favorites|heart)\b/.test(n) && /\b(add|save|remove|make|put)\b/.test(n)) {
+  /* ----- favourites -----
+     Lokesh's phone, 2026-12-21: roti card 1 from Asli Nellore on
+     screen, "Add roti from asli to my favourites" — she proposed
+     saving the RESTAURANT, because the kitchen match ran first and
+     the dish was only searched when no kitchen matched. A dish
+     named or shown is the favourite; "from asli" is only the
+     qualifier that picks WHICH roti. The kitchen itself is the
+     favourite only when it is the thing named and no dish is. */
+  if (/\b(favourite|favorite|favourites|favorites|heart)\b/.test(n) &&
+      /\b(add|save|remove|delete|make|put|chey|cheyyi|cheyyandi|pettu|veyyi|teseyi|teeseyi)\b/.test(n)) {
     if (!signedIn) return signInFirst('your favourites');
-    const remove = /\b(remove|delete|un)\b/.test(n);
+    const remove = /\b(remove|delete|unfavourite|unfavorite|teseyi|teeseyi|tesey|teesey)\b/.test(n);
     const rest = matchRestaurant(s, q);
-    const cleaned = q.replace(/\b(add|save|remove|make|put|to|from|my|favourites?|favorites?|heart|please|pls|the|restaurant|kitchen)\b/gi, ' ');
-    const dish = !rest ? bestDishes(s, parseItem(s, cleaned) ? parseItem(s, cleaned).query : cleaned, {})[0] : null;
-    const target = rest ? { type: 'restaurant', id: rest.id, name: rest.name }
-      : dish ? { type: 'dish', id: dish.id, name: dish.name } : null;
+    const shown = [...new Map((turns || []).flatMap((t) => t.dishes || []).map((d) => [d.id, d])).values()];
+    // Dish words = the ask minus favourite verbs, minus the kitchen's
+    // own name words (the qualifier), minus ordinals/pronouns.
+    let cleaned = ' ' + norm(q) + ' ';
+    cleaned = cleaned.replace(/\b(add|save|remove|delete|make|put|to|from|my|favourites?|favorites?|heart|please|pls|the|restaurant|kitchen|chey|cheyyi|cheyyandi|pettu|veyyi|teseyi|teeseyi|nunchi|nundi|lo)\b/g, ' ');
+    if (rest) words(rest.name).forEach((w) => { cleaned = cleaned.replace(new RegExp('\\b' + w + '\\b', 'g'), ' '); });
+    const item = parseItem(s, cleaned);
+    const dishQuery = item ? item.query : '';
+    const dishWords = dishQuery ? words(dishQuery).filter((w) => !/^(first|second|third|fourth|fifth|last|one|this|that|it|ide|idhe|ade|adhe)$/.test(w)) : [];
+    // "first one favourite chey" / "ide favourite chey": the shown card.
+    const ordM = n.match(/\b(first|second|third|fourth|fifth|last)\b/);
+    const ordIdx = ordM ? { first: 0, second: 1, third: 2, fourth: 3, fifth: 4, last: shown.length - 1 }[ordM[1]] : -1;
+    let dish = null;
+    if (!dishWords.length && shown.length && (ordIdx >= 0 || /\b(this|that|it|ide|idhe|ade|adhe)\b/.test(n)))
+      dish = shown[Math.max(0, Math.min(ordIdx, shown.length - 1))] || null;
+    if (!dish && dishWords.length) {
+      // The exact card on screen first, then the real menu — inside
+      // the named kitchen when one was named as the qualifier.
+      dish = shown.find((d) => dishWords.every((w) => norm(d.name).split(' ').includes(w)) &&
+        (!rest || d.restaurant_id === rest.id)) || null;
+      if (!dish) dish = bestDishes(s, dishQuery, rest ? { restaurantId: rest.id } : {})[0] || null;
+      if (!dish && rest)
+        return reply('I could not find “' + dishQuery + '” at ' + rest.name + ', so I have not saved anything. ' +
+          'Tell me the exact dish name as it shows on the menu, or heart it on the dish itself.');
+      if (!dish)
+        return reply('I could not find “' + dishQuery + '” on Floop, so I have not saved anything. ' +
+          'Tell me the exact dish or kitchen name and I will set it up for your confirmation.');
+    }
+    const target = dish ? { type: 'dish', id: dish.id, name: dish.name }
+      : rest ? { type: 'restaurant', id: rest.id, name: rest.name } : null;
     if (!target) return reply('Tell me the dish or kitchen name and I will ' + (remove ? 'remove it from' : 'save it to') + ' your favourites, with a confirmation first.');
-    return reply('I can ' + (remove ? 'remove ' : 'save ') + target.name + (remove ? ' from' : ' to') +
+    const where = dish ? ' from ' + ((s.byId[dish.restaurant_id] || {}).name || '') : '';
+    return reply('I can ' + (remove ? 'remove ' : 'save ') + target.name + (remove && dish ? ' (' + ((s.byId[dish.restaurant_id] || {}).name || '') + ')' : where) + (remove ? ' from' : ' to') +
         ' your favourites. Nothing is changed yet — tap Confirm and it is done.',
-      { cards: rest ? [restCard(s, rest)] : [dishCard(s, dish)],
+      { cards: dish ? [dishCard(s, dish)] : [restCard(s, rest)],
         actions: [confirmCard(remove ? 'favourite_remove' : 'favourite_add',
-          (remove ? 'Remove from favourites: ' : 'Save to favourites: ') + target.name,
+          (remove ? 'Remove from favourites: ' : 'Save to favourites: ') + target.name + where,
           { entity_type: target.type, entity_id: target.id }, 'Yes, do it')] });
   }
 
@@ -2492,7 +2527,7 @@ async function deterministic(s, q, user, history, cartCtx, turns) {
   if (every) return every;
   const scheduled = await scheduleIntent(s, q, user, turns).catch(() => null);
   if (scheduled) return scheduled;
-  const acct = await accountIntent(s, q, user, history, cartCtx);
+  const acct = await accountIntent(s, q, user, history, cartCtx, turns);
   if (acct) return acct;
   const help = await helpIntent(s, q, user, history, cartCtx);
   if (help) return help;
@@ -3275,6 +3310,10 @@ function flTePrepare(raw) {
   t = t.replace(/\b(?:inkonchem|konchem|koncham|inka)?\s*takkuva\s*(?:di|dhi|ga)?\s*(?:chupinchu|choopinchu|chupinchi|cheppu)?\b/gi,
       (x) => /takkuva\s*(di|dhi)/i.test(x) || /chupin|choopin|cheppu/i.test(x) ? ' cheaper one ' : x)
     .replace(/\b(?:ade|adhe|ide|idhe|daanni|danni)\s+(?:oka\s+)?(\d{1,2})\s*(?:chey|cheyyi|cheyandi|cheyyandi)\b/gi, ' make it $1 ');
+  // favourites: "roti favourite chey" / "favourite lo pettu" is a save,
+  // "favourite nunchi teseyi" already became remove above.
+  t = t.replace(/\bfavou?rites?\s+lo\s+(?:pettu|veyyi|vey|add\s+chey\w*)\b/gi, ' add to favourites ')
+    .replace(/\bfavou?rites?\s+(?:chey|cheyyi|cheyyandi|cheyandi)\b/gi, ' make favourite ');
   t = t.replace(/\bninna\b/gi, ' yesterday ').replace(/నిన్న/g, ' yesterday ')
     .replace(/\b(?:naa\s+)?order\s+cancel\s*(?:chey|cheyyi|cheyandi)?\b/gi, ' cancel my order ')
     .replace(/\bcancel\s*(?:chey|cheyyi)\s+(?:naa\s+)?order\b/gi, ' cancel my order ');
@@ -3779,7 +3818,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       /\brider\b[^.?!]*\b(where|late|eta)\b/.test(n) ||
       /\b(how|what is)\b[^.?!]*\bgroup order\b/.test(n))) {
     try {
-      const det = (await accountIntent(s, q, req.user, hist, cartCtx)) ||
+      const det = (await accountIntent(s, q, req.user, hist, cartCtx, turns)) ||
         (await deterministic(s, q, req.user, hist, cartCtx, turns));
       if (det) out = Object.assign(det, { brain: 'deterministic' });
     } catch (e) { /* brain still there */ }
@@ -3822,16 +3861,18 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     if (pn && !norm(q).includes(norm((pn.payload || {}).name || '###'))) {
       /* "change my name" with no new name: the model once confirmed the
          CURRENT name back (caught live b1037). Ask, never guess. */
-      const det = await accountIntent(s, q, req.user, hist, cartCtx).catch(() => null);
+      const det = await accountIntent(s, q, req.user, hist, cartCtx, turns).catch(() => null);
       out = det ? Object.assign(det, { brain: out.brain || 'deterministic' })
         : Object.assign(reply('What name should Floop use for you? Tell me like this: my name is Priya.'), { brain: out.brain });
     } }
-  if (!(out.actions || []).some((a) => a && a.type === 'confirm')) {
-    try { const det = await accountIntent(s, q, req.user, hist, cartCtx);
-      if (det && (det.actions || []).some((a) => a && a.type === 'confirm'))
-        out = Object.assign(det, { brain: out.brain || 'deterministic' });
-    } catch (e) { /* guard only */ }
-  }
+  { const favAsk = /\b(favourite|favorite|favourites|favorites|heart)\b/.test(norm(q)) &&
+      /\b(add|save|remove|delete|make|put|chey|cheyyi|pettu|veyyi|teseyi)\b/.test(norm(q) + ' ' + qRaw.toLowerCase());
+    if (favAsk || !(out.actions || []).some((a) => a && a.type === 'confirm')) {
+      try { const det = await accountIntent(s, q, req.user, hist, cartCtx, turns);
+        if (det && (favAsk || (det.actions || []).some((a) => a && a.type === 'confirm')))
+          out = Object.assign(det, { brain: out.brain || 'deterministic' });
+      } catch (e) { /* guard only */ }
+    } }
   { const cf = (out.actions || []).find((a) => a && a.type === 'confirm');
     if (cf) {
       if (cf.kind === 'favourite_add' || cf.kind === 'favourite_remove') {
