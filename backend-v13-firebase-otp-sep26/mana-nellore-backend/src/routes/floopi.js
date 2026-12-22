@@ -235,6 +235,7 @@ function flExplicitCartIntent(original, translated, turns) {
   // Strong explicit: add / cart words, in any of the three languages.
   const addExcl = /\badd\s+(an?\s+|the\s+|my\s+)?(address|favourite|favorite|notification|name|coupon|money|note|onion|garlic|coriander|chilli|chili|extra|less|more\s+spicy)\b/.test(both) &&
     !/\bcart\b/.test(both);
+  if (/\b(increase|decrease|reduce)\s+(the\s+)?quantity\b/.test(t) || /\bquantity\s+(penchu|tagginchu)\b/.test(o)) return true;
   if (!addExcl && (/\badd\b/.test(t) || /\badd\s+(chey|cheyyi|cheyyandi|cheyyava|cheyava|cheyyana)\b/.test(o) ||
       /\bcart\s*lo\s+(add|veyyi|vey|vesey|veseyi|pettu|pettandi|pettandi|veseyandi)\b/.test(o) ||
       /\b(put|add)\s+(it\s+|that\s+|this\s+|them\s+|these\s+|those\s+|all\s+)?(in|into|to)\s+(my\s+|the\s+)?cart\b/.test(t) ||
@@ -554,6 +555,11 @@ async function flTrainIntent(s, q, original, user, hist, turns) {
     return reply(rows[0] ? 'Your open group code is ' + rows[0].code + '. Friends add their dishes, you close it into one checkout.'
       : 'No open group right now. Open a restaurant, tap Group, and share the 6-character code it gives you.');
   }
+  // Explicit cart words but no dish named: ask which, never 'not on Floop'.
+  if (flExplicitCartIntent(original, q, turns) && !queryWords(q).filter((w) => menuVocab(s).has(w)).length &&
+      !/\b(remove|clear|teseyi|teeseyi)\b/.test(n + ' ' + raw.toLowerCase()))
+    return reply('Which dish shall I add to your cart? Name it — biryani, dosa, idli — and I will get it ready. Nothing will be ordered.',
+      { suggestions: ['Cheapest biryani', 'Veg under \u20b9200'] });
   // Vague party/function: ask, remember, then plan. Never guess.
   const eventWords = /\b(party|function|birthday|get together|gettogether|guests coming|hostel friends|office lunch|family dinner|family lunch|celebration)\b/;
   const histText = (hist || []).map((h) => String(h.text || '')).join(' ');
@@ -673,7 +679,7 @@ function isFloopQuestion(s, q) {
   return ws.some((w) => vocab.has(w)) || fixWords(s, ws).some((w) => vocab.has(w) || FLOOP_WORDS.has(w));
 }
 const REFUSAL = 'I’m Floopi — I only know Floop: every dish, price, kitchen, fee and your own orders in Nellore. ' +
-  'I can’t help with that one, but ask me for the cheapest biryani and I’m very good.';
+  'I can’t help with that one, but ask me for the cheapest biryani — what are you craving? and I’m very good.';
 
 /* ---------------- natural language (Lokesh 2026-12-21: "Its not reading
    natural language" — "dont forget to add dosa" was searched word for
@@ -1099,7 +1105,7 @@ async function helpIntent(s, q, user, history, cartCtx) {
       { cards: [dishCard(s, d)], actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty: 1, note: '' }] }] });
   }
 
-  if (/\b(show|what is|whats|see|my|what) (is )?(in )?(my )?cart\b|\bcart (items|total|lo|contents)\b|^my cart$|^cart$|\bwhat is in (the |my )?cart\b/.test(n)) {
+  if (!/\b(add|put|order|buy|veyyi|pettu|teesuko)\b/.test(n) && /\b(show|what is|whats|see|my|what) (is )?(in )?(my )?cart\b|\bcart (items|total|lo|contents)\b|^my cart$|^cart$|\bwhat is in (the |my )?cart\b/.test(n)) {
     if (!cart.length) return reply('Your cart is empty right now. Tell me a craving and I will get it ready.',
       { actions: [{ type: 'link', hash: '#/cart', label: 'Open cart' }], suggestions: CHIPS });
     const lines = cart.map((c) => { const d = s.dishes.find((x) => x.id === c.dish_id);
@@ -3064,7 +3070,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
    translation. English asks never touch any of this: no extra call,
    no extra wait. Voice: Whisper now listens in the customer's own
    language instead of being forced to English. */
-const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha sari sarey teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga late aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu chestunnav chestunnaru kaavaali biryaani annayya pampistha pampisthanu varsham paduthundi padutundi vedi vediga enti naavi chestha chesthanu kavala chudali function party guests birthday hostel').split(' '));
+const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha sari sarey teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga late aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu chestunnav chestunnaru kaavaali biryaani annayya pampistha pampisthanu varsham paduthundi padutundi vedi vediga enti naavi chestha chesthanu kavala chudali function party guests birthday hostel tinalani emunnayi daggarlo daggara kadupu ninde dabbulu cheyyacha cheyyali undali kalipi rendi moodu nalugu aaru edu enimidi tommidi padi vandha veyyi mandiki mandi vallu vaaru variki intlo bayata kinda paina mundu venaka pakkana eduru dooram daggaraga takkuvaga ekkuvaga saripothundi saripodu chaalu chalu inkonchem inkoncham peddaga chinnaga kotthaga paathaga ruchi ruchiga kaaramga challaga vediga amma nanna pillalu peddalu chinna pedda').split(' '));
 function flDetectLang(q) {
   const t = String(q || '');
   if (/[\u0C00-\u0C7F]/.test(t)) return 'te'; // Telugu script
