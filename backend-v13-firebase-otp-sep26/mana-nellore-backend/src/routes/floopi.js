@@ -312,7 +312,14 @@ function flCartGuard(s, out, original, translated, turns) {
   const adds = actions.filter((a) => a && CART_ADD.includes(a.type));
   const dishCards = (out.cards || []).filter((c) => c && c.type === 'dish');
   const explicit = flExplicitCartIntent(original, translated, turns);
-  if (explicit) return out;
+  // A clock ask is a schedule, never a cart add now (Lokesh: "Asli
+  // nunchi Biryani 10 PM ki kavali" landed in the cart). Code last word
+  // over both brains, in every language the clock can be typed in.
+  const schedAsk = (() => { try {
+    return scheduleAsk(translated) === 'create' ||
+      scheduleAsk(flTePrepare(original)) === 'create';
+  } catch (e) { return false; } })();
+  if (explicit && !schedAsk) return out;
   const askFor = (cards) => {
     const many = cards.length > 1;
     return { ask: many ? 'Shall I add these to your cart?' : 'Shall I add it to your cart?',
@@ -327,6 +334,7 @@ function flCartGuard(s, out, original, translated, turns) {
     out.suggestions = [chip].concat(sug).slice(0, 3);
   };
   if (!adds.length) {
+    if (schedAsk) return out; // schedule options/confirm: no cart ask
     // Show-only answers still ask, unless the reply is plainly not an
     // offer (closed kitchen, removal, account confirm, order status).
     const r = String(out.reply || '');
@@ -2501,12 +2509,18 @@ function scheduleAsk(q) {
   if (/\b(schedul(e|ed|ing)?|scheduel|scedule|schdule)\b/.test(t)) return 'create';
   if (/\b(every day|daily|everyday|weekly|every week|every (monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/.test(t) && /\b(order|send|deliver|bring|get)\b/.test(t)) return 'create';
   if (/\b(order|send|deliver|bring|get me|buy)\b/.test(t) && sched.parseScheduleTime(q)) return 'create';
+  // "I want biryani from Asli for/by 10 PM", "dinner 10 PM ki kavali":
+  // wanting food at a clock time is a schedule, not a cart add now.
+  // Questions about hours/availability/money are not.
+  if (/\b(want|need|kavali|dinner|lunch|breakfast|tiffin)\b/.test(t) && sched.parseScheduleTime(q) &&
+      !/\b(open|closed|close|closes|opens|available|fee|surge|gst|how much|price|where|why|until|till|varaku)\b/.test(t))
+    return 'create';
   if (/\bif\b[^.?!]*\b(open|opened|opens)\b/.test(t) && /\border\b/.test(t)) return 'create';
   // No verb at all is how people type: "every day at 9:00 PM roti",
   // "roti at 10:00". A clock plus food is a schedule; a question about
   // hours or money is not.
   if (sched.parseScheduleTime(q) && !/\b(open|closed|close|closes|opens|fee|surge|gst|how much|price|where|why)\b/.test(t) &&
-      (/\b(every day|daily|everyday|weekly|every week|tomorrow|tonight|in \d+ (minutes|hours))\b/.test(t) || /\bat \d{1,2}(:\d{2})?\s*(am|pm)?\b/.test(t)))
+      (/\b(every day|daily|everyday|weekly|every week|tomorrow|tonight|in \d+ (minutes|hours))\b/.test(t) || /\b(at|for|by|around) \d{1,2}(:\d{2})?\s*(am|pm)?\b/.test(t)))
     return 'create';
   return null;
 }
@@ -2524,7 +2538,8 @@ function cleanScheduleText(q) {
     .replace(/\b\d{1,2}(?:[:.]\d{2})?\s*(am|pm)\b/g, ' ')
     .replace(/\b\d{1,2}:\d{2}\b/g, ' ')
     .replace(/\b(?:at|for)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(am|pm|o\s*clock)?\b/g, ' ')
-    .replace(/\b(schedule|scheduled|scheduling|scheduel|scedule|schdule|tonight|tomorrow|today|later|every day|daily|everyday|repeat|weekly|every|days|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night|if|open|opened|opens|restaurant|resturant|kitchen|is|are|the|please|pls|can you|could you|floopi|make it|do it|mother|father|parents|amma|nanna|kids|children|pillalu|family|friend|friends|wife|husband|brother|sister|anna|akka|home|house|office|hostel|for)\b/g, ' ')
+    .replace(/\b(schedule|scheduled|scheduling|scheduel|scedule|schdule|tonight|tomorrow|today|later|every day|daily|everyday|repeat|weekly|every|days|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night|dinner|lunch|breakfast|tiffin|meal|food|annam|tindi|want|need|kavali|naku|naaku|nunchi|from|raatri|ratri|udayam|sayantram|i|me|pettu|pettandi|chey|cheyyi|cheyyandi|veyyi|if|open|opened|opens|restaurant|resturant|kitchen|is|are|the|please|pls|can you|could you|floopi|make it|do it|mother|father|parents|amma|nanna|kids|children|pillalu|family|friend|friends|wife|husband|brother|sister|anna|akka|home|house|office|hostel|for)\b/g, ' ')
+    .replace(/రాత్రి|ఉదయం|సాయంత్రం|మధ్యాహ్నం/g, ' ')
     .replace(/\bfor\s+(me|us|him|her|them)\b/g, ' ')
     .replace(/\bfor\s*$/g, ' ')
     .replace(/\s+/g, ' ').trim();
@@ -2642,6 +2657,32 @@ async function scheduleIntent(s, q, user, turns) {
 
   const named = matchRestaurant(s, cleanScheduleText(q)) || matchRestaurant(s, q);
   let foodText = cleanScheduleText(q);
+  { // "dinner 10 PM ki order pettu" names no dish (Lokesh: it auto
+    // picked 2 dishes). A meal word is not a selection: show real
+    // options for that time and let the user pick; only a named or
+    // selected dish is ever scheduled.
+    const mealM = norm(q).match(/\b(dinner|lunch|breakfast|tiffin)\b/);
+    const rest = norm(foodText).replace(/\b(order|schedule|send|deliver|bring|get|buy|me|my|the|a|an|please|pls|for|to|do|put|add|yes|ok|place|set|up|keep|book|make|go|ahead|some|something|anything)\b/g, ' ')
+      .replace(named ? new RegExp('\\b(' + words(named.name).filter((w) => w.length > 2).join('|') + ')\\b', 'g') : /$^/, ' ')
+      .replace(/\s+/g, ' ').trim();
+    if (mealM && !rest) {
+      const veg = vegOf(q);
+      const pool = s.dishes.filter((d) => d.available !== false && !flRawOrGeneric(d) && !flDrinkOnly(d) &&
+          (veg == null || !!d.veg === veg) && (!named || d.restaurant_id === named.id))
+        .sort((a, b) => (openNow(s.byId[b.restaurant_id]) ? 1 : 0) - (openNow(s.byId[a.restaurant_id]) ? 1 : 0) ||
+          (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise);
+      const seen = new Set(); const opts = [];
+      for (const d of pool) { const k = norm(d.name); if (seen.has(k)) continue; seen.add(k); opts.push(d); if (opts.length >= 6) break; }
+      const meal = mealM[1];
+      if (!opts.length)
+        return reply('I have the time — ' + sched.fmtWhenIST(t.at) + ' — but no ' + meal +
+          ' dish I can honestly show right now. Name a dish and I will set it up for then.');
+      return reply('For ' + meal + ' at ' + sched.fmtWhenIST(t.at) + ', pick one — I will not choose your food for you, and nothing is added or scheduled yet. ' +
+        'Tap a dish, or say “first one at ' + sched.fmtTimeIST(t.at) + '”, and I will show the exact schedule card to confirm.',
+        { cards: opts.map((d) => dishCard(s, d)),
+          suggestions: ['First one at ' + sched.fmtTimeIST(t.at), 'Show veg only', 'Cheapest biryani'] });
+    }
+  }
   if (named) words(named.name).forEach((w) => { if (w.length > 2) foodText = foodText.replace(new RegExp('\\b' + w + '\\b', 'g'), ' '); });
   foodText = foodText.replace(/\b(from|at|in)\b\s*$/g, '').replace(/\s+/g, ' ').trim();
   let wanted = parseItems(s, foodText);
@@ -5094,11 +5135,23 @@ function flTePrepare(raw) {
   // bare "10 ki" is a clock when an order is being placed, or a part of
   // the day is named — never a quantity. "4 members ki" cannot match:
   // the number must sit right against ki.
-  if (/\b(order|pettu|pettandi|pampinchu|pampandi|deliver|send|chey|cheyyi|cheyyandi|schedule|kavali|raavali|ravali|vastunda)\b|ఆర్డర్|పెట్టు|పెట్టండి|చేయి|చేయండి|కావాలి|రావాలి/.test(low) || mer) {
-    t = t.replace(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*(?:ki|ku)\b/gi, (x, h, m, ap) => clock(h, m, ap))
+  if (/\b(order|pettu|pettandi|pampinchu|pampandi|deliver|send|chey|cheyyi|cheyyandi|schedule|kavali|raavali|ravali|vastunda|dinner|lunch|breakfast)\b|ఆర్డర్|పెట్టు|పెట్టండి|చేయి|చేయండి|కావాలి|రావాలి|డిన్నర్|లంచ్/.test(low) || mer) {
+    // "10 PM ki", "10 PM కి", "10PMకి" — the ki can be Telugu script
+    // (Lokesh: that one added to cart instead of scheduling).
+    t = t.replace(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*(?:ki|ku|కి|కు)(?=\s|$)/gi, (x, h, m, ap) => clock(h, m, ap))
       .replace(/\b(\d{1,2})(?::(\d{2}))?\s*(?:ki|ku)\b/gi, (x, h, m) => (Number(h) >= 1 && Number(h) <= 12 ? clock(h, m) : x))
       .replace(/(\d{1,2})(?::(\d{2}))?\s*(?:కి|కు)(?=\s|$)/g, (x, h, m) => (Number(h) >= 1 && Number(h) <= 12 ? clock(h, m) : x));
+    // Bare "biryani kavali 10 PM" / "10 PM dinner kavali": beside a
+    // want/order word the PM time is the schedule clock. "10 PM
+    // varaku" (until) is hours talk, never pinned.
+    if (!/\b(varaku|until|till)\b|వరకు/.test(low))
+      t = t.replace(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/gi,
+        (x, h, m, ap, off, str) => Number(h) >= 1 && Number(h) <= 12 &&
+          !/\bat\s*$/i.test(str.slice(0, off)) ? clock(h, m, ap) : x);
   }
+  t = t.replace(/నుంచి|నుండి/g, ' from ').replace(/నాకు|నాకూ/g, ' I ')
+    .replace(/డిన్నర్/g, ' dinner ').replace(/లంచ్/g, ' lunch ')
+    .replace(/బిర్యానీ/g, ' biryani ').replace(/ఆస్లి/g, ' Asli ');
   // money and people
   t = t.replace(/\b(?:rs\.?|rupees|rupayalu)?\s*(\d{2,6})\s*(?:lopu|lope|lone|kante\s*takkuva)\b/gi, ' under ₹$1 ')
     .replace(/(\d{2,6})\s*(?:లోపు|కంటే\s*తక్కువ)/g, ' under ₹$1 ')
