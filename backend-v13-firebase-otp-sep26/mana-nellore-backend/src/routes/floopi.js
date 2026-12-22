@@ -504,7 +504,12 @@ function flPeopleBudgetParse(q, original) {
       text.match(/\b(\d{2,6})\s*(?:per person|per head|each person|per member|each)\b/) ||
       text.match(/\b(?:okkokkariki|okkokkari)\s*(\d{2,6})\b/) ||
       // "200 ki" beside people is the money for everyone, never a clock
-      text.match(/\b(\d{3,6})\s*(?:ki|ku)\b/) ||
+      text.match(/\b(\d{3,6})\s*(?:ki|ku|lo|lopu|lope|within|under)\b/) ||
+      // "oka thousand lo" / "veyyi lopu" beside people is the budget
+      // (Lokesh: "10 members friends unnaru, thousand lo order" was
+      // searched as a dish called members). Bare veyyi stays put.
+      (() => { const t = text.match(/\b(rendu|moodu|nalugu|naalugu|aidu|two|three|four|five|oka|one)?\s*(thousand|veyyi|veyi)\s*(?:rupees|rupayalu)?\s*(lo|lopu|lope|ki|ku|within|under)?\b/);
+        return t && (t[3] || t[1]) ? [t[0], String((({rendu:2,moodu:3,nalugu:4,naalugu:4,aidu:5,two:2,three:3,four:4,five:5})[t[1]] || 1) * 1000)] : null; })() ||
       raw.match(/(\d{2,6})\s*(?:రూపాయలకి|రూపాయలు)?\s*(?:కి|కు|లోపు)(?=\s|$)/);
     if (m) cap = Number(m[1]) * 100;
   }
@@ -4722,12 +4727,48 @@ function provider() {
   if (p === 'openai') return process.env.OPENAI_API_KEY ? 'openai' : null;
   return process.env.OPENAI_API_KEY ? 'openai' : (process.env.GROQ_API_KEY ? 'groq' : null);
 }
-function modelFor(prov) {
+function modelFor(prov, tier) {
   if (!prov) return null;
-  // llama-3.3-70b-versatile is gone from Groq's free tier (live 2026-12-21:
-  // provider 404 model_not_found). openai/gpt-oss-120b is Groq's production
-  // tool-calling model. FLOOPI_MODEL still overrides everything.
-  return process.env.FLOOPI_MODEL || (prov === 'groq' ? 'openai/gpt-oss-120b' : 'gpt-4o-mini');
+  // Smart routing (Lokesh 2026-12-22: easy chinna brain, hard pedda
+  // brain). Groq production tool models Dec 2026: gpt-oss-120b is the
+  // largest (hard: meaning/Telugu/negation/follow-up/party/schedule/
+  // dialogue), gpt-oss-20b is the small fast one (easy asks +
+  // translation-out words). Llama models are enterprise-only now.
+  if (process.env.FLOOPI_MODEL) return process.env.FLOOPI_MODEL;
+  if (prov !== 'groq') return 'gpt-4o-mini';
+  return tier === 'easy'
+    ? (process.env.FLOOPI_MODEL_EASY || 'openai/gpt-oss-20b')
+    : (process.env.FLOOPI_MODEL_HARD || 'openai/gpt-oss-120b');
+}
+/* Which brain earns this question? Code intents already answered the
+   exact ones for free; this only routes what reaches a model.
+   Hard = meaning work a small brain misreads (Lokesh's members/
+   thousand, negation scope, follow-ups, Telugu). Easy = one clear
+   dish/fact ask. When unsure, hard: a wrong cheap answer costs more
+   than the tokens. */
+function flRouteBrain(q, raw, history, turns) {
+  const text = ' ' + norm(q) + ' ' + String(raw || '').toLowerCase() + ' ';
+  const words = norm(q).split(/\s+/).filter(Boolean).length;
+  const hardWhy = [];
+  if (/[\u0C00-\u0C7F]/.test(String(raw || ''))) hardWhy.push('telugu-script');
+  if (/\b(vaddu|kaadhu|kadu|not|no|instead|replace|change|correct|means|ante|bore|tired|sad|sick|why|compare|better|versus|difference|what if|decide|surprise|recommend|suggest|party|function|birthday|guests|friends|members|people|family|kids|children|budget|schedule|tomorrow|repu|anni|inkoti|ade|ide|previous|cheaper|spicier|same kitchen)\b/.test(text)) hardWhy.push('meaning');
+  if ((history || []).length && words <= 9) hardWhy.push('follow-up');
+  if ((turns || []).some((t) => (t.dishes || []).length) && words <= 9) hardWhy.push('shown-cards');
+  if (words > 14) hardWhy.push('long');
+  const constraints = ['budget','under','veg','non veg','protein','healthy','spicy','mild','near','open','cheapest','best','light','protein']
+    .filter((w) => text.includes(w)).length;
+  if (constraints >= 3) hardWhy.push('constraints');
+  if (/\d/.test(text) && /\b(people|members|friends|mandi|budget|thousand|veyyi|at|pm|am|ki|lopu)\b/.test(text)) hardWhy.push('numbers');
+  return { tier: hardWhy.length ? 'hard' : 'easy', why: hardWhy };
+}
+/* Cost guard: hard tokens have their own daily ceiling; past it hard
+   questions downgrade to the small brain instead of dying, and past
+   the total ceiling code answers. Env-tunable, never unbounded. */
+function flHardCap() { return Number(process.env.FLOOPI_DAILY_HARD_TOKENS) || 1500000; }
+function flTierFor(prov, route) {
+  if (!prov || process.env.FLOOPI_MODEL) return 'hard';
+  if (route && route.tier === 'hard' && aiDayNow().hardTokens >= flHardCap()) return 'easy';
+  return (route && route.tier) || 'hard';
 }
 const DIET = { type: 'string', enum: ['any', 'veg', 'non-veg'], description: 'any unless the user explicitly asked veg or non-veg. Never guess a diet.' };
 const TOOLS = [
@@ -4821,20 +4862,28 @@ async function tasteLine(user) {
 /* Spend safety: real provider usage counted per day; past the daily
    token ceiling the code fallback answers instead of the AI, so a viral
    day or an abuser can never run up an unbounded bill. Env-tunable. */
-const aiDay = { day: '', tokens: 0, questions: 0 };
+const aiDay = { day: '', tokens: 0, questions: 0, hardTokens: 0, easyTokens: 0, hardQuestions: 0, easyQuestions: 0 };
 function aiDayNow() {
   const d = new Date().toISOString().slice(0, 10);
-  if (aiDay.day !== d) { aiDay.day = d; aiDay.tokens = 0; aiDay.questions = 0; }
+  if (aiDay.day !== d) { aiDay.day = d; aiDay.tokens = 0; aiDay.questions = 0;
+    aiDay.hardTokens = 0; aiDay.easyTokens = 0; aiDay.hardQuestions = 0; aiDay.easyQuestions = 0; }
   return aiDay;
+}
+function aiCountTokens(model, n) {
+  if (!n) return;
+  const d = aiDayNow(); d.tokens += n;
+  if (/20b/.test(String(model || ''))) d.easyTokens += n; else d.hardTokens += n;
 }
 function aiBudgetLeft() {
   return aiDayNow().tokens < (Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000);
 }
-async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
+async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ) {
   const prov = provider(); if (!prov) return null;
   const url = prov === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
   const key = prov === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
-  const model = modelOverride || modelFor(prov);
+  const route = flRouteBrain(q, rawQ || q, history, turns);
+  const tier = modelOverride ? (/20b/.test(modelOverride) ? 'easy' : 'hard') : flTierFor(prov, route);
+  const model = modelOverride || modelFor(prov, tier);
   const cards = [], actions = []; let toolCalls = 0; let usedTokens = 0;
   const addCards = (cs) => cs.forEach((c) => { if (!cards.some((x) => x.type === c.type && x.id === c.id)) cards.push(c); });
 
@@ -5053,18 +5102,18 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
           // 400 tokens can come back empty. Low effort + real headroom keeps it
           // fast and cheap; the visible answer is still capped by the prompt.
           /gpt-oss/.test(model)
-            ? { reasoning_effort: hard ? 'medium' : 'low', include_reasoning: false, max_completion_tokens: veryHard ? 1900 : (hard ? 1600 : 900) }
+            ? { reasoning_effort: tier === 'easy' ? 'low' : (hard ? 'medium' : 'low'), include_reasoning: false, max_completion_tokens: tier === 'easy' ? 700 : (veryHard ? 1900 : (hard ? 1600 : 1100)) }
             : { max_tokens: 400 })) });
     } finally { clearTimeout(t); }
     if (!res.ok) { let d=''; try { const j=await res.json(); d=String((j.error&&(j.error.code||j.error.type))||'').replace(/[^a-z0-9_.-]/gi,'').slice(0,60); } catch(e){} throw new Error('provider ' + res.status + (d?' '+d:'')); }
     const data = await res.json();
-    if (data.usage && data.usage.total_tokens) { usedTokens += data.usage.total_tokens; aiDayNow().tokens += data.usage.total_tokens; }
+    if (data.usage && data.usage.total_tokens) { usedTokens += data.usage.total_tokens; aiCountTokens(model, data.usage.total_tokens); }
     const msg = data.choices && data.choices[0] && data.choices[0].message;
     if (!msg) throw new Error('provider empty');
     if (!msg.tool_calls || !msg.tool_calls.length) {
       const text = String(msg.content || '').replace(/\*\*/g, '').replace(/^#+\s*/gm, '').replace(/\b(fees_and_policy|search_dishes|find_items|plan_meal|my_taste|my_orders|my_account|app_knowledge|propose_change|cart_ready|cart_control|restaurant_info)\b/g, 'Floop').trim();
       if (/(₹\s*){5,}/.test(text) || /(.)\1{14,}/.test(text)) throw new Error('model reply degenerated');
-      return text ? { reply: text, cards: cards.slice(0, 8), actions, suggestions: CHIPS.slice(0, 3), brain: prov, toolCalls, ai_tokens: usedTokens || undefined } : null;
+      return text ? { reply: text, cards: cards.slice(0, 8), actions, suggestions: CHIPS.slice(0, 3), brain: prov + '-' + tier, ai_tier: tier, ai_why: route.why, toolCalls, ai_tokens: usedTokens || undefined } : null;
     }
     // Echo back only the standard fields — gpt-oss also returns a reasoning
     // field, and sending provider extras back can 400 the next round.
@@ -5101,11 +5150,11 @@ function flDetectLang(q) {
   return words.some((w) => FL_TANGLISH.has(w) || (flLearned.has(w) && flLearned.get(w).kind === 'tanglish')) ? 'tanglish' : null;
 }
 const flDigits = (t) => String(t || '').replace(/[\u0C66-\u0C6F]/g, (d) => String(d.charCodeAt(0) - 0x0C66));
-async function flModelStrings(system, texts) {
+async function flModelStrings(system, texts, tier) {
   const prov = provider(); if (!prov || !aiBudgetLeft() || !texts.length) return null;
   const url = prov === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
   const key = prov === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
-  const model = modelFor(prov);
+  const model = modelFor(prov, flTierFor(prov, { tier: tier || 'easy' }));
   const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 14000);
   let res;
   try {
@@ -5118,7 +5167,7 @@ async function flModelStrings(system, texts) {
   } finally { clearTimeout(timer); }
   if (!res.ok) return null;
   const data = await res.json();
-  if (data.usage && data.usage.total_tokens) aiDayNow().tokens += data.usage.total_tokens;
+  if (data.usage && data.usage.total_tokens) aiCountTokens(model, data.usage.total_tokens);
   const raw = String((data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '');
   const m = raw.match(/\[[\s\S]*\]/); if (!m) return null;
   let arr; try { arr = JSON.parse(m[0]); } catch (e) { return null; }
@@ -5345,14 +5394,15 @@ function flTePrepare(raw) {
     .replace(/\b(?:oka|okaa)?\s*(\d{3,6})\s*(?:rupees|rupayalu|rupayalaki)\b/gi, ' budget ₹$1 ')
     .replace(/(రెండు|మూడు|నాలుగు|ఐదు)?\s*(?:వెయ్యి|వేలు)\s*(?:రూపాయలకి|రూపాయలు)?\s*(?:కి|కు)?/g,
       (x, w) => ' budget ₹' + (({ 'రెండు':2, 'మూడు':3, 'నాలుగు':4, 'ఐదు':5 })[w] || 1) * 1000 + ' ')
-    .replace(/\b(rendu|moodu|nalugu|naalugu|aidu|aaru|edu|yedu|enimidi|tommidi|padi)?\s*(?:veyyi|veyi)\s*(?:rupees|rupayalu|rupayalaki)?\s*(?:ki|ku)?\b/gi,
+    .replace(/\b(rendu|moodu|nalugu|naalugu|aidu|aaru|edu|yedu|enimidi|tommidi|padi)?\s*(?:veyyi|veyi)\s*(?:rupees|rupayalu|rupayalaki)?\s*(?:ki|ku|lo|lopu|lope)?\b/gi,
       (x, w) => {
         const mult = { rendu:2, moodu:3, nalugu:4, naalugu:4, aidu:5, aaru:6, edu:7, yedu:7, enimidi:8, tommidi:9, padi:10 };
-        if (!w && !/(ki|ku|rupees|rupaya|కి|కు|రూపాయ)/i.test(x) && !partyCtx) return x; // bare veyyi = put
+        if (!w && !/(ki|ku|lo|lopu|rupees|rupaya|కి|కు|రూపాయ)/i.test(x) && !partyCtx) return x; // bare veyyi = put
         return ' budget ₹' + ((mult[String(w || '').toLowerCase()] || 1) * 1000) + ' ';
       })
-    .replace(/\b(?:oka|one|1)?\s*thousand\s*(?:rupees)?\s*(?:ki|ku)?\b/gi,
-      (x) => partyCtx || /ki|ku|rupees/i.test(x) ? ' budget ₹1000 ' : x);
+    .replace(/\b(rendu|moodu|nalugu|naalugu|aidu|two|three|four|five|oka|one|1)?\s*thousand\s*(?:rupees)?\s*(?:ki|ku|lo|lopu|lope|within|under)?\b/gi,
+      (x, w) => partyCtx || w || /ki|ku|lo|lopu|rupees|within|under/i.test(x)
+        ? ' budget ₹' + (({rendu:2,moodu:3,nalugu:4,naalugu:4,aidu:5,two:2,three:3,four:4,five:5})[String(w||'').toLowerCase()] || 1) * 1000 + ' ' : x);
   if (partyCtx)
     t = t.replace(/\b(?:oka|okaa|around|about)\s+(\d{3,6})\b/gi, ' budget ₹$1 ');
   const mer = /\b(udayam|morning)\b|ఉదయం/.test(low) ? ' AM'
@@ -5493,7 +5543,7 @@ async function flTranslateIn(q) {
     'Nellore food words: naaku kavali = I want, cheppu = tell me, choopinchu = show me, entha = how much, ekkada = where, eppudu = when, repu = tomorrow, ivvala = today, ippudu = now, raatri = tonight, udayam = morning, lopu = under/within, takkuva = less, ekkuva = more, kaaram takkuva = less spicy, aakali = hungry, annam = rice, perugu annam = curd rice, koora = curry, pappu = dal, neellu = water, amma nanna = parents, pillalu = children, intiki = to home, malli = again, kuda = also, matrame = only, anni = all, manchi = good, vediga = hot, order chey = order it, pettu = put/add, aapu = stop/cancel, naa order ekkada = where is my order. ' +
     'Keep emotion, jokes, sarcasm, why/compare/what-if and corrections faithful: enduku = why, aithe = if, edi = which is better, renditilo = of the two, nene chestha = you for me, cheyyi = me, alisipoyanu = I am tired, bagoledu = I am sad, kottindi = I am bored, nenu adi analedu = that is not what I said, gurthu pettuko = remember this. ' +
     'Numbers in words become digits (rendu = 2, moodu = 3, aidu = 5, padi = 10, vanda = 100, veyyi = 1000). Times keep their clock and AM/PM sense (raatri 10 ki = at 10:00 PM, udayam 8 ki = at 8:00 AM).' + flLearnedGlossary(q),
-    [flTePrepare(q)]);
+    [flTePrepare(q)], flRouteBrain(q, q, [], []).tier);
   return out ? flCacheSet(ck, out[0].slice(0, 500)) : null;
 }
 async function flTranslateOut(out, lang) {
@@ -5850,10 +5900,10 @@ setInterval(flLearnTick, 120000).unref(); // she studies whenever evidence waits
 /* ---------------- routes ---------------- */
 router.get('/status', ah(async (req, res) => {
   const s = await loadSnapshot();
-  res.json({ ok: true, name: 'Floopi', brain: (provider() && !aiDead) ? provider() : 'deterministic', ai_configured: provider(), ai_model: modelFor(provider()),
+  res.json({ ok: true, name: 'Floopi', brain: (provider() && !aiDead) ? provider() : 'deterministic', ai_configured: provider(), ai_model: modelFor(provider(), 'hard'), ai_routing: { hard_model: modelFor(provider(), 'hard'), easy_model: modelFor(provider(), 'easy'), rule: 'easy small brain, hard big brain, hard cap downgrades to easy, total cap code answers' },
     kitchens: s.restaurants.length, dishes: s.dishes.length, snapshot_at: new Date(s.at).toISOString(),
     caps: { per_minute: Number(process.env.FLOOPI_PER_MINUTE) || 10, per_day: Number(process.env.FLOOPI_PER_DAY) || 60 },
-    learning: await flLearnStatus(), places_orders: 'only a user-confirmed schedule, rechecked at its minute', scheduled_orders: { horizon_days: sched.HORIZON_DAYS, max_pending: sched.MAX_PENDING, tick_seconds: 30, price_ask_minutes: sched.PRICE_ASK_MINUTES }, last_ai: lastAi, voice: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3', last: lastVoice, today: voiceDay.day === new Date().toISOString().slice(0,10) ? voiceDay.n : 0, max_seconds: 45, stored: false }, photo: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_PHOTO_MODEL || 'qwen/qwen3.8-27b', last: (typeof lastPhoto !== 'undefined' ? lastPhoto : 'not tried yet'), stored: false }, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000 } });
+    learning: await flLearnStatus(), places_orders: 'only a user-confirmed schedule, rechecked at its minute', scheduled_orders: { horizon_days: sched.HORIZON_DAYS, max_pending: sched.MAX_PENDING, tick_seconds: 30, price_ask_minutes: sched.PRICE_ASK_MINUTES }, last_ai: lastAi, voice: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3', last: lastVoice, today: voiceDay.day === new Date().toISOString().slice(0,10) ? voiceDay.n : 0, max_seconds: 45, stored: false }, photo: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_PHOTO_MODEL || 'qwen/qwen3.8-27b', last: (typeof lastPhoto !== 'undefined' ? lastPhoto : 'not tried yet'), stored: false }, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, hard_questions: aiDayNow().hardQuestions, easy_questions: aiDayNow().easyQuestions, hard_tokens: aiDayNow().hardTokens, easy_tokens: aiDayNow().easyTokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000, daily_hard_token_ceiling: flHardCap() } });
 }));
 
 router.get('/permission', authenticate, ah(async (req, res) => {
@@ -6095,14 +6145,17 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // AI first whenever it can answer. Code is the fallback, not a rival:
   // only a refusal gate, a dead key or a live 429 cooldown skips it.
   if (!out && !gated && provider() && !aiDead && Date.now() >= aiCoolUntil && aiBudgetLeft()) {
+    const route = flRouteBrain(q, qRaw, hist, turns);
+    const tier = flTierFor(provider(), route);
     aiDayNow().questions++;
-    try { out = await aiChat(s, q, req.user, hist, cartCtx, null, turns); }
+    if (tier === 'hard') aiDayNow().hardQuestions++; else aiDayNow().easyQuestions++;
+    try { out = await aiChat(s, q, req.user, hist, cartCtx, null, turns, qRaw); }
     catch (e) {
-      // Free limits are PER MODEL (Dec 2026: 10/min, 100/day, 8k tokens/min,
-      // 200k/day on both gpt-oss models), so a 120b 429 tries the 20b brain
-      // once before code takes over. Same tools, same code guards.
-      if (/provider 429/.test(String(e.message)) && provider() === 'groq' && !process.env.FLOOPI_MODEL) {
-        try { out = await aiChat(s, q, req.user, hist, cartCtx, 'openai/gpt-oss-20b', turns); if (out) out.brain = 'groq-20b'; }
+      // Per-model limits: a hard-brain 429 downgrades to the small
+      // brain once before code takes over. Easy never upgrades on
+      // failure (cost), code answers instead. Same guards either way.
+      if (tier === 'hard' && /provider (429|5\d\d)/.test(String(e.message)) && provider() === 'groq' && !process.env.FLOOPI_MODEL) {
+        try { out = await aiChat(s, q, req.user, hist, cartCtx, modelFor('groq', 'easy'), turns, qRaw); if (out) out.brain = 'groq-easy-fallback'; }
         catch (e2) { e = e2; }
       }
       if (!out) { lastAi = String(e.message || 'error').slice(0, 120);
@@ -6762,4 +6815,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flFollowIntent, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flFollowIntent, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
