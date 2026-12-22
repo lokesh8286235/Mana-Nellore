@@ -414,6 +414,66 @@ function flShowManyIntent(s, q, original, explicit) {
       suggestions: ['Add all to cart', 'Cheaper', 'Veg under ₹200'] });
 }
 
+/* E design (Lokesh pick, 2026-12-21): top 10 + see all. When a dish
+   search matches more than 10, chat shows the best 10 only — open
+   kitchens first, then real rating, real orders, then price — plus
+   total_count, filter counts and a see-all route for the full page.
+   700 biryanis must never flood the chat. Additive fields only;
+   small results and every cart/confirm shape stay exactly as before.
+   Distance is NOT ranked or filtered: chat receives no customer
+   coordinates, so a "near" count would be invented. */
+function flTop10(s, out, q, original, turns) {
+  if (!out || !Array.isArray(out.cards)) return out;
+  const dishCards = out.cards.filter((c) => c && c.type === 'dish');
+  if (dishCards.length < 2) return out;
+  const actions = out.actions || [];
+  if (actions.some((a) => a && /^(confirm|cart_|link)/.test(String(a.type || '')))) return out;
+  if (flExplicitCartIntent(original, q, turns)) return out;
+  const n = norm(q);
+  if (/\b(cheapest|most expensive|costliest|protein|calories|gym|allerg|where is|order status|schedule|people|family|plan|party|guests|first one|second one|cheaper|that one|this one|remove|clear|checkout)\b/.test(n))
+    return out;
+  const veg = vegOf(q), cap = priceCap(q);
+  const ws = queryWords(q).filter((w) => menuVocab(s).has(w));
+  if (!ws.length && veg == null && !cap && !/\b(popular|trending|best|hungry|suggest|recommend)\b/.test(n))
+    return out;
+  const rest = matchRestaurant(s, q);
+  const oneKitchen = rest && dishCards.every((c) => String(c.restaurant_id) === String(rest.id));
+  const matches = searchDishes(s, q, { words: ws, veg, maxPaise: cap,
+    restaurantId: oneKitchen ? rest.id : undefined });
+  if (matches.length <= 10) return out; // small results unchanged
+  const rank = (d) => {
+    const r = s.byId[d.restaurant_id] || {};
+    return (openNow(r) ? 1000 : 0) +
+      (r.rating_count > 0 ? Number(r.rating_avg || 0) * 20 + Math.min(r.rating_count, 50) * 0.2 : 0) +
+      Math.log1p(d.ordered_count || 0) * 8 -
+      d.price_paise / 1000;
+  };
+  const top = matches.slice().sort((a, b) => rank(b) - rank(a) || a.price_paise - b.price_paise).slice(0, 10);
+  const label = ws.length ? ws.join(' ')
+    : (veg === true ? 'veg dishes' : veg === false ? 'non-veg dishes' : 'dishes') +
+      (cap ? ' under ' + rs(cap) : '');
+  const total = matches.length;
+  const vegCount = matches.filter((d) => d.veg).length;
+  const under200 = matches.filter((d) => d.price_paise <= 20000).length;
+  const openCount = matches.filter((d) => openNow(s.byId[d.restaurant_id])).length;
+  const filters = [{ id: 'best', label: 'Best', count: total, active: true },
+    { id: 'cheapest', label: 'Cheapest', count: total, query: 'cheapest ' + label }];
+  if (veg == null && vegCount > 0 && vegCount < total)
+    filters.push({ id: 'veg', label: 'Veg', count: vegCount, query: label + ' veg' });
+  if ((!cap || cap > 20000) && under200 > 0 && under200 < total)
+    filters.push({ id: 'under_200', label: 'Under ₹200', count: under200, query: label + ' under 200' });
+  if (openCount > 0 && openCount < total)
+    filters.push({ id: 'open_now', label: 'Open now', count: openCount, query: label + ' open now' });
+  out.cards = top.map((d) => dishCard(s, d));
+  out.total_count = total;
+  out.shown_count = top.length;
+  out.query_label = label;
+  out.filters = filters;
+  out.see_all = { hash: '#/search', query: label, label: 'See all ' + total, total_count: total };
+  out.reply = total + ' ' + label + ' on Floop. Here are the best 10:';
+  return out;
+}
+
 
 /* ---------------- the tools (the full list — nothing else) ---------------- */
 function feesText(s) {
@@ -3497,6 +3557,8 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       } else if (cf.kind !== 'notify_open' && cf.kind !== 'support_ticket') out.cards = [];
       out.actions = (out.actions || []).filter((a) => a.type === 'confirm' || a.type === 'link');
     } }
+  /* E design: many matches = best 10 + see all, never a flooded chat. */
+  try { flTop10(s, out, q, qRaw, turns); } catch (e) { /* cards stand */ }
   /* Lokesh's cart rule, code-enforced over both brains: show first,
      ask, add only on explicit add/cart/order words. */
   flCartGuard(s, out, qRaw, q, turns);
@@ -4093,4 +4155,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply };
