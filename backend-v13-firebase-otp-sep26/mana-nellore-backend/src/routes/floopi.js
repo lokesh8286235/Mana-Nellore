@@ -1419,8 +1419,8 @@ const STATUS_WORDS = { placed: 'sent to the kitchen', accepted: 'accepted by the
   delivered: 'delivered', cancelled: 'cancelled', rejected: 'not accepted by the kitchen' };
 
 /* ---------------- deterministic engine ---------------- */
-const OUTSIDE = /\b(capital of|essay|homework|poem|poetry|story about|write (me )?(a|an|the)|translate|news|weather|stock|shares|cricket|football|movie|song|joke|president|prime minister|election|coding|python|javascript|maths? problem|solve|who (is|was|won)|history of|meaning of life|girlfriend|boyfriend|doctor|medicine|disease|legal advice|loan|job interview|resume)\b/;
-const FLOOP_WORDS = new Set(('food dish dishes restaurant restaurants kitchen kitchens order orders cart delivery deliver fee fees charge charges price prices cost menu veg nonveg biryani dosa idli roti naan chicken mutton fish egg paneer pizza burger sushi noodles chinese tiffin breakfast lunch dinner snack snacks dessert desserts sweet sweets drink drinks juice lassi coffee tea curry rice fried chilli kebab roll shawarma sandwich cake ice cream coupon coupons offer offers discount surge gst tax platform pickup group tracking track rider eta payment cod cash upi card refund cancel repeat hungry eat nellore floop floopi item items app help support address location open closed hours timing time protein calories healthy spicy cheapest cheap expensive budget popular trending rated rating favourite favorite checkout bill total route way home chef available unavailable allergen allergens spicy mild student referral ticket scratch reward rewards notify notification sign login account profile passport distance far minutes long wait waiting kitchen cook cooking packed ready delivered refund money pay online soon coming new favourite veg mode modes search category categories cuisine cuisines south north indian combo combos family portion serve serves update change delete save saved default favourites favorites heart terms privacy referral clear remove settings ticket complaint issue problem refund name phone email birthday vegonly preferences preference offers notifications scratch passport repeat again same second first cheaper that this it them those rupees under budget cart coupons passport modes terms privacy support notify phone minimum invoice bill combo drinks kids rain light sick tired taste recommend suggest tonight usually starving craving people family children gym feeling cousins guests hungry meal plate portions party office gym light mild').split(' '));
+const OUTSIDE = /\b(capital of|essay|homework|poem|poetry|story about|write (me )?(a|an|the)|translate|news|weather|stock|shares|cricket|football|movie|song|president|prime minister|election|coding|python|javascript|maths? problem|solve|who (is|was|won)|history of|meaning of life|girlfriend|boyfriend|doctor|medicine|disease|legal advice|loan|job interview|resume)\b/;
+const FLOOP_WORDS = new Set(('food dish dishes restaurant restaurants kitchen kitchens order orders cart delivery deliver fee fees charge charges price prices cost menu veg nonveg biryani dosa idli roti naan chicken mutton fish egg paneer pizza burger sushi noodles chinese tiffin breakfast lunch dinner snack snacks dessert desserts sweet sweets drink drinks juice lassi coffee tea curry rice fried chilli kebab roll shawarma sandwich cake ice cream coupon coupons offer offers discount surge gst tax platform pickup group tracking track rider eta payment cod cash upi card refund cancel repeat hungry eat nellore floop floopi item items app help support address location open closed hours timing time protein calories healthy spicy cheapest cheap expensive budget popular trending rated rating favourite favorite checkout bill total route way home chef available unavailable allergen allergens spicy mild student referral ticket scratch reward rewards notify notification sign login account profile passport distance far minutes long wait waiting kitchen cook cooking packed ready delivered refund money pay online soon coming new favourite veg mode modes search category categories cuisine cuisines south north indian combo combos family portion serve serves update change delete save saved default favourites favorites heart terms privacy referral clear remove settings ticket complaint issue problem refund name phone email birthday vegonly preferences preference offers notifications scratch passport repeat again same second first cheaper that this it them those rupees under budget cart coupons passport modes terms privacy support notify phone minimum invoice bill combo drinks kids rain light sick tired taste recommend suggest tonight usually starving craving people family children gym feeling cousins guests hungry meal plate portions party office gym light mild why compare versus better difference joke funny tired sad happy bored sick exam salary rain decide surprise misunderstood wrong remember teach instead actually previous same other mood friend cute smart robot human alive eat marry celebrate guests kids elders hostel month student broke confused craving different usual').split(' '));
 
 function isFloopQuestion(s, q) {
   const ws = words(q);
@@ -3173,7 +3173,384 @@ function followupIntent(s, q, user, history, cartCtx, turns) {
   return null;
 }
 
+
+/* ---------------- deep understanding (Lokesh 2026-12-22: "train it
+   maximum, ni brain dhaniki ivvu, 99%, respond like Muse") ----------
+   Muse-like means: read the goal behind the words, remember the
+   conversation, reason about trade-offs out loud, ask ONE good
+   question when vague, admit a mistake and redo it, and never make
+   the customer repeat themselves. The brain prompt carries that
+   reasoning; this layer pins the parts that must be exact every
+   time — comparisons and what-ifs are arithmetic over real dishes,
+   corrections never search the wrong thing, emotion is answered
+   like a person first and a menu second. Cart/money/safety guards
+   below still have the last word over everything here. */
+function flMemory(s, hist, turns, cartCtx) {
+  const userText = (hist || []).filter((h) => h && h.role === 'user').map((h) => String(h.text || '')).join(' . ');
+  const n = norm(userText);
+  const mem = { veg: null, spicy: null, budget: null, people: null, excluded: [], kitchens: [], dishes: [], mood: null };
+  if (/\bnon veg\b/.test(n)) mem.veg = false;
+  else if (/\b(veg|vegetarian|pure veg)\b/.test(n)) mem.veg = true;
+  if (/less spicy|mild|kaaram takkuva|spicy vaddu/.test(n)) mem.spicy = 'mild';
+  else if (/\b(spicy|kaaram|hot)\b/.test(n)) mem.spicy = 'spicy';
+  const budgets = [...n.matchAll(/(?:under|below|within|budget(?: of)?|lopu)\s*(?:rs\s*)?(\d{2,6})/g)];
+  if (budgets.length) mem.budget = Number(budgets[budgets.length - 1][1]) * 100;
+  const ppl = [...n.matchAll(/\b(\d{1,2})\s*(?:people|persons|members|mandi)\b/g)];
+  if (ppl.length) mem.people = Number(ppl[ppl.length - 1][1]);
+  (s.restaurants || []).forEach((r) => { if (n.includes(norm(r.name).split(' ').slice(0, 2).join(' '))) mem.kitchens.push(r.name); });
+  const shown = [...(turns || [])].reverse().flatMap((t) => t.dishes || []);
+  shown.forEach((d) => { if (!mem.dishes.includes(d.name)) mem.dishes.push(d.name); });
+  if (/\b(tired|alisipoyanu|sad|mood|sick|bore|bored|happy|celebrat|salary|exam|gym)\b/.test(n))
+    mem.mood = (n.match(/\b(tired|sad|sick|bored|happy|exam|gym)\b/) || [])[1] || null;
+  return mem;
+}
+function flMemoryLine(s, hist, turns, cartCtx) {
+  const m = flMemory(s, hist, turns, cartCtx);
+  const bits = [];
+  if (m.veg === true) bits.push('veg');
+  if (m.veg === false) bits.push('non-veg');
+  if (m.spicy) bits.push(m.spicy);
+  if (m.budget) bits.push('budget ' + rs(m.budget));
+  if (m.people) bits.push(m.people + ' people');
+  if (m.kitchens.length) bits.push('kitchen mentioned: ' + m.kitchens.slice(0, 2).join(', '));
+  if (m.dishes.length) bits.push('dishes already shown: ' + m.dishes.slice(0, 6).join(', '));
+  if (!bits.length) return '';
+  return ' Conversation memory (use it, never make them repeat it): ' + bits.join('; ') +
+    '. A later vague ask inherits these unless the customer changes them.';
+}
+function flConversational(q) {
+  const n = norm(q);
+  return /\b(why|compare|versus|vs|better|difference|what if|suppose|joke|funny|laugh|sarcasm|tired|sad|happy|bored|bore|sick|celebrat|salary|exam|gym|rain|decide|surprise|recommend|suggest|misunderstood|wrong|you decide|dont know|do not know|confused|mood|love you|cute|smart|useless|robot|human|alive|eat|marry|friend|thank|thanks|sorry|hello|hi|hey|bye|remember|teach|means|instead|actually|wait)\b/.test(n) ||
+    /\b(that one|this one|same|cheaper|other one|previous|last one)\b/.test(n);
+}
+function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
+  const n = norm(q), raw = String(original || q);
+  const shownTurn = [...(turns || [])].reverse().find((t) => (t.dishes || []).length);
+  const shown = shownTurn ? shownTurn.dishes : [];
+  const cart = (cartCtx || []).filter((c) => c && c.dish_id != null)
+    .map((c) => ({ d: s.dishes.find((d) => String(d.id) === String(c.dish_id)), qty: c.qty || 1 })).filter((x) => x.d);
+  const mem = flMemory(s, hist, turns, cartCtx);
+  const kitchen = (d) => (s.byId[d.restaurant_id] || {}).name || '';
+  const open = (d) => openNow(s.byId[d.restaurant_id]);
+  const line = (d) => d.name + ' ' + rs(d.price_paise) + ' at ' + kitchen(d) + (open(d) ? '' : ' (closed)');
+  const cards = (list) => list.slice(0, 6).map((d) => dishCard(s, d));
+  const explicitAdd = /\b(add|cart|order|buy|pettu|veyyi|cheyyi)\b/.test(n + ' ' + raw.toLowerCase()) &&
+    !/\b(dont add|do not add|add cheyyaku|cart lo veyyaku|not add|no add)\b/.test(n + ' ' + raw.toLowerCase());
+  const addOut = (items, lead) => {
+    const food = items.reduce((t, x) => t + x.d.price_paise * x.qty, 0);
+    return reply((lead || 'Done. ') + 'Added to your cart: ' +
+      items.map((x) => x.qty + ' × ' + x.d.name + ' from ' + kitchen(x.d) + ' at ' + rs(x.d.price_paise) + ' each').join(', ') +
+      ' — food ' + rs(food) + '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
+      { cards: cards(items.map((x) => x.d)),
+        actions: [{ type: 'cart_add', items: items.map((x) => ({ dish_id: x.d.id, qty: x.qty, note: '' })) }] });
+  };
+  const showOut = (lead, list, ask) => reply(lead + (list.length ? ' ' + list.slice(0, 4).map(line).join(' · ') + '.' : '') +
+      (ask ? ' ' + ask : ''),
+    { cards: cards(list), suggestions: ['Cheaper', 'Veg under ₹200', 'Why this one?'] });
+  const pickFrom = (list, why) => {
+    const live = list.filter(open);
+    const pool = live.length ? live : list;
+    return pool.slice().sort((a, b) =>
+      ((s.byId[b.restaurant_id] || {}).rating_count > 0 ? (s.byId[b.restaurant_id] || {}).rating_avg : 0) -
+      ((s.byId[a.restaurant_id] || {}).rating_count > 0 ? (s.byId[a.restaurant_id] || {}).rating_avg : 0) ||
+      (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise)[0];
+  };
+  const reasonFor = (d, pool) => {
+    const bits = [];
+    if (open(d)) bits.push('open now');
+    if (pool && pool.length > 1 && d.price_paise === Math.min(...pool.map((x) => x.price_paise))) bits.push('cheapest of these at ' + rs(d.price_paise));
+    else bits.push(rs(d.price_paise));
+    const r = s.byId[d.restaurant_id] || {};
+    if (r.rating_count > 0) bits.push('kitchen rated ' + Number(r.rating_avg).toFixed(1) + ' (' + r.rating_count + ')');
+    if (d.ordered_count > 0) bits.push('ordered ' + d.ordered_count + ' times on Floop');
+    if (mem.budget && d.price_paise <= mem.budget) bits.push('inside your ' + rs(mem.budget) + ' budget');
+    if (mem.veg === true && d.veg) bits.push('veg, like you asked');
+    return bits.join(', ');
+  };
+  const findNamed = (text) => {
+    const clean = norm(text).replace(/\b(add|show|compare|versus|vs|or|leda|better|which|what|why|price|of|the|a|an|please|cheyyi|chupinchu|kavali|want|get|me|is|it|that|this|one|dish|food|instead|actually|wait|no|not|i|said|you|misunderstood|wrong|cheaper|better|healthier|popular|tasty|famous)\b/g, ' ').replace(/\s+/g, ' ').trim();
+    if (clean.length < 3) return null;
+    const exact = s.dishes.find((d) => norm(d.name) === clean);
+    if (exact) return exact;
+    const list = bestDishes(s, clean, {});
+    return list.length && scoreDish(s, list[0], words(clean).filter((w) => w.length > 2)) >= 20 ? list[0] : null;
+  };
+
+  /* --- correction of Floopi herself: own it, redo it, never defend --- */
+  if (/\b(you misunderstood|misunderstood|thats wrong|that is wrong|wrong dish|not what i (said|asked|meant)|i said|nenu adi analedu|adi kaadhu nenu|you got it wrong|listen properly|ardham kaaledu neeku)\b/.test(n + ' ' + raw.toLowerCase())) {
+    const named = findNamed(q.replace(/.*\b(i said|i meant|not what i said)\b/i, ''));
+    if (named && explicitAdd && open(named)) return addOut([{ d: named, qty: 1 }], 'Sorry, my mistake — I read that wrong. ');
+    if (named) return showOut('Sorry, my mistake — you meant ' + named.name + ', not what I showed. Here is the right one:', [named],
+      'Shall I add it to your cart?');
+    return reply('Sorry, that was my mistake — I read you wrong. Tell me the dish in your words once more and I will get exactly that, nothing else.',
+      { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+  }
+  /* --- teaching / preferences: remember in this chat, say so honestly --- */
+  const teach = raw.match(/\bwhen i say (.+?) i mean (.+)$/i) || raw.match(/\b(.+?) ante (.+?)(?: ani)?$/i);
+  if (teach && !/\b(kavali|add|cart|order)\b/.test(norm(teach[2])))
+    return reply('Got it — when you say “' + teach[1].trim().slice(0, 40) + '”, you mean “' +
+      teach[2].trim().slice(0, 60) + '”. I will read it that way in this chat. What are you craving?',
+      { suggestions: CHIPS.slice(0, 3) });
+  if (!/\bi love you\b/.test(n) && (/^(remember|note|gurthu pettuko|gurthupettuko)\b/.test(n) ||
+      /\b(i (like|love|prefer|hate|dont like|do not like)|naaku .* ishtam|naaku .* vaddu always)\b/.test(n) &&
+      !/\b(add|cart|order|show|chupinchu)\b/.test(n))) {
+    const pref = [];
+    if (/\bveg\b/.test(n) && !/non veg/.test(n)) pref.push('veg');
+    if (/spicy|kaaram/.test(n)) pref.push(/less|mild|takkuva/.test(n) ? 'less spicy' : 'spicy');
+    if (/onion/.test(n)) pref.push(/hate|dont|vaddu|no /.test(n) ? 'no onion' : 'onion');
+    const b = priceCap(q); if (b) pref.push('budget ' + rs(b));
+    return reply('Noted' + (pref.length ? ' — ' + pref.join(', ') : '') +
+      '. I will use that in this chat and not make you repeat it. What shall I find first?',
+      { suggestions: ['Veg under ₹200', 'Cheapest biryani'] });
+  }
+
+  /* --- comparisons: real facts, one clear pick, honest unknowns --- */
+  let cmpParts = q.split(/\b(?:vs\.?|versus|leda)\b/i);
+  if (cmpParts.length !== 2) {
+    const between = q.match(/difference between (.+?) and (.+)$/i) ||
+      q.match(/compare (.+?) (?:and|with) (.+?)(?:,|\?|$)/i) ||
+      q.match(/which is better,? (.+?) or (.+?)(?:,|\?|$)/i);
+    if (between) cmpParts = [between[1], between[2]];
+  }
+  const isCompare = cmpParts.length === 2 || /\b(compare|which is better|better one|difference between|renditilo edi|edi better)\b/.test(n);
+  if (isCompare) {
+    let pair = [];
+    if (cmpParts.length === 2) pair = cmpParts.map(findNamed).filter(Boolean);
+    if (pair.length < 2 && shown.length >= 2) pair = shown.slice(0, 2);
+    if (pair.length < 2) {
+      const named = findNamed(q);
+      if (named) pair = [named, ...shown.filter((d) => d.id !== named.id)].slice(0, 2);
+    }
+    if (pair.length >= 2) {
+      const [a, b] = pair;
+      const diff = Math.abs(a.price_paise - b.price_paise);
+      const cheaper = a.price_paise <= b.price_paise ? a : b;
+      const facts = [a, b].map((d) => {
+        const r = s.byId[d.restaurant_id] || {};
+        return d.name + ': ' + rs(d.price_paise) + ', ' + (d.veg ? 'veg' : 'non-veg') + ', ' + kitchen(d) +
+          (open(d) ? ' open now' : ' closed now') +
+          (r.rating_count > 0 ? ', kitchen ' + Number(r.rating_avg).toFixed(1) + ' (' + r.rating_count + ')' : ', no kitchen rating yet') +
+          (d.ordered_count > 0 ? ', ordered ' + d.ordered_count + ' times' : '') +
+          (d.protein_g ? ', protein ' + d.protein_g + 'g' : '') + (d.calories ? ', ' + d.calories + ' cal' : '');
+      });
+      let pick = cheaper, why = 'it is ' + rs(diff) + ' less';
+      if (!open(pick) && open(pick === a ? b : a)) { pick = pick === a ? b : a; why = 'the other kitchen is closed right now'; }
+      else if (mem.veg === true && pick.veg !== (pick === a ? b : a).veg) { pick = a.veg ? a : b; why = 'you asked veg'; }
+      else if (/\b(healthy|protein|gym)\b/.test(n) && (a.protein_g || b.protein_g)) {
+        pick = (Number(a.protein_g) || 0) >= (Number(b.protein_g) || 0) ? a : b;
+        why = 'more listed protein'; }
+      else if (/\b(popular|best|tasty|famous)\b/.test(n) && a.ordered_count !== b.ordered_count) {
+        pick = a.ordered_count > b.ordered_count ? a : b; why = 'people order it more on Floop'; }
+      if (explicitAdd && /\b(cheaper|better|that|it)\b/.test(n) && open(pick))
+        return addOut([{ d: pick, qty: 1 }], 'Compared them: ' + facts.join('. ') + '. My pick is ' + pick.name + ' because ' + why + '. ');
+      return reply('Honest comparison — ' + facts.join('. ') + '. ' +
+        (diff ? cheaper.name + ' is ' + rs(diff) + ' cheaper. ' : 'Same price. ') +
+        'My pick: ' + pick.name + ', because ' + why + '. I do not know which is spicier unless the kitchen lists it. Shall I add ' + pick.name + ' to your cart?',
+        { cards: cards([a, b]), suggestions: ['Add the cheaper one', 'Why this one?'] });
+    }
+    return reply('Compare which two? Name both dishes, or ask me to show options first and say “compare these”.',
+      { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+  }
+
+  /* --- why questions: explain the reasoning, never hide behind rules --- */
+  if (/^\s*why\b/.test(n) || /\benduku\b/.test(raw.toLowerCase())) {
+    if (/delivery fee|fee/.test(n)) return reply('Because a rider rides to your home: ' + feesText(s), { suggestions: ['Cheapest biryani'] });
+    if (/surge/.test(n)) return reply('Surge is always ₹0 on Floop — rain or shine, the price never moves. That is our promise, not a weather setting.', { suggestions: CHIPS.slice(0, 3) });
+    if (/confirm|tap/.test(n)) return reply('Because your account changes only when you tap Confirm — I propose, you decide. I never change your address, favourites or settings behind your back.', { suggestions: CHIPS.slice(0, 3) });
+    if (/(cant|cannot|can t) you (order|place|pay)|you order for me|order yourself/.test(n))
+      return reply('I get your cart ready and show the honest bill, but the final Place order tap is yours — your money, your decision. The one exception is a scheduled order you confirm in advance on an exact card.', { suggestions: CHIPS.slice(0, 3) });
+    if (/separate cart|two cart|each cart|own bill/.test(n))
+      return reply('Each kitchen cooks and bills separately, so each cart has its own honest bill. One rider can still bring both when the second kitchen is on the route.', { suggestions: CHIPS.slice(0, 3) });
+    if (/closed|not open/.test(n) && shown.length) {
+      const d = shown[0], r = s.byId[d.restaurant_id] || {};
+      return reply(kitchen(d) + ' is ' + (open(d) ? 'open now' : 'closed right now') +
+        (hoursText(r) ? ' — its listed hours are ' + hoursText(r) : ' — it has not listed hours, so I go by its open/closed switch') +
+        '. I will not guess a reason beyond that.', { cards: cards([d]) });
+    }
+    if (/not (available|on floop)|no .* on floop|missing/.test(n))
+      return reply('Because no kitchen on Floop lists it right now — I checked the real menus, and I will not invent a dish. Tell me the craving and I will find the closest real thing.', { suggestions: CHIPS.slice(0, 3) });
+    if (shown.length) {
+      const d = pickFrom(shown);
+      return reply('Because ' + d.name + ' is ' + reasonFor(d, shown) + '. That is the best trade-off I can prove from real menus — price, open kitchen and real orders, not a guess. Want a cheaper one or a different kitchen instead?',
+        { cards: cards(shown.slice(0, 4)), suggestions: ['Cheaper', 'Compare these'] });
+    }
+    return reply('Ask me “why this one” after I show dishes and I will explain the exact price, kitchen and rating behind my pick. What are you craving?',
+      { suggestions: CHIPS.slice(0, 3) });
+  }
+
+  /* --- what-if: recompute with code, change one thing at a time --- */
+  if (/\b(what if|suppose|aithe|ayithe|if i|if we|if it|if the|if one more|if budget)\b/.test(n + ' ' + raw.toLowerCase()) &&
+      !(/\bif\b.*\b(under|below|less than)\b.*\b(add|cart)\b/.test(n))) {
+    const budget = priceCap(q) || (n.match(/budget (?:is |of )?(\d{2,6})/) ? Number(n.match(/budget (?:is |of )?(\d{2,6})/)[1]) * 100 : null);
+    const peopleM = n.match(/\b(\d{1,2})\s*(?:people|persons|members)\b/);
+    const base = shown[0] || (cart[0] && cart[0].d);
+    if (/rain|varsham/.test(n + ' ' + raw.toLowerCase()))
+      return reply('If it rains, surge stays ₹0 and dish prices do not move. The rider ride can feel slower, so watch the live map — I will not invent a time. Want something hot while it rains?',
+        { suggestions: ['Veg under ₹200', 'Cheapest biryani'] });
+    if (/closed|closes|not open/.test(n) && base) {
+      const alt = searchDishes(s, norm(base.name).split(' ').slice(-1)[0], { openOnly: true })
+        .filter((d) => d.id !== base.id).slice(0, 3);
+      return showOut('If ' + kitchen(base) + ' is closed, I will not cart ' + base.name + ' from there. Real open alternatives:', alt,
+        alt.length ? 'Shall I add the first one to your cart?' : 'Tell me another craving and I will search open kitchens.');
+    }
+    if (base && (budget || peopleM || /one more person|extra person|inkoka manishi/.test(n))) {
+      const people = peopleM ? Number(peopleM[1]) : (mem.people || 1) + (/one more|extra/.test(n) ? 1 : 0);
+      const total = base.price_paise * Math.max(1, people);
+      const fits = budget ? total <= budget : null;
+      return reply('Then the maths is: ' + Math.max(1, people) + ' × ' + base.name + ' at ' + rs(base.price_paise) +
+        ' = ' + rs(total) + ' food' + (budget ? (fits ? ', inside your ' + rs(budget) + ' budget with ' + rs(budget - total) + ' left' :
+          ', which is ' + rs(total - budget) + ' over your ' + rs(budget) + ' budget — a cheaper dish or fewer portions fixes it') : '') +
+        '. Delivery and GST are exact at checkout. Shall I get that ready, or show a cheaper plan?',
+        { cards: cards([base]), suggestions: ['Cheaper', 'Compare these'] });
+    }
+    if (/\bveg\b/.test(n) && shown.length) {
+      const veg = shown.filter((d) => d.veg);
+      const alt = veg.length ? veg : searchDishes(s, '', { veg: true, openOnly: true, sort: 'price' })
+        .filter((d) => d.price_paise >= 5000).slice(0, 3);
+      return showOut('If it must be veg, these are the real veg options:', alt, 'Shall I add the first one to your cart?');
+    }
+    return reply('Tell me what changes — budget, people, veg, or a closed kitchen — and I will recompute it exactly from real prices. Nothing is added until you say add.',
+      { suggestions: ['Compare these', 'Cheaper'] });
+  }
+
+  /* --- multi-step / conditional instructions, in order --- */
+  if (/\bif\b.*\b(under|below|less than)\b.*\b(add|cart)\b.*\b(else|otherwise|show)\b/.test(n) && shown.length) {
+    const cap = priceCap(q);
+    const d = pickFrom(shown);
+    if (cap && d.price_paise <= cap && open(d)) return addOut([{ d, qty: 1 }], 'It is ' + rs(d.price_paise) + ', under your ' + rs(cap) + '. ');
+    return showOut('It is ' + rs(d.price_paise) + (cap ? ', over your ' + rs(cap) : '') + ', so I have not added it. Here it is:', [d],
+      'Want a cheaper one instead?');
+  }
+  if (/\bfirst\b.*\bthen\b/.test(n) && /\b(show|veg|cheapest|compare)\b/.test(n) && !explicitAdd) {
+    const veg = /\bveg\b/.test(n) && !/non veg/.test(n) ? true : mem.veg;
+    const list = searchDishes(s, /\bbiryani\b/.test(n) ? 'biryani' : '', { veg, openOnly: true, sort: 'price' })
+      .filter((d) => d.price_paise >= 5000).slice(0, 4);
+    return showOut('Done in your order — first ' + (veg === true ? 'veg options' : 'options') + ', cheapest first, nothing added:', list,
+      'Tell me the next step when you are ready.');
+  }
+
+  /* --- pronoun / reference follow-ups without repeating the dish --- */
+  if (shown.length && /\b(same kitchen|same restaurant|ade kitchen|aa kitchen)\b/.test(n) && /\b(other|more|else|inkoti|vere)\b/.test(n)) {
+    const d0 = shown[0];
+    const list = s.dishes.filter((d) => d.restaurant_id === d0.restaurant_id && d.id !== d0.id && open(d))
+      .sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise).slice(0, 4);
+    return showOut('Same kitchen, ' + kitchen(d0) + ' — other real dishes there:', list,
+      list.length ? 'Shall I add any of these to your cart?' : 'That is all it lists right now.');
+  }
+  if (shown.length && /\b(same|ade|adhe)\b.*\b(veg|vegetarian)\b|\bveg (version|one) of (that|it)\b/.test(n + ' ' + raw.toLowerCase())) {
+    const veg = shown.filter((d) => d.veg);
+    const alt = veg.length ? veg : searchDishes(s, norm(shown[0].category || shown[0].name).split(' ').slice(-1)[0],
+      { veg: true, openOnly: true, sort: 'price' }).slice(0, 3);
+    return showOut('Same idea, veg:', alt, alt.length ? 'Shall I add the first one to your cart?' : 'No real veg version is listed — want another veg dish?');
+  }
+  if (shown.length && /^(is it|is that|adi|deeni|its)?\s*(veg|non veg|vegetarian)\??$/.test(n))
+    return reply(shown[0].name + ' is ' + (shown[0].veg ? 'veg' : 'non-veg') + ', ' + rs(shown[0].price_paise) +
+      ' at ' + kitchen(shown[0]) + '.', { cards: cards([shown[0]]) });
+  if (shown.length && /\b(previous|before that|earlier one|mundhu di|mundu di)\b/.test(n)) {
+    const all = (turns || []).flatMap((t) => t.dishes || []);
+    const prev = all.length > shown.length ? all[all.length - shown.length - 1] : null;
+    if (prev) return showOut('The one before that was:', [prev], 'Shall I add it to your cart?');
+    return reply('That was the first thing I showed in this chat — there is no earlier dish to go back to. Want me to search again?',
+      { suggestions: CHIPS.slice(0, 3) });
+  }
+
+  /* --- jokes, sarcasm, feelings about Floopi: a person first --- */
+  if (/\b(tell|say|oka|one)\b.*\bjoke\b|\bjoke cheppu\b|\bnavvinchu\b/.test(n + ' ' + raw.toLowerCase()))
+    return reply('Why did the biryani go to Nellore? Because it heard the kitchens here never keep a secret — every price is on the card. 😄 Now, what are you craving?',
+      { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+  if (/\b(are you|nuvvu)\b.*\b(ai|robot|human|alive|real)\b|\bwho are you\b/.test(n + ' ' + raw.toLowerCase()))
+    return reply('I am Floopi, Floop’s own AI agent — not a human, and I will not pretend to be one. I know every real dish, price and kitchen in Nellore, I remember this chat, and I learn from corrections like yours. What are you craving?',
+      { suggestions: CHIPS.slice(0, 3) });
+  if (/\b(i love you|marry me|you are cute|nuvvu cute|best friend|naa friend)\b/.test(n + ' ' + raw.toLowerCase()))
+    return reply('That made my leaves wiggle. 🌿 I am your Floop friend — I will find the food, explain every rupee, and never add anything without your word. What shall we eat?',
+      { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+  if (/\b(you are|nuvvu)\b.*\b(useless|stupid|dumb|waste|bad)\b|\bkopam\b/.test(n + ' ' + raw.toLowerCase()))
+    return reply('Sorry — if I got that wrong, tell me the dish in your words and I will redo it exactly. I would rather ask one question than add the wrong food.',
+      { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+  if (/\b(great|wow|super)\b.*\b(again|onions|closed|late|price)\b/.test(n))
+    return reply('I hear the sarcasm — and fair enough. Tell me what you actually want instead and I will fix it in one step, no wrong dish added.',
+      { suggestions: CHIPS.slice(0, 3) });
+
+  /* --- vague craving / emotion / implicit intent: infer, then ask one --- */
+  const contexts = [
+    [/\b(tired|exhausted|alisipoyanu|alasipoyanu|long day|work ayipoyindi)\b/, 'Long day — you need food that asks nothing of you. Hot, filling, no decisions:', '', 'Want it light, or proper filling?'],
+    [/\b(sad|mood (bagoledu|off|bad)|feeling down|depressed|bad day)\b/, 'Bad day food should be warm and kind. My gentle picks:', '', 'Sweet first, or something hot and filling?'],
+    [/\b(sick|fever|cold|jvaram|body pain|stomach)\b/, 'Take it easy — light and warm is safest, and I will not promise any dish cures anything:', 'idli', 'Shall I show only light veg options?'],
+    [/\b(celebrat|salary|promotion|birthday|party mood|happy ga|good news)\b/, 'Good news deserves a proper plate. Celebration picks, real prices:', 'biryani', 'For how many people, and what budget?'],
+    [/\b(exam|studying|chaduvukuntunna|revision)\b/, 'Exam brain needs fuel without a heavy sleep after. Steady picks:', '', 'Light and quick, or a full meal?'],
+    [/\b(gym|workout|protein|muscle)\b/, 'After gym, protein first — only dishes with listed protein count, I will not estimate:', '', 'Veg protein, or chicken and egg too?'],
+    [/\b(rain|raining|varsham|weather cold|challaga undi)\b/, 'Rain outside, hot food inside — and surge stays ₹0. Warm picks:', '', 'Spicy and hot, or mild and comforting?'],
+    [/\b(mother|amma|parents|nanna).*(coming|vastundi|vastunnaru|visiting)|\bguests coming\b/, 'Amma is coming — food should feel like home and arrive without drama. Family-safe picks:', '', 'How many people, and veg or both?'],
+    [/\b(kids|pillalu|children).*(hungry|aakali|want|kavali)|\bfor (the )?kids\b/, 'For pillalu, mild and familiar first — no surprise spice:', '', 'Veg only for them, or egg is fine?'],
+    [/\b(broke|month end|dabbulu levu|no money|tight budget|student budget)\b/, 'Month-end mode: real food, smallest honest price, no shame:', '', 'What is the most you want to spend?'],
+    [/\b(bored|bore kottindi|bore ga undi)\b/, 'Bore kottinda? Then something with a little drama on the plate:', '', 'Spicy, crispy, or sweet?'],
+    [/\b(dont know|do not know|telidu|teliyadu|cant decide|cannot decide|confused|em tinalo|what to eat|decide cheyyi|you decide|surprise me|edaina|anything tasty|something tasty|something good|something different|usual but different)\b/,
+      'Sare, nene decide chestha — one clear pick, not twenty questions. Based on open kitchens, real orders and price:', '',
+      'Take this one, or shall I go cheaper / spicier / veg?']
+  ];
+  for (const [re, lead, query, ask] of contexts) {
+    if (!re.test(n + ' ' + raw.toLowerCase())) continue;
+    if (/\b(party|guests|people|members|mandi)\b/.test(n) && /\b(budget|people|members|mandi|\d)\b/.test(n) &&
+        !/mother|amma|parents/.test(n)) return null; // party planner owns it
+    let list = searchDishes(s, query, { veg: mem.veg, maxPaise: mem.budget, openOnly: true,
+      sort: /broke|month end|dabbulu|student/.test(n + ' ' + raw.toLowerCase()) ? 'price' : 'popular' })
+      .filter((d) => d.price_paise >= 5000 && !/\b(onions?|tomatoes?|potatoes?)\b/i.test(d.name));
+    if (/gym|protein/.test(n)) list = list.filter((d) => Number(d.protein_g) > 0)
+      .sort((a, b) => (Number(b.protein_g) || 0) - (Number(a.protein_g) || 0));
+    if (/sick|fever|jvaram/.test(n + ' ' + raw.toLowerCase()))
+      list = list.filter((d) => d.veg).sort((a, b) => a.price_paise - b.price_paise);
+    list = list.slice(0, 4);
+    if (!list.length) return reply(lead + ' Nothing real and open matches that right now, so I will not invent one. ' + ask,
+      { suggestions: CHIPS.slice(0, 3) });
+    const pick = list[0];
+    return reply(lead + ' My pick: ' + pick.name + ' — ' + reasonFor(pick, list) + '. Also real: ' +
+      list.slice(1).map(line).join(' · ') + (list.length > 1 ? '. ' : ' ') + ask + ' Nothing is added yet.',
+      { cards: cards(list), suggestions: ['Add the first one', 'Cheaper', 'Compare these'] });
+  }
+
+  /* --- recommendation with reasons, using remembered constraints --- */
+  if (/\b(recommend|suggest|suggestion|best (dish|food|option)|what should i (eat|order)|edi tinnali|em tinnali)\b/.test(n + ' ' + raw.toLowerCase())) {
+    const veg = vegOf(q) != null ? vegOf(q) : mem.veg;
+    const budget = priceCap(q) || mem.budget;
+    const query = /\bbiryani\b/.test(n) ? 'biryani' : /\bdosa\b/.test(n) ? 'dosa' : '';
+    const list = searchDishes(s, query, { veg, maxPaise: budget, openOnly: true, sort: 'popular' })
+      .filter((d) => d.price_paise >= 5000 && !/\b(onions?|tomatoes?|potatoes?)\b/i.test(d.name)).slice(0, 4);
+    if (!list.length) return reply('Nothing real and open fits ' +
+      [veg === true ? 'veg' : veg === false ? 'non-veg' : '', budget ? 'under ' + rs(budget) : ''].filter(Boolean).join(' ') +
+      ' right now. Loosen one thing — budget or veg — and I will pick again.', { suggestions: CHIPS.slice(0, 3) });
+    const pick = pickFrom(list);
+    const ordered = [pick, ...list.filter((d) => d.id !== pick.id)];
+    return reply('My pick: ' + pick.name + ' — ' + reasonFor(pick, list) + '. ' +
+      (ordered.length > 1 ? 'If not that, ' + ordered.slice(1).map(line).join(' · ') + '. ' : '') +
+      'Shall I add ' + pick.name + ' to your cart, or do you want cheaper / spicier / a different kitchen?',
+      { cards: cards(ordered), suggestions: ['Add the first one', 'Cheaper', 'Why this one?'] });
+  }
+
+  /* --- planning across days/meals: rotate real dishes, exact totals --- */
+  const daysM = n.match(/\b(\d{1,2})\s*(?:days|rojulu)\b/);
+  if ((daysM && /\b(plan|meals?|lunch|dinner|food)\b/.test(n)) ||
+      /\bplan\b.*\b(lunch and dinner|dinner and lunch|tomorrow|repu)\b/.test(n)) {
+    const days = daysM ? Math.min(7, Number(daysM[1])) : 1;
+    const budget = priceCap(q) || mem.budget;
+    const pool = searchDishes(s, '', { veg: mem.veg, openOnly: true, sort: 'popular' })
+      .filter((d) => d.price_paise >= 7000 && !/\b(onions?|tomatoes?|potatoes?)\b/i.test(d.name));
+    const seen = new Set(), plan = [];
+    for (const d of pool) { if (!seen.has(norm(d.name))) { seen.add(norm(d.name)); plan.push(d); } if (plan.length >= days) break; }
+    if (!plan.length) return reply('No real open-kitchen meal fits that plan right now. Tell me veg or budget and I will plan again.',
+      { suggestions: CHIPS.slice(0, 3) });
+    const total = plan.reduce((t, d) => t + d.price_paise, 0);
+    return reply('Plan, one real meal a day, no repeats: ' +
+      plan.map((d, i) => 'Day ' + (i + 1) + ' ' + d.name + ' ' + rs(d.price_paise) + ' at ' + kitchen(d)).join(' · ') +
+      '. Food total ' + rs(total) + (budget ? (total <= budget ? ', inside your ' + rs(budget) + ' budget.' :
+        ', which is ' + rs(total - budget) + ' over your ' + rs(budget) + ' budget — say cheaper and I will rebuild it.') : '.') +
+      ' Nothing is added or scheduled until you say so.',
+      { cards: cards(plan), suggestions: ['Cheaper', 'Veg under ₹200'] });
+  }
+  return null;
+}
+
 async function deterministic(s, q, user, history, cartCtx, turns) {
+  try { const deep = flDeepIntent(s, q, q, user, history, turns, cartCtx); if (deep) return deep; } catch (e) { /* fall through */ }
   const n = norm(q);
   const signedIn = !!(user && user.role === 'customer');
 
@@ -3572,6 +3949,11 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
   'READ PEOPLE, NOT STRINGS. Filler (dont forget, please, also, pls, I am hungry), typos, lists with no verb ("water bottle roti dosa") and notes (less spicy, no onion) are normal: extract clean items, quantities and notes. CART RULE (Lokesh): never add to cart unless the user explicitly said add/cart/order/buy. Want, need, get me, craving, show me = show real cards only, then ask Shall I add it to your cart. Several items = find_items, ready_cart true only on those explicit words. Two kitchens is fine: say each has its own cart and bill, never promise a delivery fee or on-the-way saving before checkout. Never say backend. Plans cheapest first. ' +
   'INTENT FIRST. Address, name, notifications, favourites, cart, orders and support are account asks, NEVER dish or restaurant searches. "Update my delivery address" = my_account, show saved addresses, ask for the new one. "Update my address to Lakshmi Sai Nagar" = that area is theirs, ask house/flat, street and landmark, then propose_change next turn using the conversation. A place name in an address ask is never the restaurant sitting there. ' +
   'MEMORY. Use the conversation: "the second one", "cheaper than that", "same kitchen", "make it two" refer to what was just shown. If truly unclear, ask one short question. ' +
+  'REASON LIKE A PERSON, answer like Floopi. First work out the goal behind the words: craving, budget, people, mood, time, a correction, a comparison, a what-if. Use everything already said in this chat — veg, budget, people, spice, kitchen, excluded dishes — and never make the customer repeat it. A short follow-up (that one, same but veg, cheaper, why, and then) continues the same thought. ' +
+  'DIALOGUE, not a search box. Vague craving (something tasty, I do not know, you decide, surprise me): make ONE clear pick from real open dishes, say why in one line, offer cheaper/spicier/veg as the next step. Emotion first: tired, sad, sick, celebrating, exam, gym, rain, guests, kids, month-end — acknowledge it in a few warm words, infer the food need, then show real options. A joke or sarcasm gets a light human reply, then food. Never answer feelings with a menu dump, and never give medical promises. ' +
+  'COMPARE AND EXPLAIN. Which is better / vs / difference: real price, veg, kitchen, open, rating, ordered count, listed nutrition only; name the cheaper one and the exact difference from tool numbers; give ONE pick with the reason; admit what you do not know (spice, taste) instead of inventing it. Why questions explain your reasoning plainly — price, open kitchen, real orders, budget fit — never hide behind rules. What-if (budget changes, one more person, veg instead, kitchen closed, rain): change only that one thing, recompute from tool totals, say what breaks and the fix. ' +
+  'CORRECTIONS AND TEACHING. If the customer says you misunderstood, own it in one short sorry, redo exactly what they meant, never defend the wrong answer and never search the excluded dish. When they teach a word or a preference (X means Y, remember I like spicy), confirm it back and use it for the rest of the chat. Multi-step instructions are done in their order; conditional ones (if under 200 add, else show) check the real price first and say which branch happened. ' +
+  'RECOMMEND WITH REASONS. Every recommendation carries its reason: open now, price, kitchen rating, real ordered count, budget fit, veg fit. No history means never pretend to know their taste. One pick first, alternatives second, one question at the end. ' +
   'ORDERING. You cannot place an immediate order, pay, discount, cancel a placed order or refund. You get a cart ready; the user taps Place order himself. ONE exception, scheduled orders: food at a future time, what is scheduled, cancelling a schedule, or accepting a scheduled price = the scheduled_order tool, always. Code owns the time and money and the user pre-confirms one exact card; at that minute Floop rechecks open, available and price, and only then orders cash on delivery, or does not order and tells them. One-time only, no daily repeats yet, up to 7 days ahead. If several kitchens match an order, show the real choices and ask, never silently pick, unless the user named the kitchen or said cheapest. A spicy note is a kitchen note, not a promise. ' +
   'ACCOUNT. You can help with addresses, profile name, favourites, coupons, notification settings, support tickets and notify-when-open. Read my_account first when ids or current values matter. Writes are NEVER done by you: propose_change shows a confirmation card and the user taps Confirm. Say that plainly. Delete account, cancel, refund and payment stay in the normal app flows with a person. ' +
   'MEAL SENSE. NEVER use the cheapest tool to build a meal or a group spread, and never give any person only roti, rice, water or a side: that answer is always wrong. For mixed veg and non-veg people, search a real veg main (biryani, fried rice, curry with bread, dosa, meals) and a real non-veg main separately. A lone roti, water bottle or plain rice is never a meal for a person: pair bread with a real curry or dal, and think portions for the people named. For a group with mixed veg and non-veg, give each person a real complete plate, prefer one open kitchen so one delivery covers it, and only split kitchens when the food truly needs it. Children and elders: gentle, mild, familiar dishes. Sick or tired: light real options like idli or soup only if a tool shows them. NEVER claim oil-free, healthy, high-protein, low-calorie or fresh unless a tool field says it; steamed idli is light by nature, say light, never invent nutrition. Protein and calories only from tool fields. If a dish is not on Floop, say so in one line and offer only dishes a tool actually returned, with their exact tool prices — never invent a nearby dish, a kitchen or a price from memory. Raw ingredients (onions, vegetables by weight) are never a meal recommendation. A craving is not a literal search word: spicy means search biryani, chicken, chilli or fry dishes and pick a real hot main under the budget; never say no spicy dish exists because no dish is NAMED spicy. Veg under a budget means a real veg main first (veg biryani, dosa, meals, fried rice), never a list of lone rotis and idlis unless they asked tiffin. On-the-way means a second kitchen near the rider route from the first kitchen to home can join the same delivery for a small flat fee; it is NOT a tracking stage. Each kitchen keeps its own cart and bill. ' +
@@ -3820,7 +4202,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
     s.restaurants.filter((r) => openNow(r)).length + ' open), ' + s.dishes.length + ' available dishes. ' +
     (user && user.role === 'customer' ? 'Customer is signed in; own orders, taste and account tools may be used.' : 'Guest: no private orders, taste or account.') +
     (cartCtx && cartCtx.length ? ' Cart now: ' + cartCtx.slice(0,12).map((c) => (c.qty||1) + ' x ' + String(c.name||'').slice(0,60) + ' (' + c.dish_id + ')').join(', ') + '.' : ' Cart is empty or unknown.') +
-    flContextWords(s, turns) +
+    flContextWords(s, turns) + flMemoryLine(s, history, turns, cartCtx) +
     (flSleepyIST() ? ' It is after 11 at night in Nellore: you were sleeping ("' + FL_SLEEP_LINE + '") and the customer woke you. Answer fully and warmly, exactly as in the day — never refuse or delay because of the hour, and do not repeat the sleeping line unless they only said hello.' : '') +
     (await tasteLine(user));
   const messages = [{ role: 'system', content: SYSTEM + ctx }]
@@ -3833,7 +4215,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
     .filter((w) => nq.includes(w)).length;
   const veryHard = constraints >= 3 && q.length > 70;
   const hard = veryHard || (constraints >= 2 && q.length > 45) ||
-    /\b(plan|compare|recommend|suggest|usually|taste|best value|what should)\b/.test(nq);
+    /\b(plan|compare|recommend|suggest|usually|taste|best value|what should|why|what if|versus|better|difference|decide|surprise)\b/.test(nq);
   for (let round = 0; round < 6; round++) {
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
     let res;
@@ -3885,7 +4267,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns) {
    translation. English asks never touch any of this: no extra call,
    no extra wait. Voice: Whisper now listens in the customer's own
    language instead of being forced to English. */
-const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha sari sarey teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu chestunnav chestunnaru kaavaali biryaani annayya pampistha pampisthanu varsham paduthundi padutundi vedi vediga enti naavi chestha chesthanu kavala chudali tinalani emunnayi daggarlo daggara kadupu ninde dabbulu cheyyacha cheyyali undali kalipi rendi moodu nalugu aaru edu enimidi tommidi padi vandha veyyi mandiki mandi vallu vaaru variki intlo bayata kinda paina mundu venaka pakkana eduru dooram daggaraga takkuvaga ekkuvaga saripothundi saripodu chaalu chalu inkonchem inkoncham peddaga chinnaga kotthaga paathaga ruchi ruchiga kaaramga challaga vediga amma nanna pillalu peddalu chinna pedda avvatledu avvatledhu cheyyana vachindi vachindhi pettina raledu raledhu ayipoyindi ayipoyindhi vesanu pillalaki teseste teeseste avuthundi avuthundhi ekkadiki chesanu taggindo marchali okkate biriyani chupistunna vere adi cheyyaku cheyaku avuthunnadu chota perigindi ani nenu pampu tarvata tarvatha chesi takkuvaki marchi unna cheppi kaledu levu chesaru ivvakapothe petti ippinchu bagane chupistha lekunda ichi pettacha tinna teesukuntam annanu chupistundi kalipina parledhu parledhu chesthunna chesthunnadu nuvvu pilladu teesukunnadu radu raadu ayipoyinda ayipoyindha chudu tinacha safeaa chesthunnav chesthunnaru ivvamani ichesey tintanu tintunnano pampaledu pampalenani penchu penchandi tagginchu tagginchandi inkamaina inkemaina inkemi edaina edhaina vastada vastunnaru vastunna vellali vachedi okkokkariki okkokkari saripoye andaru okkadine periguthunda peruguthunda pedala pettala cheyyala petali unde cheppandi chupinchandi dhi alochistha cheste idhi teesukunnaru vellipoyadu tinadaniki cheyyakunda isthunnadu andaram meeda matladadu rakunda annaru mosam chesina ivvakunda pampana pampincharu poyindi evarini adagali ichesaru cheppina chesav pedatha bore kottindi chesthara ravara chaduvukovali prathi cheyyalenu ivvaledu tinaru vallaki pooja chesindi andarki pillala cheppindi vanta antunnadu akka tinochu iddaru naluguru vacharu pettinchali padutondi vesthara aithe valla padukuntava untunda laga chaduvukuntunna hall vastundi veyyaku chiken unte fryy idly parota shezwan cofee inkoka chesava padukunnava scene bro').split(' '));
+const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha sari sarey teseyi tesey teseyandi teseyyi teeseyyi theesey thiseyi tisei oddhu oddu chepu supinchu thakkuva takuva inko khali kali pampinchu pampandi pampichu techu tecchi teesukura thisukura koncham inka motham mottham annii vegamga twaraga thwaraga aindi ayindi aithunda vastunda vachhesinda aakali vestundi vesthundi naaku naku naa maa kavali kaavali kavalante chey cheyyi cheyi cheyyandi cheyandi cheppu cheppandi chupinchu choopinchu chupinchi choopinchi ivvu ivvandi ivvava entha eppudu ekkada enti enduku ela repu ippudu ivvala ivala ninna raatri ratri udayam sayantram madhyahnam lopu kinda paina kuda kooda matrame maatrame anni konchem koncham takkuva ekkuva manchi bagundi baagundi aakali akali aakaleshtondi akaleshtondi tinali thinnali tinaali vundi undi unnaya unnaaya unnayi leda ledu vaddhu vaddu avasaram ishtam istam amma nanna pillalu intiki illu naadi pettandi pettu teesey teesi thisey teeseyi marchu marchandi aapu aapandi modalu malli inkoti inkokati rendavadi rendava modati modatidi adhe ade idhe ide kaadu kadu avunu sare dhanyavaadalu bagunnara unnaru kaaram uppu neellu neelu annam perugu pappu koora kura adagandi adugu cheppava vastunda vasthunda vachinda vachhinda avuthunda aithunda peddadi chinnadi kothadi pazhaya paatha kotha ruchi ruchiga vediga challaga migatha migithadi anthaa antha endi yenti evaru evari evariki meeku meeku miiru meeru memu manam mana vallu vaallu ataniki aameki ameki kosam kosame tho thone nunchi nundi varaku daggara dooram pakkana eduruga venaka mundu tharvatha tarvatha mundhu okati rendu moodu naalugu aidu aaru edu enimidi tommidi padi vandha vanda veyyi veyi laksha sagam paavu chestunnav chestunnaru kaavaali biryaani annayya pampistha pampisthanu varsham paduthundi padutundi vedi vediga enti naavi chestha chesthanu kavala chudali tinalani emunnayi daggarlo daggara kadupu ninde dabbulu cheyyacha cheyyali undali kalipi rendi moodu nalugu aaru edu enimidi tommidi padi vandha veyyi mandiki mandi vallu vaaru variki intlo bayata kinda paina mundu venaka pakkana eduru dooram daggaraga takkuvaga ekkuvaga saripothundi saripodu chaalu chalu inkonchem inkoncham peddaga chinnaga kotthaga paathaga ruchi ruchiga kaaramga challaga vediga amma nanna pillalu peddalu chinna pedda avvatledu avvatledhu cheyyana vachindi vachindhi pettina raledu raledhu ayipoyindi ayipoyindhi vesanu pillalaki teseste teeseste avuthundi avuthundhi ekkadiki chesanu taggindo marchali okkate biriyani chupistunna vere adi cheyyaku cheyaku avuthunnadu chota perigindi ani nenu pampu tarvata tarvatha chesi takkuvaki marchi unna cheppi kaledu levu chesaru ivvakapothe petti ippinchu bagane chupistha lekunda ichi pettacha tinna teesukuntam annanu chupistundi kalipina parledhu parledhu chesthunna chesthunnadu nuvvu pilladu teesukunnadu radu raadu ayipoyinda ayipoyindha chudu tinacha safeaa chesthunnav chesthunnaru ivvamani ichesey tintanu tintunnano pampaledu pampalenani penchu penchandi tagginchu tagginchandi inkamaina inkemaina inkemi edaina edhaina vastada vastunnaru vastunna vellali vachedi okkokkariki okkokkari saripoye andaru okkadine periguthunda peruguthunda pedala pettala cheyyala petali unde cheppandi chupinchandi dhi alochistha cheste idhi teesukunnaru vellipoyadu tinadaniki cheyyakunda isthunnadu andaram meeda matladadu rakunda annaru mosam chesina ivvakunda pampana pampincharu poyindi evarini adagali ichesaru cheppina chesav pedatha bore kottindi chesthara ravara chaduvukovali prathi cheyyalenu ivvaledu tinaru vallaki pooja chesindi andarki pillala cheppindi vanta antunnadu akka tinochu iddaru naluguru vacharu pettinchali padutondi vesthara aithe valla padukuntava untunda laga chaduvukuntunna hall vastundi veyyaku chiken unte fryy idly parota shezwan cofee inkoka chesava padukunnava scene bro telidu teliyadu alisipoyanu alasipoyanu enduku aithe ayithe decide surprise joke navvu kopam mood bagoledu bore salary exam gym varsham surprise compare better difference gurthu pettuko ishtam istam surprise').split(' '));
 function flDetectLang(q) {
   const t = String(q || '');
   if (/[\u0C00-\u0C7F]/.test(t)) return 'te'; // Telugu script
@@ -3978,6 +4360,13 @@ function flTePrepare(raw) {
     .replace(/\b(?:adi|adhe)\b/gi, ' that one ')
     .replace(/\b(?:ide|idhe)\b/gi, ' this one ')
     .replace(/\bbadulu\b/gi, ' instead of ')
+    .replace(/\benduku\b/gi, ' why ')
+    .replace(/\b(?:aithe|ayithe)\b/gi, ' if ')
+    .replace(/\b(?:telidu|teliyadu|em tinalo telidu)\b/gi, ' I do not know what to eat ')
+    .replace(/\b(?:alisipoyanu|alasipoyanu)\b/gi, ' I am tired ')
+    .replace(/\bmood bagoledu\b/gi, ' I am sad ')
+    .replace(/\bbore kottindi\b/gi, ' I am bored ')
+    .replace(/\bgurthu pettuko\b/gi, ' remember ')
     .replace(/\bannanu\b/gi, ' I said ')
     .replace(/\b(?:aapu|aapandi|apu|apandi|aapey)\b/gi, ' cancel ')
     .replace(/(?:ఆపు|ఆపండి)/g, ' cancel ')
@@ -4037,6 +4426,7 @@ async function flTranslateIn(q) {
     'Negation scope is exact: "onions vaddu roti add cheyyi" = "No onions, add roti" (onions excluded, only roti added); "adi vaddu" = "Not that one"; "ide kaadhu" = "Not this one"; "X ante Y" = "X means Y" (teaching, keep both sides); "kaadhu" alone = "No"; "avunu" alone = "Yes". Never drop a no/not/vaddu/kaadhu, and never move it to another dish. ' +
     'Keep short follow-ups short ("ade, 10 ivvu" = "that one, add 10"; "modatidi" = "first one"; "rendavadi" = "second one"; "inkoti" = "one more"; "teesey" = "remove it"; "avunu" = "yes"; "vaddu" = "no, I do not want it"). ' +
     'Nellore food words: naaku kavali = I want, cheppu = tell me, choopinchu = show me, entha = how much, ekkada = where, eppudu = when, repu = tomorrow, ivvala = today, ippudu = now, raatri = tonight, udayam = morning, lopu = under/within, takkuva = less, ekkuva = more, kaaram takkuva = less spicy, aakali = hungry, annam = rice, perugu annam = curd rice, koora = curry, pappu = dal, neellu = water, amma nanna = parents, pillalu = children, intiki = to home, malli = again, kuda = also, matrame = only, anni = all, manchi = good, vediga = hot, order chey = order it, pettu = put/add, aapu = stop/cancel, naa order ekkada = where is my order. ' +
+    'Keep emotion, jokes, sarcasm, why/compare/what-if and corrections faithful: enduku = why, aithe = if, edi better = which is better, renditilo = of the two, nene decide chestha = you decide for me, surprise cheyyi = surprise me, alisipoyanu = I am tired, mood bagoledu = I am sad, bore kottindi = I am bored, nenu adi analedu = that is not what I said, gurthu pettuko = remember this. ' +
     'Numbers in words become digits (rendu = 2, moodu = 3, aidu = 5, padi = 10, vanda = 100, veyyi = 1000). Times keep their clock and AM/PM sense (raatri 10 ki = at 10:00 PM, udayam 8 ki = at 8:00 AM).' + flLearnedGlossary(q),
     [flTePrepare(q)]);
   return out ? flCacheSet(ck, out[0].slice(0, 500)) : null;
@@ -4073,7 +4463,7 @@ async function flTranslateOut(out, lang) {
     'Keep EXACTLY as written: dish names, restaurant names, people and place names, Floop, Floopi, Nellore, every ₹ amount, number, quantity, time, date, percentage and code, and button names like Place order, Confirm, ADD and Checkout. ' +
     'Never add a fact, price, dish or promise; never drop a warning, a time or a total. Same meaning, same warmth, about the same length. Emoji stay. ' +
     'How many people is always Entha mandi, What is your budget is Budget entha, Veg non-veg or both is Veg, non-veg leda rendu, When is it is Eppudu, I can save X from Y to your favourites is Nenu Y nunchi X ni mee favourites lo save cheyagalanu. ' +
-    'Short suggestion chips stay short questions a customer would tap. Tomorrow is repu, today is ivvala, tonight is ivvala raatri, morning udayam, night raatri. Cheapest is takkuva price (never sasta), open now is ippudu open undi, under is lopu, free is free, cart is cart. Natural Nellore only: here it is = Idigo (never Ikka), nothing yet = inka emi kaaledu (never Inkemi), look = chudandi (never chupukondi), from = nunchi, I will handle it = nenu chuskuntanu, respectful meeru style (cheyyandi, nokkandi, chudandi), never textbook words.';
+    'Short suggestion chips stay short questions a customer would tap. Tomorrow is repu, today is ivvala, tonight is ivvala raatri, morning udayam, night raatri. Cheapest is takkuva price (never sasta), open now is ippudu open undi, under is lopu, free is free, cart is cart. Natural Nellore only: here it is = Idigo (never Ikka), nothing yet = inka emi kaaledu (never Inkemi), look = chudandi (never chupukondi), from = nunchi, I will handle it = nenu chuskuntanu, respectful meeru style (cheyyandi, nokkandi, chudandi), never textbook words. Reasoning stays natural: I understand = Ardam ayyindi, sorry my mistake = Sorry andi, naa tappu, my pick = Naa pick, because = endukante, if = aithe, instead = badulu, do not worry = parledu, cheaper one = inka takkuvadi, same kitchen = ade kitchen, you decide = meeru decide cheyyandi, I will decide = nene decide chestha, nothing is added yet = inka emi add cheyyaledu, shall I add it to your cart = Cart lo add cheyyana. Short warm sentences, one question at the end, never a literal word-for-word translation.';
   let done = await flModelStrings(system, fields.map((f) => f.v));
   // Script is the promise: Telugu script asks never get Roman Telugu.
   if (done && lang === 'te' && !/[\u0C00-\u0C7F]/.test(done[0]))
@@ -4478,6 +4868,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     catch (e) { console.error('[floopi] negation:', e.message); }
   }
   if (!out && !gated) {
+    try { const deep = flDeepIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
+      if (deep) out = Object.assign(deep, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] deep intent:', e.message); }
+  }
+  if (!out && !gated) {
     try { const tr = await flTrainIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (tr) out = Object.assign(tr, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] train intent:', e.message); }
@@ -4562,7 +4957,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (/provider (401|403)/.test(lastAi)) aiDead = true;
       if (/provider 429/.test(lastAi)) aiCoolUntil = Date.now() + 60000;
       console.error('[floopi] provider down, deterministic fallback:', e.message); out = null; } }
-    if (out && !out.toolCalls && !/^(hi|hello|hey|thanks|thank you)\b/.test(n) &&
+    if (out && !out.toolCalls && !flConversational(q) && !/^(hi|hello|hey|thanks|thank you)\b/.test(n) &&
         !/\b(address|name|notification|favourite|favorite|cart|support)\b/.test(n)) { lastAi = 'model answered with no tool behind it'; out = null; }
     else if (out) lastAi = 'ok';
     else if (lastAi === 'not tried yet' || lastAi === 'ok') lastAi = 'model returned nothing usable';
@@ -5199,4 +5594,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational };
