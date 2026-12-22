@@ -1159,6 +1159,41 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
       '. I will use it exactly like that when you say it. Tell me what you would like instead.',
       { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
   }
+  /* "adi kaadhu, ide add cheyyi roti" / script: that-one-no, THIS one
+     add <dish> — the dish after ide/this is the replacement, never
+     the excluded one. */
+  if (/\b(adi|adhi|that one|that)\b[^.]*\b(kaadhu|kaadu|kadu|vaddu|no|not)\b[^.]*\b(ide|idhi|this one|this)\b/.test(o) ||
+      /అది\s*కాదు[^.]*ఇది/.test(raw)) {
+    const tail = raw.split(/ide|idhi|this one|ఇది/i).pop();
+    const dish = bestDishes(s, flTePrepare(tail).replace(/\b(add|cart|pettu|put|cheyyi|do|yad|యాడ్|పెట్టు|చెయ్యి)\b/gi,' '), {})[0];
+    if (dish && openNow(s.byId[dish.restaurant_id]))
+      return reply('Ardham ayindi — adi kaadhu, ide. Added to your cart: 1 × ' + dish.name +
+        ' from ' + kitchen(dish) + ' at ' + rs(dish.price_paise) +
+        '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
+        { cards: [dishCard(s, dish)],
+          actions: [{ type: 'cart_add', items: [{ dish_id: dish.id, qty: 1 }] }] });
+  }
+  /* "X vaddu, Y add cheyyi" in any script: Y after the comma is the
+     replacement (onions vaddu, chicken 65 cart lo pettu; script
+     biryani vaddu, roti add). Scope is the comma, never the whole
+     sentence. */
+  if (/\b(vaddu|vaddhu|oddhu)\b|వద్దు/.test(raw.toLowerCase()) && raw.includes(',')) {
+    const tail = raw.split(',').slice(1).join(',');
+    const tailPrep = flTePrepare(tail);
+    if (/\b(add|cart|pettu|put|veyyi)\b/.test(tailPrep.toLowerCase())) {
+      const clean = tailPrep.replace(/\b(add|cart|lo|pettu|put|veyyi|cheyyi|do)\b/gi, ' ').trim();
+      const dish = bestDishes(s, clean, {})[0];
+      if (dish && openNow(s.byId[dish.restaurant_id]) &&
+          !new RegExp('\\b' + norm(dish.name).split(' ').pop() + '\\b').test(norm(raw.split(',')[0]))) {
+        const excludedNames = flNegParse(s, raw.split(',')[0]).mentions.map((m) => m.phrase);
+        return reply('Ardham ayindi — ' + (excludedNames.length ? excludedNames.join(' and ') + ' vaddu' : 'adi vaddu') + ', ide add chesthanu. Added to your cart: 1 × ' + dish.name +
+          ' from ' + kitchen(dish) + ' at ' + rs(dish.price_paise) +
+          '. Nothing is ordered yet — check the bill at checkout and tap Place order yourself.',
+          { cards: [dishCard(s, dish)],
+            actions: [{ type: 'cart_add', items: [{ dish_id: dish.id, qty: 1 }] }] });
+      }
+    }
+  }
   /* Bare yes / no: consent has a scope, or it is a question. */
   const bareYes = /^(yes|yeah|yep|yup|sure|ok|okay|fine|avunu|haan|ha|sare|sari|correct|do it|go ahead)$/.test(n) ||
     /^(yes|avunu|sare|sari|ok|okay)$/.test(o);
@@ -3499,6 +3534,8 @@ function flFollowIntent(s,q,original,hist,turns,cartCtx){
   const cards=list=>list.slice(0,6).map(d=>dishCard(s,d));
   const userHist=hist.filter(h=>h.role==='user').map(h=>String(h.text||'')).join(' | ');
   const ref=shown[0]||(cart[0]&&cart[0].d)||null;
+  if(!shown.length&&!cart.length&&/^\s*(inkoti|inkokati|one more|another)\s+(cheppu|tell)\s*$/.test(o))return null;
+  if(!shown.length&&!cart.length&&/\b(thanks|thank you|dhanyavadalu)\b/.test(o)&&o.length<30)return null;
   // total / entha with cart
   if(/\b(how much total|total entha|delivery tho total|total with delivery|bill entha|entha avuthundi|entha avtundi)\b/.test(both)||
      (/^(how much|total|entha)$/.test(n)&&cart.length)){
@@ -4274,6 +4311,192 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
      only-Floop line; food beside them (movie snacks) stays food. --- */
   {
     const both = n + ' ' + raw.toLowerCase();
+    /* --- conversational Telugu, every word (Lokesh 2026-12-22:
+       prathi Telugu aksharam ardham avvali, friend laga matladali).
+       Family/work/hostel/weather/feelings/money/time talk is read
+       for meaning first: react like a friend, then at most 3 real
+       cards. Never searched as a dish, never refused, never added
+       without explicit add words for a named dish. --- */
+    {
+      const poolFor = (kind) => {
+        let list = searchDishes(s, '', { veg: kind === 'veg' || kind === 'mild' || kind === 'light' ? true : mem.veg,
+          openOnly: true, sort: kind === 'cheap' || kind === 'light' || kind === 'mild' ? 'price' : 'popular' })
+          .filter((d) => d.price_paise >= 1000 && !flRawOrGeneric(d) && !flDrinkOnly(d));
+        if (kind === 'spicy') list = list.filter((d) => /spicy|65|biryani|fry|masala/i.test(d.name + ' ' + (d.category || '')));
+        if (kind === 'protein') list = list.filter((d) => d.protein_g > 0).sort((a,b)=>b.protein_g-a.protein_g);
+        if (kind === 'egg') list = list.filter((d) => /egg/i.test(d.name) && !/chicken/i.test(d.name));
+        if (kind === 'tiffin') list = list.filter((d) => /idli|dosa|tiffin|upma|pongal/i.test(d.name + ' ' + (d.category || '')));
+        if (kind === 'dinner') list = list.filter((d) => !/idli|dosa|tiffin/i.test(d.name + ' ' + (d.category || '')));
+        const capM = both.match(/(?:₹|rs\.?)?\s*(\d{2,5})\s*(?:lopu|under|budget|matrame|only)?/) ||
+          (/\brendu vandalu|200\b/.test(both) ? [null, '200'] : null) ||
+          (/\bvanda|100\b/.test(both) ? [null, '100'] : null) ||
+          (/\bveyyi|thousand|1000\b/.test(both) ? [null, '1000'] : null);
+        if (kind === 'cheap' && capM) list = list.filter((d) => d.price_paise <= Number(capM[1]) * 100);
+        return list.filter((d, i, a) => a.findIndex((x) => norm(x.name) === norm(d.name)) === i).slice(0, 3);
+      };
+      const convOut = (lead, kind, ask) => {
+        const list = kind ? poolFor(kind) : [];
+        return reply(lead + (list.length ? ' My pick: ' + list[0].name + ' — ' + reasonFor(list[0], list) + '.' : '') +
+          (ask ? ' ' + ask : '') + ' Nothing is added yet.',
+          { cards: cards(list), suggestions: ['Add the first one', 'Cheaper', 'Something else'] });
+      };
+      const namedDish = flNegParse(s, raw).mentions.concat(flNegParse(s, q).mentions).length > 0;
+      const explicitNamedAdd = explicitAdd && namedDish &&
+        /\b(add|cart|pettu|veyyi)\b/.test(both) && !/\b(cheyyali|order cheyyali|em order|special ga em)\b/.test(both);
+      if (!explicitNamedAdd) {
+        // later / busy talk: friend reply, no cards, no search
+        if (/\b(meeting lo|bus lo|taruvatha cheptha|tarvatha cheptha|taruvatha order|vellaka order|sare taruvatha|later i will|cheptha)\b|తర్వాత చెప్తా/.test(both))
+          return reply('Sare, taruvatha cheppandi — I will be here, ready. Meeting/bus ayyaka okka message, food ready chesthanu. Nothing is added yet.',
+            { suggestions: CHIPS.slice(0, 3) });
+        if (/\b(malli vastava|malli vastara|will you come again)\b/.test(both))
+          return reply('Malli vastanu, repu kuda ikkade untanu — I am always here for you, friend. Hungry ayithe cheppandi.',
+            { suggestions: CHIPS.slice(0, 3) });
+        if (/\b(enti vishesham|em vishesham|what is special today)\b|ఏంటి విశేషం/.test(both))
+          return convOut('Vishesham ante ivvala Floop lo fresh ga open kitchens unnayi, friend.', 'any', 'Em tinali anipistundi?');
+        if (/\b(oorike|just asking|just chatting)\b/.test(both))
+          return reply('Parledhu, oorike matladukundam — I am your friend here. Aakali vesthe cheppandi, pick chesthanu.',
+            { suggestions: CHIPS.slice(0, 3) });
+        if (/\b(neeku em ishtam|neeku enti ishtam|what do you like)\b/.test(both))
+          return convOut('Naaku ishtam ante meeru happy ga tinadam — biryani ayina, dosa ayina.', 'any', 'Meeku em ishtam?');
+        if (/\b(naa peru gurthunda|na peru gurthunda|do you remember my name)\b/.test(both))
+          return reply('Peru gurthu pettukuntanu ee chat lo — meeru cheppina peru tho ne pilusthanu. Signed in unte account peru kuda telusu. Em tinali?',
+            { suggestions: CHIPS.slice(0, 3) });
+        if (/\b(thanks|thank you|dhanyavadalu)\b/.test(both) && !/\b(order|dish|biryani|dosa|price|add|cart)\b/.test(both))
+          return reply('Any time, friend — parledhu. Hungry again? Ask me for a dish, a budget, or your order.',
+            { suggestions: CHIPS.slice(0, 3) });
+        if (/\b(ardham ayinda|ardham ayindha|did you understand)\b/.test(both))
+          return reply('Ardham ayindi, clear ga. Biryani vaddu ante vaddu — nenu search cheyyanu, add cheyyanu. Vere em kavali cheppandi.',
+            { suggestions: CHIPS.slice(0, 3) });
+        if (/\b(malli cheppu|malli cheppandi|say again|repeat)\b/.test(both))
+          return reply('Malli chepthanu, simple ga: em kavali — biryani, dosa, leda takkuva price food? Okati cheppandi, nenu chupisthanu.',
+            { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+        if (/\b(avunu adi bagundi|avunu bagundi|yes that is good|adi bagundi)\b|అవును అది బాగుంది/.test(both))
+          return convOut('Avunu, adi bagundi kada! Glad you liked it, friend.', 'any', 'Adhe malli kavala, leda inkoti try cheddama?');
+        if (/\b(nachaledu|not liked|did not like)\b/.test(both))
+          return convOut('Sorry, adi nachaledu ante inkoti — different ga try cheddam.', 'any', 'Spicy, mild, leda sweet?');
+        if (/\b(inkoti|inkokati|one more|another)\s+(cheppu|cheppandi|tell)\b/.test(both) || /ఇంకోటి చెప్పు/.test(raw))
+          return convOut('Inkoti cheppu ante chepthanu — vere taste, friend.', 'any', 'Idi nachinda, leda inka different ga?');
+        if (/\b(adhe malli|same again|same one again)\b/.test(both))
+          return convOut('Adhe malli — same taste, malli chepthanu.', 'any', 'Cart lo add cheyyana, leda chupinchana?');
+        if (/\b(change chesukunna|badulu|instead of)\b/.test(both)) {
+          const tail = both.split(/badulu|instead of/).pop();
+          const dish = bestDishes(s, tail.replace(/\b(chupinchu|show|cheppu)\b/g, ' '), {})[0];
+          if (dish) return reply('Sare, change chesukunnaru — ' + dish.name + ' chupisthunnanu, ' +
+            rs(dish.price_paise) + ' at ' + kitchen(dish) + '. Nothing is added yet. Cart lo add cheyyana?',
+            { cards: [dishCard(s, dish)], suggestions: ['Add the first one', 'Something else'] });
+        }
+        // money / time facts in conversation
+        if (/\b(free delivery|delivery free)\b/.test(both))
+          return reply('Free delivery: ₹501+ first 3 km free, ₹901+ first 5 km, ₹1301+ first 8 km, taruvatha ₹8/km. Surge eppudu ₹0. Exact bill checkout lo vastundi.',
+            { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+        if (/\b(ganta lo vastunda|one hour|hour lo vastunda|entha sepu)\b/.test(both))
+          return reply('Ganta lopu vastunda ante kitchen prep + distance batti untundi — order chesaka live tracking lo exact time chupistundi. Ippudu open kitchens nunchi pick cheyyana?',
+            { suggestions: CHIPS.slice(0, 3) });
+        if (/\b(time enti|kitchen open unda|open unda ippudu)\b/.test(both)) {
+          const openK = s.restaurants.filter((r) => openNow(r));
+          return convOut('Ippudu ' + openK.length + ' kitchen' + (openK.length === 1 ? '' : 's') + ' open unnayi Nellore lo.', 'any', 'Em tinali?');
+        }
+        if (/\b(late ayithe parledhu|quality mukhyam|quality important)\b/.test(both))
+          return convOut('Late ayithe parledhu, quality mukhyam — ardham ayindi. Manchi rating unna kitchen nunchi pick chesthanu.', 'any', 'Veg aa, non-veg aa?');
+        if (/\b(price ekkuva|ekkuva anipistundi|too costly|too expensive)\b/.test(both))
+          return convOut('Price ekkuva anipistunda? Takkuva option chepthanu, same taste ki daggaraga.', 'cheap', 'Budget entha?');
+        if (/\b(quantity ekkuva|quantity saripothunda|portion)\b/.test(both))
+          return convOut('Quantity kitchen batti untundi — okka biryani okkariki saripothundi, iddariki light ga share cheyyochu. Exact quantity menu lo unte chupisthanu, lekapothe invent cheyyanu.', 'any', 'Entha mandiki?');
+        if (/\b(idli soft|soft ga untunda)\b/.test(both))
+          return convOut('Idli soft ga undali ante fresh tiffin kitchen best — menu lo soft ani lekapothe nenu promise cheyyanu, kaani manchi tiffin pick chesthanu.', 'tiffin', 'Sambar tho kavala?');
+        // family
+        const fam = both.match(/\b(amma|mother|nanna|father|akka|elder sister|anna|elder brother|tammudu|thammudu|younger brother|chelli|younger sister|babai|uncle|athamma|athha|aunt|pillalu|children|kids)\b/) ||
+          (raw.match(/అమ్మ/) && [null, 'amma']) || (raw.match(/నాన్న/) && [null, 'nanna']);
+        if (fam) {
+          const who = { amma: 'Amma', mother: 'Amma', nanna: 'Nanna', father: 'Nanna', akka: 'Akka',
+            'elder sister': 'Akka', anna: 'Anna', 'elder brother': 'Anna', tammudu: 'Tammudu',
+            thammudu: 'Tammudu', 'younger brother': 'Tammudu', chelli: 'Chelli',
+            'younger sister': 'Chelli', babai: 'Babai', uncle: 'Babai', athamma: 'Athamma',
+            athha: 'Athamma', aunt: 'Athamma', pillalu: 'Pillalu', children: 'Pillalu', kids: 'Pillalu' }[fam[1]] || 'Family';
+          const mild = /\b(jvaram|fever|sugar|sweet vaddu|kaaram|spicy|mild|light|exam|school|snack|veg matrame|veg only)\b/.test(both) || /కారం|తేలిక/.test(raw);
+          const kind = /\b(veg matrame|veg only)\b/.test(both) ? 'veg' : mild ? 'mild' : 'any';
+          const note = /\b(jvaram|fever)\b/.test(both) ? ' jvaram unte light ga, easy ga undali.' :
+            /\bsugar\b/.test(both) ? ' sugar unte sweet vaddu, light ga undali.' :
+            /\bexam\b/.test(both) ? ' exam ki chaduvuthunte disturb cheyyakunda light ga pettalli.' :
+            /\bschool\b/.test(both) ? ' school nunchi vachaka snack mild ga undali.' :
+            /\b(special|vastundi|vastunnadu|family)\b/.test(both) ? ' special ga, andhariki saripoye la undali.' :
+            /\bishtam\b/.test(both) ? ' ishtamaina taste eh pettalli.' : ' family-safe ga undali.';
+          return convOut(who + (who === 'Pillalu' ? ' (kids, mild and light)' : '') + ' kosam —' + note, kind, who + ' ki veg aa, non-veg aa? Entha mandi?');
+        }
+        if (/\b(intlo andharu|andharu unnaru|everyone at home|family tho)\b/.test(both))
+          return convOut('Intlo andharu unnaru ante okka kitchen nunchi family set best — okke bill, okke delivery.', 'any', 'Entha mandi, budget entha?');
+        // work / hostel / money life
+        if (/\b(hostel|roommate|roommates|college canteen|canteen)\b|హాస్టల్/.test(both))
+          return convOut('Hostel life ardham avuthundi — dabbulu takkuva, share chesukune la, bore kottani taste.', 'cheap', 'Entha mandi share chestharu, budget entha?');
+        if (/\b(office|work pressure|night shift|salary|month end|pocket khaali|pocket empty)\b|ఆఫీస్/.test(both)) {
+          if (/\bsalary\b/.test(both)) return convOut('Salary vachindi ante treat time! Friends ki proper plate pettalli.', 'any', 'Entha mandi friends, budget entha?');
+          if (/\b(month end|pocket)\b/.test(both)) return convOut('Month end, pocket khaali — cheap ga, filling ga pick chesthanu.', 'cheap', 'Budget entha, ₹100 lopu na?');
+          if (/\bnight shift\b/.test(both)) return convOut('Night shift ayyaka light ga tini padukovali — heavy vaddu.', 'light', 'Veg aa, non-veg aa?');
+          return convOut('Office nunchi alisipoyaru, work pressure ekkuva — mood set ayye hot food pick chesthanu.', 'any', 'Light ga na, proper filling aa?');
+        }
+        if (/\b(dabbulu levu|dabbulu takkuva|no money|less money|vandalu|iddariki saripothunda|veyyi lopu family)\b|డబ్బులు/.test(both))
+          return convOut('Dabbulu takkuva unna parledhu — budget lopu real options chepthanu, invent cheyyanu.', 'cheap', 'Iddariki na, family ki na?');
+        // weather / home
+        if (/\b(varsham|rain|tadisipoyanu)\b|వర్షం/.test(both))
+          return convOut('Varsham lo tadisipoyara? Vediga tinnali. Rain ayina surge ₹0, delivery intike vastundi.', 'any', 'Hot ga biryani na, tiffin na?');
+        if (/\b(enda|gaali|wind|chali|cold outside|summer|power cut|vantaa cheyyalenu)\b|చలి/.test(both)) {
+          if (/\bpower cut\b/.test(both)) return convOut('Power cut ayithe vantaa cheyyaleru — parledhu, intlo ki delivery chestham.', 'any', 'Em tinali anipistundi?');
+          if (/\b(enda|summer)\b/.test(both)) return convOut('Enda ekkuva, challaga light ga tinnali — water kuda tagandi.', 'light', 'Cool drink kuda kavala?');
+          if (/\b(gaali|wind)\b/.test(both)) return convOut('Gaali ekkuva unte bayataki vellakandi — delivery intike vastundi, bhayam vaddu.', 'any', 'Vediga em tinali?');
+          return convOut('Chali ekkuva unte vediga tinnali — hot food pick chesthanu.', 'any', 'Biryani na, tiffin na?');
+        }
+        if (/\bweather bagundi\b/.test(both))
+          return convOut('Weather bagundi ante friends tho tinnali anipistundi kada!', 'any', 'Entha mandi, em taste?');
+        // feelings
+        if (/\b(tension|stress|pressure ga)\b|టెన్షన్/.test(both))
+          return convOut('Tension ga unda? Calm ga, light ga tinandi — nenu pick chesthanu, meeru decide cheyyakkarledu.', 'light', 'Sweet first aa, hot food aa?');
+        if (/\b(manasu bagoledu|manasu bagaledu|mood bagoledu|lonely|bhayam ga|okkadine)\b|మనసు/.test(both))
+          return convOut('Manasu bagoledu ante nenu unnanu, friend — warm ga, kind ga food pick chesthanu.', 'light', 'Matladukundama, leda tini rest teesukundama?');
+        if (/\b(decide cheyyalenu|edo okati cheppu|em tinalo telidu|you decide)\b/.test(both))
+          return convOut('Decide cheyyalekapothe nene decide chesthanu — okka clear pick.', 'any', 'Idi nachakapothe cheaper, spicier, leda veg cheppandi?');
+        if (/\b(happy ga unna|santosham ga|santhosham ga|treat ivvali)\b/.test(both))
+          return convOut('Happy ga unnaru, santhosham! Treat ki proper plate undali.', 'any', 'Entha mandiki treat, budget entha?');
+        if (/\b(kopam vastundi|kopam ga undi aakali)\b/.test(both))
+          return convOut('Aakali valla kopam vastunda? Sorry, ventane hot food pick chesthanu.', 'any', 'Spicy na, mild na?');
+        if (/\b(nidra raavatledu|nidra ravatledu|sleep raavatledu|cannot sleep)\b/.test(both))
+          return convOut('Nidra raavatledu ante light ga tini rest teesukondi — heavy vaddu.', 'light', 'Warm milk/drink unte chupinchana?');
+        // food preferences in conversation
+        if (/\b(egg tintanu|egg tinna|egg ok)\b.*\b(chicken vaddu|no chicken)\b/.test(both))
+          return convOut('Egg ok, chicken vaddu — ardham ayindi, chicken dishes chupinchanu.', 'egg', 'Egg biryani na, egg curry na?');
+        if (/\b(veg matrame|veg only|non veg vaddu)\b/.test(both) && !/\b(what if|suppose|remember|gurthu)\b/.test(both))
+          return convOut('Veg matrame, non-veg vaddu — veg options eh chupisthanu.', 'veg', 'Budget entha?');
+        if (/\b(kaaram vaddu|spicy vaddu|mild cheyyi|mild ga)\b/.test(both) && !/\b(add|cart)\b/.test(both))
+          return convOut('Kaaram vaddu, mild ga — pillalaki kuda saripoye la pick chesthanu.', 'mild', 'Veg aa, non-veg aa?');
+        if (/\b(spicy ga undali|kaaram ekkuva|spicy kavali)\b/.test(both))
+          return convOut('Spicy ga, kaaram ekkuva — aa taste eh pick chesthanu. Kitchen note ga kuda pettachu.', 'spicy', 'Biryani na, starter na?');
+        if (/\b(sweet ga|sweet kavali|dessert)\b/.test(both)) {
+          const list = searchDishes(s, 'sweet', { openOnly: true }).concat(searchDishes(s, 'gulab', { openOnly: true })).slice(0, 3);
+          return reply('Tinna taruvatha sweet ga emaina — ' + (list.length ? 'real sweet options chupisthunnanu.' :
+            'ippudu menu lo sweet kanipinchaledu, invent cheyyanu. Vere emaina cheppana?') + ' Nothing is added yet.',
+            { cards: cards(list), suggestions: ['Something else', 'Cheapest biryani'] });
+        }
+        if (/\b(coffee tagali|coffee kavali|coffee)\b/.test(both)) {
+          const list = searchDishes(s, 'coffee', { openOnly: true }).slice(0, 3);
+          return reply('Coffee tagali anipistunda? ' + (list.length ? 'Real coffee options chupisthunnanu.' :
+            'Ippudu menu lo coffee kanipinchaledu, invent cheyyanu. Tiffin tho paatu emaina cheppana?') + ' Nothing is added yet.',
+            { cards: cards(list), suggestions: ['Something else', 'Veg under ₹200'] });
+        }
+        if (/\b(homely|intlo vantaa|home style|ghar jaisa)\b/.test(both))
+          return convOut('Homely ga, intlo vantaa la undali — familiar, light taste pick chesthanu.', 'light', 'Rice na, roti na?');
+        if (/\b(protein|gym)\b/.test(both))
+          return convOut('Gym ki protein ekkuva undali — menu lo protein listed unte exact ga chepthanu, lekapothe invent cheyyanu.', 'protein', 'Veg protein aa, egg/chicken aa?');
+        if (/\b(weight taggali|oil takkuva|healthy ga|light food)\b/.test(both))
+          return convOut('Weight kosam light ga, oil takkuva — gentle options pick chesthanu, health promise cheyyanu.', 'light', 'Tiffin na, rice na?');
+        if (/\b(repu udayam|tomorrow morning)\b|రేపు ఉదయం/.test(both))
+          return convOut('Repu udayam tiffin — ippudu options chupisthanu, repu time ki schedule cheyyali ante time cheppandi.', 'tiffin', 'Repu enni gantalaki?');
+        if (/\b(raatri padiki|dinner kavali|dinner at)\b/.test(both))
+          return convOut('Raatri dinner ki — options chupisthanu, meeru pick cheyyandi, auto add cheyyanu.', 'dinner', '10 PM ki schedule cheyyana, leda ippude na?');
+        if (/రోటీ/.test(raw) && /కూర/.test(raw))
+          return convOut('Roti ki koora — rendu kalisi baguntayi. Koora pick chesthanu, roti kuda chupisthanu.', 'veg', 'Paneer na, dal na?');
+        if (/బిర్యానీ వద్దు/.test(raw))
+          return convOut('Biryani vaddu — vere inkoti chepthanu, different taste.', 'any', 'Dosa na, roti na?');
+      }
+    }
     const foodBeside = /\b(snack|snacks|food|eat|tinna|tinali|order|biryani|dosa|popcorn|tinadaniki)\b/.test(both);
     if (/\b(cricket|movie|film|song|stock|shares|election|capital of|homework|essay)\b|\b(?<!good )news\b/.test(both) && !foodBeside)
       return reply('That one is outside Floop, so I will not guess it — I only know Floop: every dish, price and kitchen in Nellore. But if you are watching with snacks, tell me veg or non-veg and I will pick.',
@@ -5087,7 +5310,7 @@ function flRouteBrain(q, raw, history, turns) {
   const words = norm(q).split(/\s+/).filter(Boolean).length;
   const hardWhy = [];
   if (/[\u0C00-\u0C7F]/.test(String(raw || ''))) hardWhy.push('telugu-script');
-  if (/\b(vaddu|kaadhu|kadu|not|no|instead|replace|change|correct|means|ante|bore|tired|sad|sick|why|compare|better|versus|difference|what if|decide|surprise|recommend|suggest|party|function|birthday|guests|friends|members|people|family|kids|children|budget|schedule|tomorrow|repu|anni|inkoti|ade|ide|previous|cheaper|spicier|same kitchen)\b/.test(text)) hardWhy.push('meaning');
+  if (/\b(vaddu|kaadhu|kadu|not|no|instead|replace|change|correct|means|ante|bore|tired|sad|sick|why|compare|better|versus|difference|what if|decide|surprise|recommend|suggest|party|function|birthday|guests|friends|members|people|family|kids|children|budget|schedule|tomorrow|repu|anni|inkoti|ade|ide|previous|cheaper|spicier|same kitchen|amma|nanna|akka|anna|tammudu|chelli|hostel|office|varsham|manasu|tension|kopam|nidra|aakali|dabbulu|taruvatha|oorike|vishesham|nachaledu|bagundi|ishtam|kaaram|mild|homely|salary|weather)\b/.test(text)) hardWhy.push('meaning');
   if ((history || []).length && words <= 9) hardWhy.push('follow-up');
   if ((turns || []).some((t) => (t.dishes || []).length) && words <= 9) hardWhy.push('shown-cards');
   if (words > 14) hardWhy.push('long');
@@ -5152,6 +5375,7 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
   'INTENT FIRST. Address, name, notifications, favourites, cart, orders and support are account asks, NEVER dish or restaurant searches. "Update my delivery address" = my_account, show saved addresses, ask for the new one. "Update my address to Lakshmi Sai Nagar" = that area is theirs, ask house/flat, street and landmark, then propose_change next turn using the conversation. A place name in an address ask is never the restaurant sitting there. ' +
   'MEMORY. Use the conversation: "the second one", "cheaper than that", "same kitchen", "make it two" refer to what was just shown. If truly unclear, ask one short question. ' +
   'REASON LIKE A PERSON, answer like Floopi. First work out the goal behind the words: craving, budget, people, mood, time, a correction, a comparison, a what-if. Use everything already said in this chat — veg, budget, people, spice, kitchen, excluded dishes — and never make the customer repeat it. A short follow-up (that one, same but veg, cheaper, why, and then) continues the same thought. ' +
+  'CONVERSATIONAL TELUGU, every word: family, work, hostel, weather, feelings, money and time talk in Tanglish or Telugu script is meaning, never a dish search and never a refusal. React like a friend first, infer the food need, then one pick. A taught or new word is learned from context in the same chat. ' +
   'DIALOGUE FIRST, never a search assistant (Lokesh: she must answer like AI in conversation, not search results). Talk to the person: react to what they said, give your opinion or pick with the reason, then at most one question. One to three short sentences is the normal reply; a plan or comparison may run longer. Cards under your words are evidence, not the answer: show at most 3 dishes unless they asked for a list, all options, a menu, or a people plan, and never repeat the card list (names and prices) in your text. Never open with Here are, Results, or a count of matches. If you are unsure what they feel like, ask one warm question instead of dumping options. Use their name, taste and this chat memory naturally so it feels like one continuing conversation with this one customer. ' +
   'DIALOGUE, not a search box. Vague craving (something tasty, I do not know, you decide, me): make ONE clear pick from real open dishes, say why in one line, offer cheaper/spicier/veg as the next step. Emotion first: tired, sad, sick, celebrating, exam, gym, rain, guests, kids, month-end — acknowledge it in a few warm words, infer the food need, then show real options. A or sarcasm gets a light human reply, then food. Never answer feelings with a menu dump, and never give medical promises. ' +
   'COMPARE AND EXPLAIN. Which is / vs / difference: real price, veg, kitchen, open, rating, ordered count, listed nutrition only; name the cheaper one and the exact from tool numbers; give ONE pick with the reason; admit what you do not know (spice, taste) instead of inventing it. Why questions explain your reasoning plainly — price, open kitchen, real orders, budget fit — never hide behind rules. What-if (budget changes, one more person, veg instead, kitchen closed, rain): change only that one thing, recompute from tool totals, say what breaks and the fix. ' +
@@ -5525,6 +5749,7 @@ const FL_TE_NUM = { okati:1, okkati:1, rendu:2, moodu:3, nalugu:4, naalugu:4, ai
    (ki, lopu, mandi, raatri) keep their pinned meanings. A taught
    word is never a dish search: see flTaughtWords below. */
 const FL_TE_PHRASES = [
+  ['anna kada','I told you'],['anna kadha','I told you'],['rendu vandalu','200'],['oka veyyi','1000'],['manasu bagoledu','mood is not good'],['em tinalo telidu','do not know what to eat'],
   ['daggara daggara','around'],['sumaaru ga','around'],['kadupu nindindi','I am full'],
   ['ardham kaaledu','not understood'],['ardham kaledu','not understood'],['ardham ayindi','understood'],
   ['ardham ayyindi','understood'],['nidra vastundi','sleepy'],['nidra vasthundi','sleepy'],
@@ -5637,7 +5862,16 @@ const FL_TE_VOCAB = {
   tinnava:'did you eat', tinnaava:'did you eat', tinnara:'did you eat', subha:'good',
   santhoshamga:'happily', kopamga:'angrily', aakaliga:'hungrily', nidravastundi:'sleepy',
   missayyanu:'missed you', promotion:'promotion', birthday:'birthday',
-  parledhu:'no problem', sare:'okay', sari:'okay', avunu:'yes', nijam:'really', nijanga:'really',
+  parledhu:'no problem', athamma:'aunt', hostel:'hostel', office:'office', roommates:'roommates',
+  salary:'salary', pocket:'pocket', canteen:'canteen', enda:'sun heat', gaali:'wind', chali:'cold',
+  manasu:'mind', tension:'tension', lonely:'lonely', santosham:'happiness', mukhyam:'important',
+  oorike:'just like that',
+  vishesham:'special news', gurthunda:'do you remember', vastava:'will you come', badulu:'instead',
+  taruvatha:'after', cheptha:'will tell', vastundi:'will come', vandalu:'hundreds', vantaa:'cooking',
+  alisipoyanu:'I am tired', alisipoyara:'are you tired', tadisipoyanu:'I got wet',
+  saripothunda:'will it be enough', anipistundi:'feels like', anipistunda:'does it feel',
+  taggali:'must reduce', cheyyalenu:'cannot do', raavatledu:'not coming', okkadine:'alone',
+  sare:'okay', sari:'okay', avunu:'yes', nijam:'really', nijanga:'really',
   tappakunda:'definitely', kacchithanga:'definitely', bahusa:'maybe', emo:'maybe',
   ayundochu:'maybe', kuda:'also', kooda:'also', matrame:'only', maatrame:'only',
   malli:'again', inkoti:'one more', inkokati:'one more', inka:'more', varsham:'rain',
@@ -5690,6 +5924,13 @@ const FL_TE_VOCAB = {
   'ఆకలిగా':'hungrily','సంతోషంగా':'happily','కోపంగా':'angrily',
   'చూసి':'check','చెప్పవా':'tell please','అవుతుందో':'will it cost','టెన్':'ten',
   'ఫ్రెండ్స్':'friends','స్నేహితులు':'friends','ప్రతి':'every',
+  'అమ్మకి':'for mother','నాన్నకి':'for father','తేలికగా':'lightly','పెట్టాలి':'must put',
+  'మైల్డ్':'mild','ఏదైనా':'something','హాస్టల్':'hostel','లోపు':'within','ఆఫీస్':'office',
+  'అలసిపోయి':'tired','వచ్చా':'came','చలి':'cold','టెన్షన్':'tension','మనసు':'mind',
+  'బాగోలేదు':'not good','వంద':'100','టిఫిన్':'tiffin','రోటీ':'roti','బాగుంటుంది':'will be good',
+  'వద్దు':'do not want','యాడ్':'add','చెయ్యి':'do','అది':'that','ఇది':'this','దోస':'dosa',
+  'చెప్తా':'will tell','ఇంకోటి':'one more','విశేషం':'special news','కూర':'curry',
+  'బిర్యానీ':'biryani','ఏం':'what','మా':'our','ఉంది':'is there',
 };
 Object.keys(FL_TE_VOCAB).forEach((w) => { if (/^[a-z]+$/.test(w)) FL_TANGLISH.add(w); });
 function flApplyVocab(t) {
