@@ -91,6 +91,129 @@ const rs = (p) => {
   return '₹' + (Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0$/, ''));
 };
 const norm = (s) => String(s || '').toLowerCase().replace(/[₹,]/g, ' ').replace(/[^a-z0-9. ]+/g, ' ').replace(/\.+(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim();
+
+/* Morphology, meaning not bhatti (Lokesh 2026-12-22: "Kartlo veyi"
+   ardham kaaledu, "Sunny Katlo veyi" ardham ayindi; prathi aksharam
+   ardham avvali, bhatti pattoddu). A Nellore phone writes one word
+   many ways: k for c, double letters dropped (petu), long vowels
+   shortened (kaavaali/kavali), h dropped (thakuva), a y-glide in
+   front (yentha), and postpositions glued on (cart+lo = kartlo,
+   katlo, kaatlo). So words are read by their SKELETON: digraphs
+   folded, doubled letters collapsed, k/c and v/w one letter. Every
+   spelling of a stem lands on the one canonical stem the intent
+   rules already know, and a glued lo/ki/lone/loki splits back off.
+   Known words with their own meaning are never rewritten by the
+   fuzzy step (kavala = do you want, never kavali; ani = that, never
+   anni), and veyyi beside money stays money (veyyi lopu = 1000). */
+function flSkeleton(w) {
+  return String(w || '').toLowerCase()
+    .replace(/chh/g, 'c').replace(/ch/g, 'c').replace(/sh/g, 's')
+    .replace(/th/g, 't').replace(/dh/g, 'd').replace(/kh/g, 'k')
+    .replace(/gh/g, 'g').replace(/ph/g, 'f').replace(/bh/g, 'b')
+    .replace(/zh/g, 'j').replace(/[cq]/g, 'k').replace(/w/g, 'v')
+    .replace(/^y(?=[aeiou])/, '')
+    .replace(/(.)\1+/g, '$1');
+}
+const FL_MORPH_CANON = ('cart veyyi veyyandi veyyava veyyaku veseyi veseyandi ' +
+  'pettu pettandi pettava pettaku cheyyi cheyyandi cheyyava cheyyaku cheyoddu ' +
+  'teseyi teseyandi kavali chupinchu chupinchandi vaddu kaadhu avunu sare ' +
+  'takkuva ekkuva entha eppudu ekkada enduku inkoti pampinchu aapu marchu ' +
+  'neellu aakali lopu nunchi kuda matrame ippudu repu ninna raatri udayam ' +
+  'sayantram mandi dabbulu bagundi ardham kaaledu vetuku vetiki chusi cheppu ' +
+  'ivvu teesuko order add biryani chicken dosa idli roti vastundi vachindi ' +
+  'ayindi undi unnayi ledu challaga vediga kaaram teepiga konchem motham ' +
+  'khali pampandi veg').split(' ');
+let flMorphMap = null;
+function flMorphIndex() {
+  if (flMorphMap) return flMorphMap;
+  flMorphMap = new Map();
+  for (const c of FL_MORPH_CANON) {
+    const sk = flSkeleton(c);
+    if (!flMorphMap.has(sk)) flMorphMap.set(sk, c);
+  }
+  return flMorphMap;
+}
+function flEdit1(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, diff = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++diff > 1) return false;
+    if (a.length > b.length) i++;
+    else if (b.length > a.length) j++;
+    else { i++; j++; }
+  }
+  return diff + (a.length - i) + (b.length - j) <= 1;
+}
+function flMorphKnown(w) {
+  try {
+    return (typeof FL_TANGLISH !== 'undefined' && FL_TANGLISH.has(w)) ||
+      (typeof FL_TE_VOCAB !== 'undefined' && Object.prototype.hasOwnProperty.call(FL_TE_VOCAB, w));
+  } catch (e) { return false; }
+}
+/* One token -> its canonical stem, or itself. prev/next are the
+   neighbouring words (money context for veyyi). */
+function flMorphToken(w, prev, next) {
+  const low = w.toLowerCase();
+  if (low.length < 3) return w;
+  // anni with doubled letters is still anni; bare ani is its own word.
+  if (/^a+nn+i+$/.test(low) && low !== 'ani') return 'anni';
+  // cart with its postposition glued on, r dropped or not.
+  const cartGlued = low.match(/^[kc]a+r?t+(lone|loki|lo)$/);
+  if (cartGlued) return 'cart lo';
+  if (/^[kc]a+r?t+u$/.test(low)) return 'cart';
+  // a known stem with lo/ki/lone/loki glued on splits back off
+  // (biryanilo, rotiki); number+ki (padiki = at ten) never splits.
+  const glued = low.match(/^(.{3,}?)(lone|loki|lo|ki|ku)$/);
+  if (glued && !flMorphKnown(low)) {
+    const stem = flMorphIndex().get(flSkeleton(glued[1]));
+    if (stem && !/^(veyyi|cheyyi|pettu|teseyi|kavali|vaddu|kaadhu)$/.test(stem))
+      return stem + ' ' + (glued[2] === 'ki' || glued[2] === 'ku' ? glued[2] : 'lo');
+  }
+  // veyyi is 1000 beside money, put everywhere else.
+  if (/^ve+y+i?$/.test(low) || low === 'vey') {
+    const moneyNext = /^(lo|lopu|lope|ki|ku|rupees|rupayalu|rupayalaki)$/.test(next || '');
+    const moneyPrev = /^(rendu|moodu|nalugu|naalugu|aidu|aaru|edu|enimidi|tommidi|padi|oka|one|two|three|four|five|\d+)$/.test(prev || '');
+    if ((moneyNext || moneyPrev) && low !== 'vey') return w;
+    return 'veyyi';
+  }
+  const stemFam = low.match(/^t[h]?[ie]+s[e]?y+(i|andi)?$/) ? 'teseyi' + (low.endsWith('andi') ? 'andi' : '')
+    : low.match(/^(ch|s)[ou]+pinch(u|andi)$/) ? 'chupinch' + (low.endsWith('andi') ? 'andi' : 'u')
+    : low.match(/^pe[t]+(u|andi|ava|aku)$/) ? { u: 'pettu', andi: 'pettandi', ava: 'pettava', aku: 'pettaku' }[low.match(/^pe[t]+(u|andi|ava|aku)$/)[1]]
+    : low.match(/^che+y+(i|andi|ava|aku|oddu)$/) ? { i: 'cheyyi', andi: 'cheyyandi', ava: 'cheyyava', aku: 'cheyyaku', oddu: 'cheyoddu' }[low.match(/^che+y+(i|andi|ava|aku|oddu)$/)[1]]
+    : low.match(/^ka+va+li+$/) ? 'kavali'
+    : low.match(/^challa+$/) ? 'challaga' : null;
+  if (stemFam) return stemFam;
+  const sk = flSkeleton(low);
+  const exact = flMorphIndex().get(sk);
+  if (exact) return exact;
+  if (low.length < 4 || flMorphKnown(low) ||
+      /^(kavala|leda|marchi|ani|ade|ide|inka|cheppava|pettina|undha|kitchen|same|delivery|restaurant|menu|price|total|budget|people|family|friends|party|birthday|guests|members|address|profile|search|show|want|hungry|breakfast|lunch|dinner|morning|evening|night|today|tomorrow|please|thanks|hello|friend|offers|coupon|paneer|mutton|water|coffee|juice|lassi|masala|curry|bottle|plate|sweet|cold|light|heavy|crispy|fresh|tasty|full|half|cheap|cheapest|spicy|deliver|cancel|remove|order|chicken|biryani)$/.test(low)) return w;
+  // One letter off a canonical stem, uniquely: supinchu, thiseyi,
+  // choopinchu, kavalee, tesey. Unknown words only, so a real word
+  // with its own meaning is never pulled into another meaning.
+  let best = null, hits = 0;
+  for (const [csk, canon] of flMorphIndex()) {
+    if (!flEdit1(sk, csk)) continue;
+    const firstOk = sk[0] === csk[0] || (sk[0] === 's' && csk[0] === 'c') ||
+      (sk[0] === 'c' && csk[0] === 's');
+    if (!firstOk) continue;
+    best = canon; hits++;
+    if (hits > 1) return w;
+  }
+  return hits === 1 ? best : w;
+}
+function flMorphNormalize(text) {
+  const raw = String(text || '');
+  const toks = raw.match(/[A-Za-z]+|\d+/g) || [];
+  let i = 0;
+  return raw.replace(/[A-Za-z]+/g, (w) => {
+    const prev = (toks[i - 1] || '').toLowerCase();
+    const next = (toks[i + 1] || '').toLowerCase();
+    i++;
+    return flMorphToken(w, prev, next);
+  });
+}
 const words = (s) => norm(s).split(' ').filter(Boolean);
 
 function istMinutes(now) {
@@ -261,7 +384,7 @@ const reply = (text, extra) => Object.assign({ reply: text, cards: [], actions: 
    quote-only ask, in Tanglish, Telugu script or English. */
 function flDelegateAddAsk(original, translated) {
   const raw = String(original || '');
-  const o = ' ' + raw.toLowerCase() + ' ';
+  const o = ' ' + flMorphNormalize(raw.toLowerCase()) + ' ';
   const tt = ' ' + norm(translated || '') + ' ';
   const both = tt + o;
   if (/\b(dont|do not|never)\s+(add|put|order)\b/.test(both) ||
@@ -283,7 +406,7 @@ function flDelegateAddAsk(original, translated) {
 function flExplicitCartIntent(original, translated, turns) {
   const raw = String(original || '');
   const t = ' ' + norm(translated || '') + ' ';
-  const o = ' ' + raw.toLowerCase().replace(/[’']/g, '') + ' ';
+  const o = ' ' + flMorphNormalize(raw.toLowerCase().replace(/[’']/g, '')) + ' ';
   const both = t + o;
   // A clear no wins over everything.
   if (/\b(dont|do not|never)\s+(add|put|order|buy)\b/.test(both) ||
@@ -302,7 +425,7 @@ function flExplicitCartIntent(original, translated, turns) {
     !/\bcart\b/.test(both);
   if (/\b(increase|decrease|reduce)\s+(the\s+)?quantity\b/.test(t) || /\bquantity\s+(penchu|tagginchu)\b/.test(o)) return true;
   if (!addExcl && (/\badd\b/.test(t) || /\badd\s+(chey|cheyyi|cheyyandi|cheyyava|cheyava|cheyyana)\b/.test(o) ||
-      /\bcart\s*lo\s+(add|veyyi|vey|vesey|veseyi|pettu|pettandi|pettava|pettavaa|veseyandi)\b/.test(o) ||
+      /\bcart\s*lo\s+(add|veyyi|vey|veyyandi|vesey|veseyi|pettu|pettandi|pettava|pettavaa|veseyandi)\b/.test(o) ||
       /\b(pettava|pettavaa|pettandi|pettara|pedathava|pedathavaa|peduthava|peduthavaa|vesthava|vestavaa|veyyava|veyyandi|istava|istavaa|ivvava|teestava|testava|teesukostava)\b/.test(o) ||
       /\b(put|add)\s+(it\s+|that\s+|this\s+|them\s+|these\s+|those\s+|all\s+)?(in|into|to)\s+(my\s+|the\s+)?cart\b/.test(t) ||
       /\bteesuko\b|\bteesukondi\b|\bthisuko\b/.test(o) ||
@@ -364,7 +487,7 @@ function flCartGuard(s, out, original, translated, turns) {
       chip: many ? 'Add all to cart' : 'Add it to cart' };
   };
   const noAddAsk = /\b(dont|do not|never)\s+(add|put|order)\b|\b(add|order)\s+(cheyyaku|cheyaku|cheyyoddu|cheyoddu|pettaku)\b|\bcart\s*lo\s+(veyyaku|veyaku|pettaku)\b/i
-    .test(String(original || '') + ' ' + String(translated || ''));
+    .test(flMorphNormalize(String(original || '')) + ' ' + String(translated || ''));
   const finishAsk = (cards) => {
     if (!cards.length || noAddAsk) return;
     if (/shall i add|cart lo add cheyyana/i.test(String(out.reply || ''))) return;
@@ -450,7 +573,7 @@ function flHeavyDish(d) {
 }
 function flQualityKind(original, translated) {
   const raw = String(original || '');
-  const both = ' ' + norm(translated || '') + ' ' + raw.toLowerCase() + ' ';
+  const both = ' ' + norm(translated || '') + ' ' + flMorphNormalize(raw.toLowerCase()) + ' ';
   /* Lokesh live catch: "challaga" adigithe Chicken Dum Biryani
      vachindi. Every spelling of the craving counts (challa ga,
      challagaa, cool ga, chilled, refreshing, Telugu script), a
@@ -626,7 +749,7 @@ function flFamilyOf(original, translated) {
 }
 function flCheapestAsk(original, translated) {
   const raw = String(original || '');
-  const both = ' ' + norm(translated || '') + ' ' + raw.toLowerCase() + ' ';
+  const both = ' ' + norm(translated || '') + ' ' + flMorphNormalize(raw.toLowerCase()) + ' ';
   const desc = /\b(most expensive|costliest|priciest|ekkuva price)\b/.test(both);
   const cheap = desc || /\b(cheapest|cheap|lowest|least expensive)\b/.test(both) ||
     /\b(takkuva|thakkuva|takuva)\s+(price|rate|dhara)\b/.test(both) ||
@@ -776,9 +899,9 @@ function flCorrectionIntent(s, q, original, hist, turns) {
    code, and nothing touches the cart without explicit add words. */
 function flStrongAddAsk(original, translated) {
   const raw = String(original || '');
-  const o = ' ' + raw.toLowerCase() + ' ';
+  const o = ' ' + flMorphNormalize(raw.toLowerCase()) + ' ';
   const t = ' ' + norm(translated || '') + ' ';
-  return /\bcart\s*lo\s+(add|veyyi|vey|vesey|veseyi|pettu|pettandi)\b/.test(o) ||
+  return /\bcart\s*lo\s+(add|veyyi|vey|veyyandi|vesey|veseyi|pettu|pettandi)\b/.test(o) ||
     /\badd\s+(chey|cheyyi|cheyyandi|cheyyava|cheyava)\b/.test(o) ||
     /\b(add|put)\b[^.?!]*\b(to|in|into)\s+(my\s+|the\s+)?cart\b/.test(t) ||
     /\badd\s+(it|that|this|them|these|those|all|\d)/.test(t) ||
@@ -794,6 +917,7 @@ function flCompareAsk(original, translated) {
     /(ప్రతి|అన్ని)\s*(రెస్టారెంట్|హోటల్)/.test(raw);
 }
 function flQuoteAsk(original, translated) {
+  original = flMorphNormalize(original);
   /* "eppudu vastundi" is a time question; a translation like "how much
      will it come to" must never turn it into a price quote. */
   if (/\b(eppudu (vastundi|vasthundi|vastadi)|entha (time|sepu) padutundi)\b/.test(norm(original)) ||
@@ -1572,7 +1696,7 @@ function flNegParse(s, text) {
     'ఒకటి': ' okati ', 'వెజ్': ' veg ', 'ఫ్రైడ్': ' fried ', 'రైస్': ' rice ',
     'కార్ట్': ' cart ', 'లో': ' lo ', 'వేయి': ' veyyi ', 'పెట్టు': ' pettu ',
     'లేకుండా': ' lekunda ', 'మాత్రం': ' matram ' };
-  let pre = String(text || '');
+  let pre = flMorphNormalize(String(text || ''));
   Object.entries(teMap).forEach(([k, v]) => { pre = pre.split(k).join(v); });
   pre = pre.replace(/\b(neellu|neelu|nillu|neellu bottle|water bottel)\b/gi, ' water ');
   const toks = norm(pre).split(' ').filter(Boolean);
@@ -1753,7 +1877,7 @@ function flKitchenQualifier(s, texts, included) {
 }
 function flNegationIntent(s, q, original, turns, cartCtx) {
   const raw = String(original || q || '');
-  const n = norm(q), o = norm(raw);
+  const n = norm(q), o = norm(flMorphNormalize(raw));
   const last = (turns || [])[(turns || []).length - 1] || null;
   const lastDishes = last ? last.dishes : [];
   const cart = (cartCtx || []).filter((c) => c && c.dish_id != null);
@@ -1794,7 +1918,7 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
      replacement (onions vaddu, chicken 65 cart lo pettu; script
      biryani vaddu, roti add). Scope is the comma, never the whole
      sentence. */
-  if (/\b(vaddu|vaddhu|oddhu)\b|వద్దు/.test(raw.toLowerCase()) && raw.includes(',')) {
+  if (/\b(vaddu|vaddhu|oddhu)\b|వద్దు/.test(flMorphNormalize(raw.toLowerCase())) && raw.includes(',')) {
     const tail = raw.split(',').slice(1).join(',');
     const tailPrep = flTePrepare(tail);
     if (/\b(add|cart|pettu|put|veyyi)\b/.test(tailPrep.toLowerCase())) {
@@ -2196,7 +2320,7 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
    ride back in on a card or a cart action, whatever the brain said. */
 function flNegationGuard(s, out, original, translated) {
   if (!out) return out;
-  const bothGuard = norm(translated || '') + ' ' + String(original || '').toLowerCase();
+  const bothGuard = norm(translated || '') + ' ' + flMorphNormalize(String(original || '').toLowerCase());
   if (/\b(better|edi)\b/.test(bothGuard) && /\b(or|na|leda|vs|versus)\b/.test(bothGuard) &&
       !/\b(add|pettu|veyyi|cart lo)\b/.test(bothGuard)) return out;
   const origParse = flNegParse(s, original || '');
@@ -2786,7 +2910,7 @@ const FILLER = new Set(('dont don do not forget please pls kindly also then plus
   'add adding get getting bring can could you u order ordering buy put putting in into cart some something anything just only ' +
   'make sure remember include including throw give send deliver ready keep have will shall hey hi hello floopi thanks thank ' +
   'ok okay yeah yes and with for to the a an of it that this those these there here am is are hungry feeling feel craving crave ' +
-  'extra more one under below within upto rs rupees budget total dinner lunch breakfast tonight today morning evening tasty hot fresh good nice yummy full home office' ).split(' '));
+  'extra more one under below within upto rs rupees budget total dinner lunch breakfast tonight today morning evening tasty hot fresh good nice yummy full home office lo ki ku' ).split(' '));
 // NOTE: "one" is filler only after quantities are read (parseItem does qty first).
 const TYPOS = { biriyani: 'biryani', biriani: 'biryani', briyani: 'biryani', biryanni: 'biryani', biriyani2: 'biryani',
   chiken: 'chicken', chickn: 'chicken', chikken: 'chicken', chicken2: 'chicken', panner: 'paneer', paner: 'paneer',
@@ -4190,7 +4314,7 @@ function flFollowupLike(q) {
    all of them, or miss anni entirely, so the ORIGINAL words are read
    here too. No shown dishes = ask which, honestly. */
 function flAllShownAsk(q, original) {
-  const both = ' ' + norm(q) + ' | ' + String(original || '').toLowerCase().replace(/[’']/g, '') + ' ';
+  const both = ' ' + norm(q) + ' | ' + flMorphNormalize(String(original || '').toLowerCase().replace(/[’']/g, '')) + ' ';
   // Clear-cart / show-all / "anni vaddu" (none of them) are not anni-add.
   // But "anni add cheyi, veg fried rice okati cheyoddu/vaddu" IS: the
   // vaddu governs that one dish, not anni (Lokesh phone bug).
@@ -4198,8 +4322,8 @@ function flAllShownAsk(q, original) {
   if (/\b(anni|annitini|ivanni|avanni)\b[^|]{0,20}\b(khali|kali|clear|chupinchu|chupinchandi)\b/.test(both)) return false;
   if (/అన్నీ?\s*(ఖాళీ|చూపించు|వద్దు)/.test(both)) return false;
   const anniAdd =
-    /\b(anni|annitini|ivanni|avanni)\b[^|]{0,40}\b(cart\s*lo\s+)?(veyyi|vey|vesey|veseyi|pettu|pettandi|add|order)\b/.test(both) ||
-    /\b(cart\s*lo\s+(anni|annitini|ivanni|avanni)\s+(veyyi|vey|pettu)|anni\s+add\s+(chey|cheyyi|cheyi|cheyyandi))\b/.test(both) ||
+    /\b(anni|annitini|ivanni|avanni)\b[^|]{0,40}\b(cart\s*lo\s+)?(veyyi|vey|veyyandi|vesey|veseyi|pettu|pettandi|add|order)\b/.test(both) ||
+    /\b(cart\s*lo\s+(anni|annitini|ivanni|avanni)\s+(veyyi|vey|veyyandi|pettu)|anni\s+add\s+(chey|cheyyi|cheyi|cheyyandi))\b/.test(both) ||
     /అన్నీ?[^|]{0,40}(యాడ్|కార్ట్|వేయి|పెట్టు)/.test(both) ||
     /(యాడ్|కార్ట్)[^|]{0,20}అన్నీ?/.test(both);
   if (anniAdd) return true;
@@ -4286,7 +4410,7 @@ function flAllShownIntent(s, q, original, turns) {
    them as new dish searches. Meaning first: spicier/veg/same kitchen/
    total/remove one/previous/inkoti/entha/people+budget+time change. */
 function flFollowIntent(s,q,original,hist,turns,cartCtx){
-  const n=norm(q), o=String(original||'').toLowerCase();
+  const n=norm(q), o=flMorphNormalize(String(original||'').toLowerCase());
   const both=n+' | '+o;
   turns=turns||[];hist=hist||[];
   const cardTurns=turns.filter(x=>(x.dishes||[]).length);
@@ -4312,6 +4436,16 @@ function flFollowIntent(s,q,original,hist,turns,cartCtx){
     return reply('Okati ante okate, rendu kaadu — joke le. Ee '+shown.length+' lo edi add cheyyali?',
       {cards:cards(shown),actions:[{type:'cart_choose',qty:1,mode:'add',note:'',dish_ids:shown.filter(open).map(d=>d.id)}],
        suggestions:['First one','Second one']});
+  }
+  // bare cart-lo-veyyi about shown cards (Lokesh: "Kartlo veyi"
+  // ardham kaaledu): one shown dish goes in, many ask which.
+  if (/^\s*(cart lo (veyyi|veyyandi|pettu|add)|add it|put it in( my| the)? cart)\s*$/.test(o) && shown.length){
+    if (shown.length===1 && open(shown[0]))
+      return reply('Sare, cart lo vesanu: 1 \u00d7 '+shown[0].name+' from '+kitchen(shown[0])+' at '+rs(shown[0].price_paise)+'. Nothing is ordered yet.',
+        {cards:cards([shown[0]]),actions:[{type:'cart_add',items:[{dish_id:shown[0].id,qty:1,note:''}]}]});
+    return reply('Ee '+shown.length+' lo edi cart lo veyyali? Okati cheppu, leda anni ani cheppu.',
+      {cards:cards(shown),actions:[{type:'cart_choose',qty:1,mode:'add',note:'',dish_ids:shown.filter(open).map(d=>d.id)}],
+       suggestions:['First one','Add all to cart']});
   }
   // total / entha with cart
   if(/\b(how much total|total entha|delivery tho total|total with delivery|bill entha|entha avuthundi|entha avtundi)\b/.test(both)||
@@ -6973,7 +7107,7 @@ const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha 
 function flDetectLang(q) {
   const t = String(q || '');
   if (/[\u0C00-\u0C7F]/.test(t)) return 'te'; // Telugu script
-  const words = t.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+  const words = flMorphNormalize(t).toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
   return words.some((w) => FL_TANGLISH.has(w) || (flLearned.has(w) && flLearned.get(w).kind === 'tanglish')) ? 'tanglish' : null;
 }
 const flDigits = (t) => String(t || '').replace(/[\u0C66-\u0C6F]/g, (d) => String(d.charCodeAt(0) - 0x0C66));
@@ -7270,7 +7404,7 @@ function flApplyTaught(text, taught) {
   return out;
 }
 function flTePrepare(raw) {
-  let t = ' ' + flApplyLearnedCode(flDigits(raw)) + ' ';
+  let t = ' ' + flMorphNormalize(flApplyLearnedCode(flDigits(raw))) + ' ';
   // Gap-200 spellings: a misspelt dish is still that dish.
   t = t.replace(/\bbiriyani\b/gi, 'biryani').replace(/\bchiken\b/gi, 'chicken')
     .replace(/\bidly\b/gi, 'idli').replace(/\bparota\b/gi, 'parotta')
@@ -8776,4 +8910,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flFirstName, flNameGuard, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flFirstName, flNameGuard, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
