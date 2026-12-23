@@ -2397,6 +2397,7 @@ function flSpicyGuard(s, out, original, translated) {
 }
 function flTop10(s, out, q, original, turns, loc) {
   if (!out || !Array.isArray(out.cards)) return out;
+  if (out._spiceNote) return out; /* slot pick with qty/spice held: "best restaurant" is a pick, never a search dump */
   const dishCards = out.cards.filter((c) => c && c.type === 'dish');
   if (dishCards.length < 2) return out;
   const actions = out.actions || [];
