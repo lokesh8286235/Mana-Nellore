@@ -2091,7 +2091,7 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
         return flHaversineKm(14.4426,79.9865,Number(r.lat),Number(r.lng))<=25;});
       let bestPlan=null;
       for(const rid of kitchens2){
-        let kp=pool.filter(d=>d.restaurant_id===rid&&!sideOnly(d)&&!drinkOnly(d)&&d.price_paise>=5000);
+        let kp=pool.filter(d=>d.restaurant_id===rid&&!sideOnly(d)&&!drinkOnly(d)&&d.price_paise>=5000&&!/pakoda|bajji|punugulu|starter|snack|fry piece|65\b/i.test(d.name+' '+(d.category||'')));
         if(mild||kids) kp=kp.filter(d=>!flSpicyDish(d));
         if(dishWs.length){const hit=kp.filter(d=>dishWs.some(w=>norm(d.name).includes(w)));if(hit.length)kp=hit;}
         kp.sort((a,b)=>(b.ordered_count||0)-(a.ordered_count||0)||a.price_paise-b.price_paise);
@@ -14125,6 +14125,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (saved.some((x) => (x.dishes || []).length)) turns = turns.concat(saved);
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
+  if (!out && !gated && !flModelFirst) {
+    try { const sl0 = await flSlotIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
+      if (sl0) out = Object.assign(sl0, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] slot-early:', e.message); }
+  }
   if (!out && (!flModelFirst || flExplicitCartIntent(qRaw, q, turns) || /\b(remove|clear|tesey|teesey|vaddu|kaadhu|chaalu|takkuva cheyyi|ekkuva cheyyi)\b/.test(norm(qRaw)))) {
     try { const b1 = flBatch1Intent(s, q, qRaw, turns, cartCtx);
       if (b1) out = Object.assign(b1, { brain: 'deterministic' }); }
@@ -14145,11 +14150,6 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try { const rt = flRetractIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (rt) out = Object.assign(rt, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] retract:', e.message); }
-  }
-  if (!out && !gated && !flModelFirst) {
-    try { const sl0 = await flSlotIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
-      if (sl0) out = Object.assign(sl0, { brain: 'deterministic' }); }
-    catch (e) { console.error('[floopi] slot-early:', e.message); }
   }
   if (!out && !flModelFirst) {
     try { const p4 = flPerfect4Intent(s, q, qRaw, req.user, hist, turns, cartCtx);
