@@ -14321,7 +14321,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   flSlotGuard(s, out, hist, qRaw); // filled slot never re-asked, any layer
   flSuggestGuard(out, q, qRaw); // proactive chips on every answer
   flNameGuard(out, req.user && req.user.name); // login name, not friend
-  flOrganizeReply(out); // organized short lines, no dashes
+  if(!flModelFirst) flOrganizeReply(out); else out.reply=String(out.reply||'').replace(/\*\*/g,'').trim();
   try { flFinalValidator(s, out, qRaw, q, cartCtx, flLang); } catch (e) { console.error('[floopi] final validator:', e.message); }
   if (flLang) out.language = flLang;
   out.reaction = flReaction(qRaw, out, hist);
