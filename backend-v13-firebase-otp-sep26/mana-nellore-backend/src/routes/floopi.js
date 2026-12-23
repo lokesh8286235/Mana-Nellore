@@ -2322,6 +2322,7 @@ function flSpicyAsk(original, translated) {
    honestly that none is listed and offers a kitchen note. A dish
    the customer named herself is never touched. */
 function flSpicyGuard(s, out, original, translated) {
+  if (out && /kitchen ki extra spicy note|spice level list cheyyaledu/i.test(String(out.reply||''))) return out; /* honest note stands */
   if (out && (out.actions||[]).some((a)=>a&&(a.type==='cart_set'||a.type==='cart_remove'||a.type==='cart_clear'))) return out; /* cart state action stands, no substitute add */
   if (!out || !flSpicyAsk(original, translated)) return out;
   if (/\b(kaaram|karam|spicy)\s+(leni|lekunda|vaddu|kaadu)\b/.test(flMorphNormalize(String(original || '').toLowerCase())) &&
