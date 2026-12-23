@@ -3081,10 +3081,24 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   // Group details given after group ask: collect kitchen, do not schedule.
   if (/group order/.test(histAll) && /\b(\d+\s*(mandi|people|members)|deadline)\b/.test(both))
     return reply('Good — noted. Which kitchen should host the group order? Name the restaurant, and I will set up the group for your confirmation. Friends then add their own dishes with the code.');
-  // Vague address after address ask: never confirm an area alone.
-  if (/address/.test(histAll) && /\b(marchali|change|update|kotha)\b/.test(histAll) &&
-      !/\b(flat|street|road|landmark|door|plot|near|opposite|\d+[-/]\d+)\b/.test(both) && both.split(/\s+/).length <= 8)
-    return reply('Which exact address in that area? Tell me the house or flat, street, and a landmark — like \u201c12-3, Main Street, near the temple tank\u201d — and I will show one confirm card before saving anything.');
+  // Address slot already filled in this chat: remembered, no loop.
+  {
+    const slots = flAddressSlots(hist, original);
+    if (slots.full && (slots.asked || /address/.test(histAll)) &&
+        both.split(/\s+/).length <= 9 &&
+        !/\b(biryani|dosa|idli|roti|order|cart|kavali|chupinchu|price|menu)\b/.test(both)) {
+      if (!signedIn) return reply('Gurtundi, ' + slots.full + '. Address save cheyyalante sign in chey, confirm card chupisthanu. Malli adaganu.',
+        { actions: [{ type: 'link', hash: '#/login', label: 'Sign in' }] });
+      const rows = await ownAddresses(user).catch(() => []);
+      const out = addressConfirm(rows, slots.full, /\b(marchali|change|update|kotha)\b/.test(histAll));
+      out.reply = 'Gurtundi, malli adaganu. ' + out.reply;
+      return out;
+    }
+    if (!slots.full && (slots.asked || /address/.test(histAll)) &&
+        /\b(marchali|change|update|kotha)\b/.test(histAll) && both.split(/\s+/).length <= 9 &&
+        !/\b(biryani|dosa|idli|roti|order|cart|kavali|chupinchu|price|menu)\b/.test(both))
+      return reply('Which exact address in that area? Tell me the house or flat, street, and a landmark, and I will show one confirm card before saving anything.');
+  }
   // Hypothetical cart-total after removing: answer from cart, no dish card.
   if (/\b(teseste|teeseste|if i remove|remove cheste)\b/.test(both))
     return reply('That total depends on your live cart, so I will not guess it here. Open Cart and the exact total updates the moment anything changes — I have not removed anything.',
@@ -3783,7 +3797,7 @@ const addressComplete = (t) =>
   /\b\d{1,5}\b[^,]*,/.test(t);
 
 function addressConfirm(rows, full, wantUpdate) {
-  const clean = String(full).replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ').trim().replace(/^,|,$/g, '');
+  const clean = String(full).replace(/^my address\s+/i, '').replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ').trim().replace(/^,|,$/g, '');
   const target = wantUpdate && rows.length ? (rows.find((a) => a.is_default) || rows[0]) : null;
   if (target) return reply('Here is the change, exactly: your ' + (target.label || 'saved') + ' address becomes “' + clean +
       '”, Nellore. Nothing is changed yet — tap Confirm and I will save it.',
@@ -3792,6 +3806,56 @@ function addressConfirm(rows, full, wantUpdate) {
   return reply('Here is the new address, exactly: “' + clean + '”, Nellore. Nothing is saved yet — tap Confirm and I will save it.',
     { actions: [confirmCard('address_add', 'Save this address: ' + clean + ', Nellore',
         { label: rows.length ? 'New address' : 'Home', line1: clean, is_default: !rows.length }, 'Yes, save it')] });
+}
+
+
+/* ---- general conversation slot memory (2026-12-22, Lokesh) ----
+   AI, not a bot: what the user already told her in this chat is a
+   filled slot, never asked again. Address is the case that bit:
+   "Lakshmi Sai Nagar" was answered with "address cheppu" on loop
+   because (a) a named locality was treated as incomplete and
+   (b) the open-flow check only read English history, while her
+   own last reply on the phone is Tanglish. Slots are read from
+   every turn, both languages, Telugu script included; a repeat
+   of a filled slot is confirmation, not a new question. */
+const flLocality = (x) => /\b(nagar|colony|layout|peta|pet|palem|puram|veedhi|veedhilo|street|road|lane|centre|center|junction|gate|nagarilo|colonylo|layoutlo)\b/i.test(x) ||
+  /(నగర్|కాలనీ|లేఅవుట్|పేట|పాలెం|పురం|వీధి)/.test(x);
+const flGenericPlace = (x) => /^\s*(hostel|intlo|inti|home|house|room|office|nellore|naa intlo|ma intlo)\s*$/i.test(x);
+function flAddressSlots(history, current) {
+  const turns = [...(history || []), ...(current ? [{ role: 'user', text: current }] : [])]
+    .filter((h) => h && h.text);
+  let area = null, detail = null, asked = false, wantsSave = false;
+  for (const h of turns) {
+    const raw = String(h.text), prep = flTePrepare(raw), low = ' ' + norm(prep) + ' ' + raw.toLowerCase() + ' ';
+    if (h.role !== 'user') {
+      if (/(address|inti number|house|flat|landmark|veedhi|street)/i.test(raw) &&
+          /(cheppu|tell me|what is|enti|kavali|number)/i.test(raw)) asked = true;
+      const gm = raw.match(/(?:Got it|Ardham ayyindi|Gurtundi|Noted)[^A-Za-z\u0C00-\u0C7F]*([A-Za-z][A-Za-z ]{2,40}?)(?:\.|,| What| Inti| House)/);
+      if (gm && flLocality(gm[1])) area = titleCase(gm[1].trim());
+      continue;
+    }
+    if (/\b(address|intiki|delivery|save|marchali|marchu|change|update|kotha|untanu|untunnanu|nivasam)\b/.test(low) ||
+        /(అడ్రస్|ఇంటికి|ఉంటాను)/.test(raw)) wantsSave = true;
+    // "naa address X" / "address is X" / "X lo untanu" / bare locality
+    const m = prep.match(/\b(?:address|location)\s*(?:to|is|:|-)?\s*(.+)$/i) ||
+      prep.match(/\b(?:naa|my|maa)\s+(?:address|illu|inti)\s+(.+)$/i) ||
+      prep.match(/^(.+?)\s+(?:lo|ki)\s+(?:untanu|untunnanu|delivery|pampu|pampinchu)\b/i) ||
+      (flLocality(prep) && prep.trim().split(/\s+/).length <= 6 &&
+        !/\b(biryani|dosa|idli|roti|order|cart|kavali|chupinchu|restaurant|kitchen|menu|price)\b/.test(low)
+        ? [null, prep.trim()] : null);
+    if (m) {
+      const place = m[1].trim().replace(/\b(please|pls|cheppanu|annanu|kada)\b\.?$/i, '').trim();
+      if (place && !flGenericPlace(place) && !/^(must change|change|marchali|marchu|update|kotha|new|save|cheppu|cheppandi)$/i.test(place)) {
+        if (addressComplete(place)) detail = place;
+        else if (flLocality(place)) area = titleCase(place);
+        else if (place.split(/\s+/).length >= 2 && wantsSave) area = titleCase(place);
+      }
+    }
+    if (addressComplete(prep) && /\b(house|flat|door|plot|street|road|lane|near|opp|opposite|landmark|apartment|block)\b/i.test(prep) && !/\b(biryani|dosa|order|cart|price|rupees|mandi|party|budget|lopu)\b/.test(low)) detail = prep.trim();
+  }
+  return { area, detail, asked, wantsSave,
+    full: detail && area && !norm(detail).includes(norm(area)) ? detail + ', ' + area
+      : detail || area || null };
 }
 
 // Returns a reply, or null when this is not an account ask at all.
@@ -4112,7 +4176,8 @@ async function flCornerIntent(s, q, original, user, hist, turns, cartCtx, loc) {
   }
 
   /* ---- address / notifications / favourites: account owns them ---- */
-  if (/\b(address|addresses)\b/.test(both) && !/\b(charge|fee|entha)\b/.test(both) && /\b(marchali|marchi|kothadi|save|emundi|em save|chupinchu|change|update|new|my|naa|intiki)\b/.test(both)) {
+  if (((/\b(address|addresses)\b/.test(both) && /\b(marchali|marchi|kothadi|save|emundi|em save|chupinchu|change|update|new|my|naa|intiki|untanu)\b/.test(both)) ||
+      (flAddressSlots(hist, raw).full && (flAddressSlots(hist, raw).asked || /\b(untanu|untunnanu|address|intiki)\b/.test(both) || addressComplete(raw)))) && !/\b(charge|fee|entha)\b/.test(both) && !/\b(biryani|dosa|idli|roti|kavali|chupinchu|price|menu|party|mandi|budget|birthday|dinner plan)\b/.test(both)) {
     const det = await accountIntent(s, /\baddress\b/.test(norm(prep)) ? prep : 'my address ' + prep, user, hist, cartCtx, turns).catch(() => null);
     if (det) return det;
   }
@@ -4361,6 +4426,25 @@ async function accountIntent(s, q, user, history, cartCtx, turns) {
       { actions: [confirmCard('profile_name', 'Your name becomes: ' + name, { name }, 'Yes, do it')] });
   }
 
+  /* Slot memory first, any language: a filled address slot is
+     remembered, never re-asked. Bare locality, a repeat of it,
+     "sorry, X" and house detail after the area all merge here. */
+  {
+    const slots = flAddressSlots(hist, q);
+    const barePlace = q.trim().split(/\s+/).length <= 11 &&
+      !/\b(biryani|dosa|idli|roti|order|cart|kavali|chupinchu|cheapest|veg|price|menu|restaurant|kitchen|offers|coupon|notifications|favourite|party|budget)\b/.test(n);
+    const addressTalk = /\b(address|intiki|delivery location|home location|untanu|untunnanu)\b/.test(n) || slots.asked;
+    if (slots.full && barePlace && (addressTalk || flLocality(q) || addressComplete(q))) {
+      if (!signedIn) return reply('Gurtundi, ' + slots.full + '. Address save cheyyalante mobile number tho sign in chey, appudu confirm card chupisthanu. Malli address adaganu.',
+        { actions: [{ type: 'link', hash: '#/login', label: 'Sign in' }] });
+      const rows = await ownAddresses(user);
+      const wantUpdate = hist.some((h) => h.role === 'user' && /\b(update|change|marchali|marchu|kotha)\b/.test(norm(flTePrepare(h.text))));
+      const out = addressConfirm(rows, slots.full, wantUpdate);
+      out.reply = 'Gurtundi, malli adaganu. ' + out.reply;
+      return out;
+    }
+  }
+
   /* A flow already open wins over everything: "House 12, near the
      temple" is the second half of an address, not a new question. */
   if (signedIn && lastAssistant && /address/i.test(lastAssistant.text) &&
@@ -4425,7 +4509,7 @@ async function accountIntent(s, q, user, history, cartCtx, turns) {
         'Tell me the new address: house or flat number, street, area and a landmark. ' +
         'For example: House 12, 3rd street, Lakshmi Sai Nagar, near the temple. I will show it back before anything changes.');
     }
-    if (!addressComplete(place))
+    if (!addressComplete(place) && !flLocality(place))
       return reply('Got it — ' + titleCase(place) + '. What is the house or flat number, street and a landmark near you? ' +
         'For example: House 12, 3rd street, near the temple. Then I will show you the full address to confirm.');
     return addressConfirm(rows, place, wantUpdate);
@@ -10827,4 +10911,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flAddressSlots, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
