@@ -2109,7 +2109,7 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
         for(const c of combos){
           const total=c.reduce((x,i)=>x+i.d.price_paise*i.qty,0);
           if(total>cap)continue;
-          const score=total+Math.min(20000,c.reduce((x,i)=>x+(i.d.ordered_count||0),0)*100)+(bothMix&&c.length>1?50000:0);
+          const score=total+Math.min(20000,c.reduce((x,i)=>x+(i.d.ordered_count||0),0)*100)+(bothMix&&c.length>1?50000:0)+c.reduce((x,i)=>x+(/biryani|rice|meals|dosa|idli|roti|naan|paratha|pongal|upma/i.test(i.d.name)?40000:0),0);
           if(!bestPlan||score>bestPlan.score)bestPlan={rid,items:c,total,score};
         }
       }
@@ -2322,7 +2322,7 @@ function flSpicyAsk(original, translated) {
    honestly that none is listed and offers a kitchen note. A dish
    the customer named herself is never touched. */
 function flSpicyGuard(s, out, original, translated) {
-  if (out && /kitchen ki extra spicy note|spice level list cheyyaledu/i.test(String(out.reply||''))) return out; /* honest note stands */
+  if (out && (out._spiceNote || /kitchen ki extra spicy note|spice level list cheyyaledu/i.test(String(out.reply||'')))) return out; /* honest note stands */
   if (out && (out.actions||[]).some((a)=>a&&(a.type==='cart_set'||a.type==='cart_remove'||a.type==='cart_clear'))) return out; /* cart state action stands, no substitute add */
   if (!out || !flSpicyAsk(original, translated)) return out;
   if (/\b(kaaram|karam|spicy)\s+(leni|lekunda|vaddu|kaadu)\b/.test(flMorphNormalize(String(original || '').toLowerCase())) &&
@@ -4765,7 +4765,7 @@ async function flSlotIntent(s,q,raw,user,hist,turns,cartCtx){
       const d=list[0];
       const note=tagged?'':(sl.spice==='mild'?' Kitchen ki kaaram takkuva note pedathanu, note matrame, promise kaadu.':' Menu lo spice level list cheyyaledu, kitchen ki extra spicy note pedathanu, note matrame, promise kaadu.');
       return reply('Sare bro, '+qty+' '+(sl.spice==='mild'?'kaaram takkuva ':'spicy ')+dish+' gurtundi.\nNaa best pick: '+d.name+' at '+kitchenOf(d)+', '+rs(d.price_paise)+' okati, '+qty+' ki food total '+rs(d.price_paise*qty)+'.'+note+'\nCart lo add cheyyana? Inka emi add cheyyaledu.',
-        {cards:list.slice(0,3).map(x=>dishCard(s,x)),suggestions:['Yes, order chey','Cheaper','Vere restaurant']});
+        {cards:list.slice(0,3).map(x=>dishCard(s,x)),suggestions:['Yes, order chey','Cheaper','Vere restaurant'],_spiceNote:true});
     }
     return reply('Sare, '+dish+' open kitchen lo ippudu ledu. Vere dish chupinchana?');
   }
