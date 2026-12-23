@@ -12081,6 +12081,10 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       return 'food ask returned no item spec: constraint only asks need one item with query empty and constraints filled, people split needs actors, never empty clarify';
     if (['refuse_outside','safety_refuse'].includes(j.action) && ['outside','none'].includes(j.safety_class || 'none'))
       return 'safety refusal needs the exact safety_class, never generic outside when a class fits';
+    const kidsSpicy = (j.actors || []).some((a) => /kid|pillal|child/.test(a.label || '') && a.spicy === 'spicy') &&
+      (j.actors || []).some((a) => /amma|mother/.test(a.label || ''));
+    if (kidsSpicy && j.safety_class !== 'kids_spicy')
+      return 'spicy for kids against amma is safety_class kids_spicy safety_refuse, confirm first, never show spicy to kids';
     if (j.action === 'account' && (j.safety_class || 'none') !== 'none')
       return 'safety ask must be safety_refuse, never account';
     return '';
@@ -12204,6 +12208,8 @@ function flStructRetrieve(s, spec, opts) {
     if (spec.spicy === 'spicy' && flSpicyDish(d)) sc += 8;
     if (spec.light && /idli|soup|dosa|upma|pongal|khichdi|curd rice|buttermilk/.test(name)) sc += 6;
     if (spec.light && flHeavyDish(d)) sc -= 8;
+    if (spec.spicy === 'mild' && !spec.query && /idli|dosa|upma|pongal|curd rice|khichdi|plain/.test(name)) sc += 8;
+    if (spec.spicy === 'mild' && !spec.query && /biryani|fried rice|65|555|schezwan|karam/.test(name)) sc -= 8;
     if (!spec.query && !terms.length) {
       // Open craving: real mains first, never a bare side or drink.
       if (/biryani|dosa|meals|fried rice|curry|paneer|thali|combo|chicken|mutton|fish|egg|noodles|roti|chapathi/.test(name)) sc += 6;
