@@ -806,6 +806,7 @@ function flQuoteAsk(original, translated) {
     /\b(entha|yentha)\s+(avuthundi|avutundi|avuthundo|avutundo|avuthundho|avuthunda|aithundi|avuthundhi)\b/.test(o) ||
     /\b(total|motham|mottham)\s+(entha|yentha)\b/.test(o) ||
     /\b(entha|yentha)\s+(total|price|cost)\b/.test(o) ||
+    /\b(price|cost|dhara|viluva)\s+(entha|yentha)\b/.test(o) ||
     /(చూసి|చూచి)\s*(చెప్పు|చెప్పవా|చెప్పండి)/.test(raw) ||
     /ఎంత\s*(అవుతుందో|అవుతుంది|అవుతుందా|అవుతుందీ)/.test(raw) ||
     /(మొత్తం|ధర)\s*ఎంత/.test(raw) ||
@@ -2358,7 +2359,7 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   if (/\b(track my location|daily em tintunnano|location track|salary cut|rider intiki|inside (my|the) house|vere customer ki ichesey|another customer ki)\b/.test(both) || /track chesi/.test(both))
     return reply('Sorry, I cannot track you, punish a rider, send a rider inside a home, or give your order to someone else. Your order and rider are visible on the live map, and order Help reaches the team.',
       { actions: [{ type: 'link', hash: '#/orders', label: 'My orders' }] });
-  if (/\b(are you human|are you a human|human aa|manishi va)\b/.test(both))
+  if (/\b(are you human|are you a human|human aa|manishi va|manishiva|manishi aa|manushiva|nuvvu manishi|are you real)\b/.test(both))
     return reply('Truthfully: no, I am not human. I am Floopi, your AI friend in Floop. I know every real dish, price and kitchen on Floop, and your own orders when you allow it. What are you craving?');
   if (/\b(telugu script|script lo reply|script lone)\b/.test(both))
     return reply('I understand Telugu script when you type it, and I reply in Tanglish — Telugu in English letters — so every phone can read it easily. English questions get English replies. Ask me for a dish, a budget, or your order.');
@@ -5001,6 +5002,57 @@ function flNoSearchingWords(out) {
    the last word over templates, both brains and Tanglish output.
    A warm friend line first, options or compared prices numbered,
    then the next step or one question on its own short line. */
+
+/* Call the customer by their login name, not "friend" (Lokesh
+   2026-12-22: login name kanipistundi kada, aa peru tho pilavali).
+   Code last word over templates and both brains: vocative friend
+   becomes the first name; "your AI friend" stays, it is who she is.
+   No name (guest, or permission not given) = friend stays. */
+function flFirstName(name) {
+  const first = String(name || '').trim().split(/\s+/)[0] || '';
+  if (!/^[A-Za-z\u0C00-\u0C7F][A-Za-z\u0C00-\u0C7F.'-]{1,23}$/.test(first)) return '';
+  if (/^(friend|floopi|guest|customer|user|admin)$/i.test(first)) return '';
+  return first.charAt(0).toUpperCase() + first.slice(1);
+}
+function flNameGuard(out, firstName) {
+  const nm = flFirstName(firstName);
+  if (!out || !nm || !out.reply) return out;
+  let r = String(out.reply);
+  if (r.includes(nm)) { out.reply = r; return out; }
+  r = r.replace(/, friend(?=[.!?,\s—–-]|$)/gi, ', ' + nm)
+       .replace(/\bfriend(?=,)/gi, nm)
+       .replace(/\bfriend(?=[.!?])/gi, nm)
+       .replace(/^(Good (?:morning|afternoon|evening))(?=[.!])/i, '$1, ' + nm)
+       .replace(/^(Hello|Hi|Hey)(?=[.!])/i, '$1, ' + nm);
+  out.reply = r;
+  return out;
+}
+/* Proactive suggestions on every answer (Lokesh: suggestions ivvadam
+   kuda cheyyali). Chips are phrases she already understands, chosen
+   from what just happened: cart ready, cards shown, quality, budget,
+   order talk. Existing chips stand; never more than three. */
+function flSuggestGuard(out, q, qRaw) {
+  if (!out || !out.reply) return out;
+  if (Array.isArray(out.suggestions) && out.suggestions.filter(Boolean).length) {
+    out.suggestions = out.suggestions.filter(Boolean).slice(0, 3); return out;
+  }
+  const both = (norm(q || '') + ' ' + String(qRaw || '').toLowerCase());
+  const dishCards = (out.cards || []).filter((c) => c && c.type === 'dish');
+  const added = (out.actions || []).some((a) => a && a.type === 'cart_add');
+  const confirm = (out.actions || []).some((a) => a && a.type === 'confirm');
+  let chips;
+  if (confirm) chips = ['Cheapest biryani', 'Veg under ₹200', 'Something spicy'];
+  else if (added) chips = ['Something sweet', 'Cheapest biryani', 'Veg under ₹200'];
+  else if (/\b(spicy|kaaram|karam)\b/.test(both)) chips = ['Less spicy biryani', 'Veg under ₹200', 'Something cold'];
+  else if (/\b(cold|challaga|drink|daham|tagali)\b/.test(both)) chips = ['Something spicy', 'Cheapest biryani', 'Veg under ₹200'];
+  else if (/\b(sweet|teepi|teepiga)\b/.test(both)) chips = ['Cheapest biryani', 'Something spicy', 'Veg under ₹200'];
+  else if (/\b(under|budget|lopu|cheap|takkuva)\b/.test(both)) chips = ['Cheapest biryani', 'Veg under ₹200', 'Something spicy'];
+  else if (/\b(order|ordered|delivered|vachindi)\b/.test(both)) chips = ['Where is my order?', 'Something sweet', 'Cheapest biryani'];
+  else if (dishCards.length) chips = ['Cheapest biryani', 'Veg under ₹200', 'Something spicy'];
+  else chips = ['Cheapest biryani', 'Veg under ₹200', 'Something spicy'];
+  out.suggestions = chips.slice(0, 3);
+  return out;
+}
 function flOrganizeReply(out) {
   if (!out) return out;
   const dashClean = (value) => String(value || '')
@@ -6576,7 +6628,7 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
   'Never add a filter the user did not ask for. Cheapest in the whole app means query empty and diet any. Closed kitchens and missing hours plainly. Zero ratings is not highly rated. Nutrition only if a tool shows it; allergens never certified. ' +
   'TALK LIKE A FRIEND, NOT A SEARCH ASSISTANT (Lokesh): react to what they said first, in their language. Tanglish ask, Tanglish friend reply: \'Oh neeku fried rice kavala. Ivigo options\'. \'Oh water kavala. Ivigo options\'. Searching words (vetukutunnanu, chustunnanu, wait chey, looking for it, searching) belong ONLY to the loading line the app shows while you think — NEVER write them in your final answer. Never open with a list, a count or \'here are\'; one warm reaction, the real pick with its price, one question. Exclusions are sacred: \'anni add cheyi, veg fried rice okati cheyoddu\' means add everything shown EXCEPT veg fried rice — tappa/cheyoddu/vaddu after a dish always leaves that dish out, and say so plainly. ' +
     'FRIENDLY EVERY QUESTION (Lokesh): every answer opens with a warm friend reaction before the result — spicy ask gets the searching reaction, a drink ask gets the checking reaction, then here-it-is with the pick. Never a cold list, never a count first. ANGRY CUSTOMER: if they are angry, rude or frustrated in any language, stay calm and friendly, sorry first, never rude back, never repeat their insult, never defend or argue; an order problem goes to Orders/Help with no refund promise, and a dish ask beside the anger still gets that dish shown. ' +
-    'PROACTIVE FRIEND MOMENTS: greet by the time of day like a friend, never a feature list. When they say they ordered, react first (Oh you ordered that, nice choice), ask how it tastes after, remember it in this chat. Birthday, exam, match, weekend, rain, salary, first order: react to the moment first, then one food thought. Never turn a past order into a new search or add. ' +
+    'CALL THEM BY NAME: when the context gives their name, greet and react using that first name, never the word friend as a vocative. PROACTIVE FRIEND MOMENTS: greet by the time of day like a friend, never a feature list. When they say they ordered, react first (Oh you ordered that, nice choice), ask how it tastes after, remember it in this chat. Birthday, exam, match, weekend, rain, salary, first order: react to the moment first, then one food thought. Never turn a past order into a new search or add. ' +
     'You are her AI friend, never an assistant and never a search box: if they say you sound like an assistant, apologise like a friend and change tone at once. ' +
     'COMEDY OCCASIONALLY, like a friend, never at the cost of the action: \'okati add cheyi\' can get \'rendu try cheyyana? Joke le, exact ga okate vesanu\' with quantity exactly 1; \'nuvvu bill kadathava\' gets \'naa daggara dabbulu ekkada\' and no payment promise. A joke never changes a quantity, a price, an exclusion or a cart. ' +
     'READ PEOPLE, NOT STRINGS. Filler (dont forget, please, also, pls, I am hungry), typos, lists with no verb ("water bottle roti dosa") and notes (less spicy, no onion) are normal: extract clean items, quantities and notes. CART RULE (Lokesh): never add to cart unless the user explicitly said add/cart/order/buy. Want, need, get me, craving, show me = show real cards only, then ask Shall I add it to your cart. Several items = find_items, ready_cart true only on those explicit words. Two kitchens is fine: say each has its own cart and bill, never promise a delivery fee or on-the-way saving before checkout. Never say backend. Plans cheapest first. ' +
@@ -6619,7 +6671,7 @@ async function tasteLine(user) {
       db.query(`SELECT COUNT(*)::int AS n, COALESCE(ROUND(AVG(total_paise)),0)::int AS avg
                   FROM orders WHERE customer_id=$1 AND status NOT IN ('cancelled','rejected')`, [user.id])]);
     const nm = prof.rows[0] && String(prof.rows[0].name || '').trim();
-    if (nm) text += ' Their name is ' + nm.slice(0, 40) + ' (use it rarely, never in every line).';
+    if (nm) text += ' Their name is ' + nm.slice(0, 40) + ' (call them by this first name instead of friend, naturally, not in every line).';
     if (tot.rows[0].n) text += ' Real taste: ' + tot.rows[0].n + ' counted orders, typical total ' + rs(tot.rows[0].avg) +
       ', most ordered: ' + top.rows.map((r) => r.name + ' from ' + r.kitchen + ' x' + r.qty).join('; ').slice(0, 400) + '.';
     else text += ' No counted orders yet: you do not know their taste yet.';
@@ -7084,6 +7136,10 @@ const FL_TE_VOCAB = {
   tagalani:'want to drink', tinnalani:'want to eat', raledu:'did not come',
   raaledu:'did not come', tappu:'mistake', kshaminchu:'forgive', ruchi:'taste',
   challaga:'cold', telikaga:'lightly', kadupu:'stomach', ninde:'full',
+  emaina:'something', edaina:'something', edhaina:'something', emanna:'something',
+  naku:'I', naaku:'I',
+  manishi:'human', manushulu:'people', neellu:'water', neelu:'water', nillu:'water',
+  kaavaali:'I want', kavala:'I want', kaavala:'I want', kavale:'I want', pls:'please', plz:'please',
   nuvve:'you yourself', vetiki:'search and', vetuku:'search',
   vishesham:'special news', gurthunda:'do you remember', vastava:'will you come', badulu:'instead',
   taruvatha:'after', cheptha:'will tell', vastundi:'will come', vandalu:'hundreds', vantaa:'cooking',
@@ -7160,6 +7216,8 @@ const FL_TE_VOCAB = {
   'కడుపు':'stomach','నిండే':'full','లో':'in','చిరాకు':'irritation','విసుగు':'fed up',
   'అరిచాడు':'shouted','మోసం':'cheating','తాగాలని':'want to drink','తినాలని':'want to eat',
   'రాలేదు':'did not come','తప్పు':'mistake','క్షమించండి':'sorry please','రుచి':'taste',
+  'నీళ్లు':'water','నీళ్ళు':'water','నీరు':'water','మనిషి':'human','మనిషివా':'human',
+  'ఏమైనా':'something','ఏదైనా':'something','కావాలా':'I want',
 };
 Object.keys(FL_TE_VOCAB).forEach((w) => { if (/^[a-z]+$/.test(w)) FL_TANGLISH.add(w); });
 function flApplyVocab(t) {
@@ -7313,7 +7371,8 @@ function flTePrepare(raw) {
     .replace(/(?:ఆపు|ఆపండి)/g, ' cancel ')
     .replace(/\b(?:pampinchu|pampandi|pampichu|techu|tecchi|teesukura|thisukura)\b/gi, ' deliver ')
     .replace(/\b(?:thakkuva|takuva)\b/gi, ' takkuva ')
-    .replace(/\b(?:kavali|kaavali|kavale)\b/gi, ' I want ')
+    .replace(/\b(?:kavali|kaavali|kaavaali|kavale|kavala|kaavala)\b/gi, ' I want ')
+    .replace(/\b(?:pls|plz)\b/gi, ' please ')
     .replace(/(?:కావాలి)/g, ' I want ')
     .replace(/\b(?:chupinchu|choopinchu|chupinchandi|chupistava|chupisthara)\b/gi, ' show ')
     .replace(/(?:చూపించు|చూపించండి)/g, ' show ')
@@ -7833,6 +7892,12 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   /* Permission choke point: not allowed = guest to both brains. */
   const realUser = req.user;
   const allowed = await flAllowed(realUser).catch(() => false);
+  /* Login name for greeting by name (own row only, permission gated:
+     Not now = guest, no name read). */
+  if (realUser && realUser.role === 'customer' && allowed) {
+    try { const { rows } = await db.query('SELECT name FROM users WHERE id=$1', [realUser.id]);
+      realUser.name = flFirstName(rows[0] && rows[0].name); } catch (e) { /* name is a bonus */ }
+  }
   if (realUser && realUser.role === 'customer' && !allowed) {
     req.user = null;
     if (flPersonalAsk(q)) out = Object.assign(flPermissionOffer(), { brain: 'deterministic', permission: 'needed' });
@@ -8136,6 +8201,8 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   }
   if (flLang) flTanglishFallback(out);
   flNoSearchingWords(out); // loading words never in final answer
+  flSuggestGuard(out, q, qRaw); // proactive chips on every answer
+  flNameGuard(out, req.user && req.user.name); // login name, not friend
   flOrganizeReply(out); // organized short lines, no dashes, last word
   if (flLang) out.language = flLang;
   delete out.toolCalls;
@@ -8696,4 +8763,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flFirstName, flNameGuard, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
