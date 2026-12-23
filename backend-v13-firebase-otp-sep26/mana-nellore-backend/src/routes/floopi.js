@@ -2053,7 +2053,7 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
   const snacksOnly = /\b(snacks? only|only snacks?|snacks? matrame|just snacks?)\b/.test(text);
   const named = matchRestaurant(s, q);
   const dishWs = queryWords(q).filter((w) => menuVocab(s).has(w) &&
-    !['snack', 'snacks', 'members', 'people', 'lunch', 'dinner', 'breakfast', 'office', 'veg', 'non', 'nonveg', 'mix', 'rendu', 'plan', 'both'].includes(w) &&
+    !['snack', 'snacks', 'members', 'people', 'lunch', 'dinner', 'breakfast', 'office', 'veg', 'non', 'nonveg', 'mix', 'rendu', 'plan', 'both', 'tomorrow', 'night', 'today', 'under', 'budget', 'mandi', 'lopu', 'repu', 'show', 'for', 'ki', 'andaru', 'pillalu'].includes(w) &&
     !(named && words(named.name).includes(w)));
   const rawFood = (d) => /\b(onions?|tomatoes?|potatoes?|raw|vegetables? by)\b/i.test(d.name) ||
     /ingredient/i.test(d.category || '');
@@ -2095,7 +2095,7 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
         if(mild||kids) kp=kp.filter(d=>!flSpicyDish(d));
         if(dishWs.length){const hit=kp.filter(d=>dishWs.some(w=>norm(d.name).includes(w)));if(hit.length)kp=hit;}
         kp.sort((a,b)=>(b.ordered_count||0)-(a.ordered_count||0)||a.price_paise-b.price_paise);
-        const vegPool=kp.filter(d=>d.veg), nonPool=kp.filter(d=>!d.veg);
+        const isVegD=d=>d.veg||/^veg\b/i.test(d.name);const vegPool=kp.filter(isVegD), nonPool=kp.filter(d=>!isVegD(d));
         const groups=bothMix&&vegPool.length&&nonPool.length?
           [{pool:vegPool,n:Math.ceil(people/2)},{pool:nonPool,n:Math.floor(people/2)}]:
           [{pool:kp,n:people}];
@@ -2109,7 +2109,7 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
         for(const c of combos){
           const total=c.reduce((x,i)=>x+i.d.price_paise*i.qty,0);
           if(total>cap)continue;
-          const score=total+Math.min(20000,c.reduce((x,i)=>x+(i.d.ordered_count||0),0)*100);
+          const score=total+Math.min(20000,c.reduce((x,i)=>x+(i.d.ordered_count||0),0)*100)+(bothMix&&c.length>1?50000:0);
           if(!bestPlan||score>bestPlan.score)bestPlan={rid,items:c,total,score};
         }
       }
