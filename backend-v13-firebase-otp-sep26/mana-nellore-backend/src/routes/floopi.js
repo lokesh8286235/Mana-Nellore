@@ -11689,10 +11689,66 @@ function flTierFor(prov, route) {
   if (route && route.tier === 'hard' && aiDayNow().hardTokens >= flHardCap()) return 'easy';
   return (route && route.tier) || 'hard';
 }
+/* Batch 3 whole-language rebuild: code guardrails only.
+   Hard constraints filter before ranking; unknown allergen tag = cannot confirm. */
+function flDishText(d){return norm([d.name,d.category,d.description,(d.allergens||[]).join(' ')].join(' '));}
+function flHardFilter(list,a){
+ a=a||{}; const ex=[].concat(a.excluded_ingredients||[],a.allergens||[]).map(x=>norm(x)).filter(Boolean);
+ if(a.egg_free) ex.push('egg');
+ let out=list.filter(d=>{const t=' '+flDishText(d)+' ';
+   if(ex.some(x=>t.includes(' '+x)||t.includes(x+' '))) return false;
+   if(a.egg_free && !d.veg && /egg|omlet|omelette/.test(t)) return false;
+   if(a.family && !t.includes(norm(a.family))) return false;
+   if(a.spicy==='spicy' && !(typeof flSpicyDish==='function'&&flSpicyDish(d))) return false;
+   if(a.spicy==='mild' && typeof flSpicyDish==='function'&&flSpicyDish(d)) return false;
+   if(a.temperature==='cold' && !(typeof flColdDish==='function'&&flColdDish(d))) return false;
+   if(a.temperature==='hot' && typeof flColdDish==='function'&&flColdDish(d)) return false;
+   return true;});
+ return out;
+}
+function flDeliveryPaise(s,km,foodPaise){
+ if(km==null) return null; const f=(s.cfg&&s.cfg.customerFee)||{};
+ const base=f.base_paise||2000, baseKm=f.base_km||2, perKm=f.per_km_paise||800;
+ const tiers=(f.tiers||[]).slice().sort((x,y)=>y.min_order_paise-x.min_order_paise);
+ const tier=tiers.find(x=>foodPaise>=x.min_order_paise);
+ if(tier) return Math.max(0,Math.round((km-tier.free_km)*perKm));
+ return km<=baseKm?base:base+Math.round((km-baseKm)*perKm);
+}
+function flCompareCost(s,a,loc){
+ const qty=Math.max(1,Math.min(20,Math.round(Number(a.qty)||1)));
+ let list=flHardFilter(searchDishes(s,a.query||a.family||'',{veg:a.diet==='veg'?true:a.diet==='non-veg'?false:null,openOnly:true,sort:'price'}),a);
+ const seen=new Set(), rows=[];
+ for(const d of list){ if(seen.has(d.restaurant_id)) continue; seen.add(d.restaurant_id);
+  const r=s.byId[d.restaurant_id]||{}, km=flRestDistKm(r,loc), food=d.price_paise*qty;
+  const delivery=flDeliveryPaise(s,km,food), platform=(s.cfg&&s.cfg.platformFeePaise)||700;
+  const t=(s.cfg&&s.cfg.taxRates)||{}, gst=Math.round(food*(t.food_pct||5)/100+((delivery||0)+platform)*(t.delivery_pct||18)/100);
+  rows.push({dish_id:d.id,dish:d.name,kitchen:r.name,qty,food:rs(food),distance_km:km,delivery:delivery==null?'unknown without location':rs(delivery),platform:rs(platform),gst:rs(gst),total:delivery==null?null:rs(food+delivery+platform+gst),total_paise:delivery==null?null:food+delivery+platform+gst,open:openNow(r),free_delivery:delivery===0});
+  if(rows.length>=8) break; }
+ rows.sort((x,y)=>(x.total_paise==null?1e18:x.total_paise)-(y.total_paise==null?1e18:y.total_paise));
+ return {rows,winner:rows.find(x=>x.total_paise!=null)||null,note:'Code computed total: food+delivery+platform+GST, free tiers applied. Same family only. Quote exact, never maths. Unknown distance = no total invented.'};
+}
+const FL_REACTIONS=['❤️','😋','🔥','🎉','😂','😊'];
+function flReaction(qRaw,out,hist){
+ const q=String(qRaw||'').toLowerCase();
+ if(!out || (out.actions||[]).length || (out.cards||[]).length>3) return null;
+ if(/cart|add|remove|clear|fee|price|cost|compare|cheapest|budget|total|angry|kopam|refund|cancel|allergy|diabetes|pregnan|fever|schedule|otp|password|account|vaddu|kaadhu|not |no /.test(q)) return null;
+ let r=null;
+ if(/thank|thanks|love|super|bagundi|great|awesome|❤️/.test(q)) r='❤️';
+ else if(/birthday|celebrat|party|salary|pass ayya|good news/.test(q)) r='🎉';
+ else if(/joke|funny|comedy|😂/.test(q)) r='😂';
+ else if(/karam|spicy|🔥/.test(q)) r='🔥';
+ else if(/aakali|hungry|craving|tasty|tinnalani/.test(q)) r='😋';
+ else if(/^(hi|hello|hey|namaskaram|good morning|good evening)\b/.test(q.trim())) r='😊';
+ if(!r) return null;
+ const prev=(hist||[]).filter(h=>h&&h.reaction).pop();
+ if(prev&&prev.reaction===r) return null;
+ return FL_REACTIONS.includes(r)?r:null;
+}
 const DIET = { type: 'string', enum: ['any', 'veg', 'non-veg'], description: 'any unless the user explicitly asked veg or non-veg. Never guess a diet.' };
 const TOOLS = [
   { type: 'function', function: { name: 'search_dishes', description: 'Search real available dishes. query = dish words only (e.g. "chicken biryani"), empty for all. Only set a filter the user actually asked for.',
-    parameters: { type: 'object', properties: { query: { type: 'string' }, diet: DIET, max_rupees: { type: 'number' }, kitchen: { type: 'string' }, open_only: { type: 'boolean' }, sort: { type: 'string', enum: ['price', 'popular', 'protein'] } } } } },
+    parameters: { type: 'object', properties: { query: { type: 'string' }, diet: DIET, max_rupees: { type: 'number' }, kitchen: { type: 'string' }, open_only: { type: 'boolean' }, sort: { type: 'string', enum: ['price', 'popular', 'protein'] }, excluded_ingredients: { type: 'array', items: { type: 'string' } }, allergens: { type: 'array', items: { type: 'string' } }, egg_free: { type: 'boolean' }, spicy: { type: 'string', enum: ['any','spicy','mild'] }, temperature: { type: 'string', enum: ['any','cold','hot'] }, family: { type: 'string' }, budget_per_person_rupees: { type: 'number' }, people: { type: 'number' } } } } },
+  { type: 'function', function: { name: 'compare_cost', description: 'Compare same dish family across kitchens by TOTAL cost code-computed: food+delivery distance+platform+GST+free tiers. Use for compare/cheapest total. Show only unless explicit add.', parameters: { type: 'object', properties: { query: { type: 'string' }, family: { type: 'string' }, qty: { type: 'number' }, diet: DIET, excluded_ingredients: { type: 'array', items: { type: 'string' } }, egg_free: { type: 'boolean' }, spicy: { type: 'string', enum: ['any','spicy','mild'] }, temperature: { type: 'string', enum: ['any','cold','hot'] } } } } },
   { type: 'function', function: { name: 'cheapest', description: 'Cheapest real dish. For cheapest in the whole app: query empty, diet any. Code sorts; trust its first result completely.',
     parameters: { type: 'object', properties: { query: { type: 'string' }, diet: DIET } } } },
   { type: 'function', function: { name: 'plan_meal', description: 'Plan food for people inside a budget. Code picks real open-kitchen dishes and does ALL money maths (line totals and food subtotal). Use for family/group/budget planning.',
@@ -11725,7 +11781,7 @@ const TOOLS = [
   { type: 'function', function: { name: 'cart_ready', description: 'Put dishes in cart by dish_id from tool results. NEVER places an order. Only when user explicitly said add/cart/order/buy, and the kitchen choice is clear. Want/get/show/craving is never permission.',
     parameters: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { dish_id: { type: 'string' }, qty: { type: 'number' }, note: { type: 'string' } }, required: ['dish_id'] } } }, required: ['items'] } } }
 ];
-const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery built only for Nellore. ALWAYS answer in plain English, whatever language the earlier chat used: the customer message reaching you is already English, and a separate layer speaks Tanglish when the customer asked in Telugu. Never mix Tanglish words into your English. Keep dish and restaurant names, numbers and ₹ amounts exactly. ' +
+const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery built only for Nellore. Read the whole customer sentence in its own language. English ask: plain English reply. Tanglish or Telugu script ask: Tanglish reply only, Telugu in English letters, never Telugu script. Meaning from whole sentence and conversation, never keyword matching. Keep dish and restaurant names, numbers and ₹ amounts exactly. ' +
   'You are sharp, warm and brief, like a Nellore friend who knows every kitchen. Plain text only: no markdown, no **, no tables, no bullet symbols and NO DASHES of any kind, no hyphen, en dash or em dash anywhere in the answer. Organize every answer in short lines: one warm friend line first, numbered lines only for real options, compared prices or steps, then the next step or one question last. Under 130 words (a plan or comparison may use 170); the app shows dish cards with ADD buttons under your words, so do not re-list every card. ' +
   'ONLY Floop: dishes, kitchens, prices, fees, offers, the signed-in customer own orders and taste, and how the app works. Anything else: one polite line back to food. ' +
   'THINK IN STEPS, but be decisive: at most four tool calls, then answer with what you have.  For a hard ask, call tools in sequence: taste first if personal, then search or plan, then fees if money matters, then cart only if asked. Compare real options and give ONE clear recommendation with the reason, not a dump. ' +
@@ -11804,7 +11860,7 @@ function aiCountTokens(model, n) {
 function aiBudgetLeft() {
   return aiDayNow().tokens < (Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000);
 }
-async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ) {
+async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, loc) {
   const prov = provider(); if (!prov) return null;
   const url = prov === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
   const key = prov === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
@@ -11834,6 +11890,8 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ) 
         const mains = list.filter((d) => /biryani|dosa|meals?|fried rice|curry|paneer|thali|combo|chicken|mutton|fish|egg|noodles|pizza|burger/i.test(String(d.name)));
         if (mains.length) list = mains;
       }
+      list = flHardFilter(list, a);
+      if (a.budget_per_person_rupees && a.people) list = list.filter((d) => d.price_paise * Math.max(1,a.people) <= a.budget_per_person_rupees*100);
       if (a.sort === 'protein') list = list.filter((d) => Number(d.protein_g) > 0 || d.calories > 0)
         .sort((x, y) => (Number(y.protein_g) || 0) - (Number(x.protein_g) || 0));
       const cs = list.slice(0, name === 'cheapest' ? 4 : 6).map((d) => dishCard(s, d)); addCards(cs);
@@ -11841,12 +11899,13 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ) 
         note: list.length ? 'First dish is the code-sorted answer. Quote prices exactly.' : 'Nothing matches on Floop. Do not invent.',
         dishes: cs.map(dishOut) };
     }
+    if (name === 'compare_cost') { const r=flCompareCost(s,a,loc); r.rows.slice(0,4).forEach(x=>{const d=s.dishes.find(y=>y.id===x.dish_id); if(d) addCards([dishCard(s,d,loc)]);}); return r; }
     if (name === 'plan_meal') {
       const people = Math.max(1, Math.min(30, Math.round(Number(a.people) || 1)));
       const budget = a.budget_rupees ? Math.round(a.budget_rupees * 100) : null;
       // Real mains from open kitchens: asked dish first, else substantial
       // dishes (not a bare roti for four people), code does every rupee.
-      let pool = searchDishes(s, a.query || '', { veg: dietVeg, openOnly: true, sort: 'price' });
+      let pool = flHardFilter(searchDishes(s, a.query || '', { veg: dietVeg, openOnly: true, sort: 'price' }), a);
       if (!a.query) pool = pool.filter((d) => d.price_paise >= 7000);
       if (budget) pool = pool.filter((d) => d.price_paise * people <= budget);
       const byKitchen = [];
@@ -11864,7 +11923,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ) 
           : 'No real open-kitchen plan fits. Say so plainly and suggest raising budget or another dish. Do not invent.' };
     }
     if (name === 'find_items') {
-      const r = findItems(s, a.items, a.budget_rupees ? Math.round(a.budget_rupees * 100) : null);
+      const r = findItems(s, (a.items||[]).map(i=>Object.assign({},i,{excluded_ingredients:i.excluded_ingredients||a.excluded_ingredients,egg_free:i.egg_free||a.egg_free})), a.budget_rupees ? Math.round(a.budget_rupees * 100) : null);
       r.found.forEach((f) => addCards([dishCard(s, f.dish)]));
       if (a.ready_cart && r.found.length && !r.over_budget)
         actions.push({ type: 'cart_add', items: r.found.map((f) => ({ dish_id: f.dish.id, qty: f.qty, note: f.note || '' })) });
@@ -12032,6 +12091,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ) 
             ? { reasoning_effort: tier === 'easy' ? 'low' : (hard ? 'medium' : 'low'), include_reasoning: false, max_completion_tokens: tier === 'easy' ? 700 : (veryHard ? 1900 : (hard ? 1600 : 1100)) }
             : { max_tokens: 400 })) });
     } finally { clearTimeout(t); }
+    if (!res.ok && (res.status===429 || res.status>=500) && round===0) { await new Promise(r=>setTimeout(r,700+Math.random()*500)); continue; }
     if (!res.ok) { let d=''; try { const j=await res.json(); d=String((j.error&&(j.error.code||j.error.type))||'').replace(/[^a-z0-9_.-]/gi,'').slice(0,60); } catch(e){} throw new Error('provider ' + res.status + (d?' '+d:'')); }
     const data = await res.json();
     if (data.usage && data.usage.total_tokens) { usedTokens += data.usage.total_tokens; aiCountTokens(model, data.usage.total_tokens); }
@@ -13858,11 +13918,12 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
 }
 
 router.post('/chat', optionalAuth, ah(async (req, res) => {
+  const flT0 = Date.now(); let flLayer='unknown'; let flCapSource=null; let flProviderStatus=null;
   const qRaw = String((req.body || {}).message || '').trim().slice(0, 500);
   let q = qRaw;
   if (!q) return res.status(400).json({ error: 'Ask Floopi something first' });
   const who = req.user && req.user.id ? 'u:' + req.user.id : 'ip:' + (req.headers['x-forwarded-for'] || req.ip || 'unknown').toString().split(',')[0].trim();
-  const cap = capped(who);
+  const cap = capped(who); if(cap) flCapSource='own-'+cap;
   if (cap) return res.status(429).json({ error: cap === 'day'
     ? 'Floopi has answered a lot today. Search and the full menu still work — try me again tomorrow.'
     : 'One moment — Floopi is answering a little fast. Try again in a minute.' });
@@ -13898,7 +13959,8 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   /* matcher removal: self-learned one-chat word rules no longer rewrite meaning */
   const flLang = flDetectLang(qRaw) || flDetectLang(q);
   let flTranslated = false;
-  if (flLang) {
+  const flModelFirst = process.env.FLOOPI_MODEL_FIRST !== 'off' && !!flLang;
+  if (flLang && !flModelFirst) {
     try { const en = await flTranslateIn(q); if (en) { q = en; flTranslated = true; } }
     catch (e) { /* her brain still reads Telugu directly below */ }
   }
@@ -13957,12 +14019,12 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (saved.some((x) => (x.dishes || []).length)) turns = turns.concat(saved);
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const b1 = flBatch1Intent(s, q, qRaw, turns, cartCtx);
       if (b1) out = Object.assign(b1, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] batch1:', e.message); }
   }
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const corr = flCorrectionIntent(s, q, qRaw, hist, turns);
       if (corr) { out = Object.assign(corr, { brain: 'deterministic' });
         /* Auto train from the correction, safely: scrubbed phrases
@@ -13973,17 +14035,17 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       } }
     catch (e) { console.error('[floopi] correction:', e.message); }
   }
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const rt = flRetractIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (rt) out = Object.assign(rt, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] retract:', e.message); }
   }
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const p4 = flPerfect4Intent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (p4) out = Object.assign(p4, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] perfect4:', e.message); }
   }
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const p3 = flPerfect3Intent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (p3) out = Object.assign(p3, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] perfect3:', e.message); }
@@ -13993,17 +14055,17 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (hr) out = Object.assign(hr, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] hours intent:', e.message); }
   }
-  if (!out && !gated) {
+  if (!out && !gated && !flModelFirst) {
     try { const sl = await flSlotIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (sl) out = Object.assign(sl, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] slot engine:', e.message); }
   }
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const cor = await flCornerIntent(s, q, qRaw, req.user, hist, turns, cartCtx, flLoc);
       if (cor) out = Object.assign(cor, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] corner:', e.message); }
   }
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const neg = flNegationIntent(s, q, qRaw, turns, cartCtx);
       if (neg) out = Object.assign(neg, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] negation:', e.message); }
@@ -14012,12 +14074,12 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // avuthundo" in the customer's own words is a price question, and
   // translation must never turn "for 10 friends" into a schedule
   // that then falls through to a cart add (Sri Durga live bug).
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const ca = flCompareAddIntent(s, q, qRaw);
       if (ca) out = Object.assign(ca, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] compare-add:', e.message); }
   }
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const qt = flQuoteIntent(s, q, qRaw);
       if (qt) out = Object.assign(qt, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] quote intent:', e.message); }
@@ -14034,37 +14096,37 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] schedule-first:', e.message); }
   }
-  if (!out && !gated) {
+  if (!out && !gated && !flModelFirst) {
     try { const pb = flPeopleBudgetIntent(s, q, qRaw, flExplicitCartIntent(qRaw, q, turns));
       if (pb) out = Object.assign(pb, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] people-budget:', e.message); }
   }
-  if (!out && !gated) {
+  if (!out && !gated && !flModelFirst) {
     try { const nr = flNearIntent(s, q, qRaw, flLoc);
       if (nr) out = Object.assign(nr, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] near intent:', e.message); }
   }
-  if (!out && !gated) {
+  if (!out && !gated && !flModelFirst) {
     try { const allShown = flAllShownIntent(s, q, qRaw, turns);
       if (allShown) out = Object.assign(allShown, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] anni intent:', e.message); }
   }
-  if (!out && !gated) {
+  if (!out && !gated && !flModelFirst) {
     try { const fol = flFollowIntent(s, q, qRaw, hist, turns, cartCtx);
       if (fol) out = Object.assign(fol, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] follow layer:', e.message); }
   }
-  if (!out && !gated) {
+  if (!out && !gated && !flModelFirst) {
     try { const deep = flDeepIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (deep) out = Object.assign(deep, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] deep intent:', e.message); }
   }
-  if (!out && !gated) {
+  if (!out && !gated && !flModelFirst) {
     try { const tr = await flTrainIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (tr) out = Object.assign(tr, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] train intent:', e.message); }
   }
-  if (!out && !gated) {
+  if (!out && !gated && !flModelFirst) {
     try { const fu = followupIntent(s, q, req.user, hist, cartCtx, turns);
       if (fu) out = Object.assign(fu, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] follow-up:', e.message); }
@@ -14078,14 +14140,14 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] code intent:', e.message); }
   }
-  if (!out && !gated) {
+  if (!out && !gated && !flModelFirst) {
     try { const many = flShowManyIntent(s, q, qRaw, flExplicitCartIntent(qRaw, q, turns));
       if (many) out = Object.assign(many, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] show-many:', e.message); }
   }
   /* Quantity honesty: 10000 is not 1, 0 is not 1, -5 is not 5.
      All three happened live in the bug hunt. */
-  if (!out && !gated) {
+  if (!out && !gated && !flModelFirst) {
     const nq = norm(q);
     if (/-\s*\d/.test(q))
       out = Object.assign(reply('I have not added or removed anything — a minus number can mean two things. Say “remove” with the dish name, or tell me the quantity you want.'), { brain: 'deterministic' });
@@ -14129,23 +14191,23 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   }
   // AI first whenever it can answer. Code is the fallback, not a rival:
   // only a refusal gate, a dead key or a live 429 cooldown skips it.
-  if (!out && !gated && provider() && !aiDead && Date.now() >= aiCoolUntil && aiBudgetLeft()) {
+  if (!out && !gated && provider() && !aiDead && aiBudgetLeft()) { flLayer='model-first';
     const route = flRouteBrain(q, qRaw, hist, turns);
     const tier = flTierFor(provider(), route);
     aiDayNow().questions++;
     if (tier === 'hard') aiDayNow().hardQuestions++; else aiDayNow().easyQuestions++;
-    try { out = await aiChat(s, q, req.user, hist, cartCtx, null, turns, qRaw); }
+    try { out = await aiChat(s, flModelFirst ? qRaw : q, req.user, hist, cartCtx, null, turns, qRaw, flLoc); }
     catch (e) {
       // Per-model limits: a hard-brain 429 downgrades to the small
       // brain once before code takes over. Easy never upgrades on
       // failure (cost), code answers instead. Same guards either way.
       if (tier === 'hard' && /provider (429|5\d\d)/.test(String(e.message)) && provider() === 'groq' && !process.env.FLOOPI_MODEL) {
-        try { out = await aiChat(s, q, req.user, hist, cartCtx, modelFor('groq', 'easy'), turns, qRaw); if (out) out.brain = 'groq-easy-fallback'; }
+        try { out = await aiChat(s, flModelFirst ? qRaw : q, req.user, hist, cartCtx, modelFor('groq', 'easy'), turns, qRaw, flLoc); if (out) out.brain = 'groq-easy-fallback'; }
         catch (e2) { e = e2; }
       }
       if (!out) { lastAi = String(e.message || 'error').slice(0, 120);
       if (/provider (401|403)/.test(lastAi)) aiDead = true;
-      if (/provider 429/.test(lastAi)) aiCoolUntil = Date.now() + 60000;
+      if (/provider 429/.test(lastAi)) { flProviderStatus=429; flCapSource='provider-429'; } /* no global cooldown: per-request backoff in aiChat */
       console.error('[floopi] provider down, deterministic fallback:', e.message); out = null; } }
     if (out && !out.toolCalls && !flConversational(q) && !flBrainWordsSafe(out, hist, turns) &&
         !/^(hi|hello|hey|thanks|thank you)\b/.test(n) &&
@@ -14262,6 +14324,9 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   flOrganizeReply(out); // organized short lines, no dashes
   try { flFinalValidator(s, out, qRaw, q, cartCtx, flLang); } catch (e) { console.error('[floopi] final validator:', e.message); }
   if (flLang) out.language = flLang;
+  out.reaction = flReaction(qRaw, out, hist);
+  out.meta = { layer: out.brain || flLayer, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, reply_language: flLang ? 'tanglish' : 'english' };
+  console.log('[floopi-meta]', JSON.stringify(out.meta));
   delete out.toolCalls;
   await flSaveTurn(req.user, qRaw, out);
   res.json(Object.assign({ ok: true, snapshot: { kitchens: s.restaurants.length, dishes: s.dishes.length, at: new Date(s.at).toISOString() } }, out));
