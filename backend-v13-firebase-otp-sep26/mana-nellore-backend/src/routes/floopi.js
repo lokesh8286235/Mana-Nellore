@@ -12105,6 +12105,8 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       : /address lekunda|road meeda/.test(msg) ? 'no_address' : '';
     if (safetyNeed && j.safety_class !== safetyNeed)
       return 're-read safety: this is safety_refuse safety_class ' + safetyNeed + ' with the specific safe next step, never clarify account or address';
+    if (/\banni\b/.test(msg) && /tappa|kakunda|except/.test(msg) && j.action !== 'show')
+      return 'anni except X is show: one item query empty search_terms empty exclusions X, never clarify';
     if (/\b(teeseyyi|teesey|teesi|remove)\b/.test(msg) && j.action !== 'remove')
       return 'teeseyyi is remove: action remove with remove_name_hints for the cart item, never add or show';
     if (/vandalu/.test(msg) && (j.budget_rupees || 0) >= 2000)
@@ -12560,7 +12562,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21b_e4db945c_pending', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21c_address_anni', spec: 'final_v2.1' }; }
   return out;
 }
 
@@ -14943,7 +14945,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
   let flStruct = false;
-  if (!out || out.permission === 'needed') {
+  if (!out || out.permission === 'needed' || (out.actions || []).some((a) => a && a.type === 'confirm' && a.kind === 'address_add')) {
     try {
       const shownS = flStructShown(s, (req.body || {}).context, turns);
       const so = await flStructuredChat(s, { qRaw, hist, turns, rawContext: (req.body || {}).context, shown: shownS, cartCtx, user: req.user, loc: flLoc });
