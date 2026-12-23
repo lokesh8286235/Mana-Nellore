@@ -14146,6 +14146,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (rt) out = Object.assign(rt, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] retract:', e.message); }
   }
+  if (!out && !gated && !flModelFirst) {
+    try { const sl0 = await flSlotIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
+      if (sl0) out = Object.assign(sl0, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] slot-early:', e.message); }
+  }
   if (!out && !flModelFirst) {
     try { const p4 = flPerfect4Intent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (p4) out = Object.assign(p4, { brain: 'deterministic' }); }
