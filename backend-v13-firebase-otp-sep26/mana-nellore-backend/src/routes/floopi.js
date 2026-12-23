@@ -11915,6 +11915,454 @@ function flCompareCost(s,a,loc){
  rows.sort((x,y)=>(x.total_paise==null?1e18:x.total_paise)-(y.total_paise==null?1e18:y.total_paise));
  return {rows,winner:rows.find(x=>x.total_paise!=null)||null,note:'Code computed total: food+delivery+platform+GST, free tiers applied. Same family only. Quote exact, never maths. Unknown distance = no total invented.'};
 }
+/* ARCHITECTURE CHANGE (Lokesh 2026-12-23 "Marcheyi"): structured ML
+   intent first. The big model reads the WHOLE sentence + history +
+   shown cards + cart and returns a strict intent JSON. Meaning is
+   the model's, never a keyword layer's. Code then does semantic
+   retrieval over the real snapshot, hard filters, deterministic
+   cart/quantity/money/total execution, and a grounded reply built
+   only from verified facts. Old matcher layers remain ONLY as
+   fallback when the model is down / unsure / account-schedule-fees
+   code owns the ask. Per-intent flip: FLOOPI_STRUCT=off disables;
+   FLOOPI_STRUCT_GROUPS=show,plan,... limits groups. */
+const FL_STRUCT_GROUPS = () => {
+  const v = String(process.env.FLOOPI_STRUCT_GROUPS || '').trim();
+  return v ? new Set(v.split(',').map((x) => x.trim()).filter(Boolean)) : null;
+};
+function flStructEnabled() {
+  return String(process.env.FLOOPI_STRUCT || 'on').toLowerCase() !== 'off' && !!provider() && !aiDead && aiBudgetLeft();
+}
+async function flStructModel(system, user, modelOverride) {
+  const prov = provider(); if (!prov) return null;
+  const url = prov === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
+  const key = prov === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
+  const model = modelOverride || modelFor(prov, 'hard');
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 45000);
+    try {
+      const res = await fetch(url, { method: 'POST', signal: ctl.signal,
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+        body: JSON.stringify(Object.assign({
+          model, temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
+        }, /gpt-oss/.test(model)
+          ? { reasoning_effort: 'medium', include_reasoning: false, max_completion_tokens: 3000 }
+          : { max_tokens: 1600 })) });
+      clearTimeout(timer);
+      if (res.status === 429 || res.status >= 500) {
+        lastErr = new Error('provider ' + res.status);
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1) * (attempt + 1)));
+        continue;
+      }
+      if (!res.ok) throw new Error('provider ' + res.status);
+      const data = await res.json();
+      aiCountTokens(model, data.usage && data.usage.total_tokens);
+      const text = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+      if (!text) return null;
+      return { json: JSON.parse(text), model, tokens: (data.usage && data.usage.total_tokens) || 0 };
+    } catch (e) {
+      clearTimeout(timer);
+      lastErr = e;
+      if (/provider (401|403)/.test(String(e.message))) throw e;
+      await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+    }
+  }
+  throw lastErr || new Error('provider down');
+}
+const FL_STRUCT_SYSTEM = [
+  'You are the meaning brain of Floopi, food delivery only for Nellore. Read the WHOLE customer message in its own language (English, Tanglish = Telugu in English letters, Telugu script, joined words, typos, voice typing errors, slang). Understand meaning from context and grammar, never keyword matching. A word you have never seen still has meaning from the sentence around it.',
+  'Return ONLY one JSON object, no other text, with exactly these fields:',
+  '{',
+  ' "reply_language": "tanglish" if the customer wrote Tanglish or Telugu script, else "english",',
+  ' "action": one of "show","add","remove","set_qty","clear_cart","total","compare","plan","stop","clarify","friend","refuse_outside","safety_refuse","status","history","schedule","account","fees","hours","app_how",',
+  ' "explicit_cart_permission": true ONLY if the customer explicitly said add/cart/order/buy/put/veseyi/pettu or said yes to Floopi asking shall I add. Want/show/kavali/chupinchu/craving/rate ask = false. A yes followed by wait/not now = false. Negated add = false,',
+  ' "explicit_order": true only if they said order/place it now,',
+  ' "stop": true if they say stop/wait/hold on/agu/aagu and mean pause this,',
+  ' "items": [ { "query": "clean english dish family words, e.g. chicken biryani, noodles, cold drink, tiffin, rice, roti", "search_terms": ["english synonyms and related dish words that would match real menu names"], "qty": number or null, "diet": "veg"|"egg"|"chicken"|"nonveg"|"any", "egg_free": bool, "exclusions": ["ingredients or dish families they refuse"], "spicy": "mild"|"medium"|"spicy"|"any", "temperature": "cold"|"hot"|"any", "light": bool, "sweet": "want"|"refuse"|"any" } ],',
+  ' "actors": [ { "label": "amma/nanna/kids/office veg/me", "count": number, "diet": "veg"|"egg"|"chicken"|"nonveg"|"any", "egg_free": bool, "exclusions": [], "spicy": "mild"|"medium"|"spicy"|"any", "query": "dish family if named else empty", "search_terms": [], "temperature": "cold"|"hot"|"any", "light": bool } ],',
+  ' "people": total people or null, "budget_rupees": number or null, "budget_scope": "total"|"per_head"|"item"|null,',
+  ' "budget_includes_delivery": bool, "wants_total": bool, "wants_final_total": bool (delivery discount GST included),',
+  ' "cheapest": bool, "best": bool, "fast_minutes": number or null (food must arrive or be ready within this),',
+  ' "reference": { "kind": "shown_index"|"shown_last"|"shown_all"|"cart_item"|"named"|"none", "index": number or null (1 based in shown list), "name_hint": "dish words or empty", "exclude_name_hints": ["shown dishes to leave out"] },',
+  ' "set_qty": number or null, "qty_delta": number or null (plus one = 1, one less = -1),',
+  ' "remove_name_hints": ["dish words to remove from cart"],',
+  ' "excluded_kitchen_hint": "kitchen they refuse or empty", "kitchen_hint": "kitchen they named or empty",',
+  ' "mood": "hungry"|"sleepy"|"sad"|"angry"|"sick"|"celebrating"|"tired"|"none",',
+  ' "friend_line": "one short warm friend reaction in reply_language, no dish names, no prices, no dashes, or empty",',
+  ' "clarify_question": "one short question in reply_language if a real choice is missing, else empty",',
+  ' "confidence": 0 to 1',
+  '}',
+  'Rules: negation scope is per person and per item. Amma mild, nanna spicy stays split. Chicken vaddu egg ok means egg. Veg kaadhu means nonveg or egg. Biryani vaddu drink ok means only drink. Anni except X means all shown except X. A correction replaces the earlier ask, final words win. Quantity beside a dish is quantity, people words are people, a clock time is schedule only when they truly ask to order at that time or remind; minutes to arrive is fast_minutes, never schedule. Budget numbers are rupees. Per head budget multiplies by people. Show means show only and ask shall I add. Total ask means compute and do not add unless explicit permission also present. Compare means same dish family across kitchens by final total. Plan means feed every actor a real main, never only roti rice water or a side. Outside Floop (general knowledge, other apps, personal data of others, OTP, password, free food, fake discount, refund now, rider personal number, abuse a hotel, fake review) = refuse_outside or safety_refuse, still friendly. Order status, last order, account, fees, hours, schedule, app how = those actions. Angry customer: mood angry, still do the food action if present. Never invent a dish, price, offer, status or time; you only describe intent, code finds real food.'
+].join('\n');
+function flStructShown(s, rawContext, turns) {
+  const out = [];
+  const push = (d) => { if (d && !out.some((x) => String(x.id) === String(d.id))) out.push(d); };
+  if (Array.isArray(rawContext)) {
+    for (const t of rawContext.slice(-4)) {
+      const list = (t && (t.cards || t.dishes)) || [];
+      for (const c of list) {
+        if (!c || c.id == null) continue;
+        push(s.dishes.find((d) => String(d.id) === String(c.id)));
+      }
+    }
+  }
+  for (const t of (turns || [])) for (const d of (t.dishes || [])) push(d);
+  return out.slice(-10);
+}
+async function flStructuredIntent(s, ctx, modelOverride) {
+  const shown = ctx.shown || [];
+  const cartLines = (ctx.cartCtx || []).map((c) => {
+    const d = s.dishes.find((x) => String(x.id) === String(c.dish_id));
+    return { name: (d && d.name) || c.name || '', qty: c.qty || 1, price: d ? rs(d.price_paise) : null };
+  });
+  const user = JSON.stringify({
+    customer_message: ctx.qRaw,
+    conversation: (ctx.hist || []).slice(-8).map((h) => ({ role: h.role || 'user', text: String(h.text || h.reply || '').slice(0, 300) })),
+    shown_dishes_in_order: shown.map((d, i) => ({ index: i + 1, name: d.name, price: rs(d.price_paise), veg: !!d.veg, kitchen: (s.byId[d.restaurant_id] || {}).name || '' })),
+    cart_now: cartLines,
+    signed_in: !!(ctx.user && ctx.user.role === 'customer'),
+    nellore_time: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
+  });
+  const r = await flStructModel(FL_STRUCT_SYSTEM, user, modelOverride);
+  if (!r || !r.json || !r.json.action) return null;
+  r.json._model = r.model; r.json._tokens = r.tokens;
+  return r.json;
+}
+/* ---- deterministic execution ---- */
+function flStructQuote(s, lines, loc) {
+  // lines: [{d, qty}] grouped per kitchen, one bill per kitchen.
+  const byRest = new Map();
+  for (const l of lines) {
+    if (!byRest.has(l.d.restaurant_id)) byRest.set(l.d.restaurant_id, []);
+    byRest.get(l.d.restaurant_id).push(l);
+  }
+  const platform = (s.cfg && s.cfg.platformFeePaise) || 700;
+  const t = (s.cfg && s.cfg.taxRates) || {};
+  const bills = [];
+  let grand = 0;
+  for (const [rid, ls] of byRest) {
+    const r = s.byId[rid] || {};
+    const food = ls.reduce((x, l) => x + l.d.price_paise * l.qty, 0);
+    const km = flRestDistKm(r, loc);
+    let delivery = flDeliveryPaise(s, km, food);
+    let deliveryNote = '';
+    if (delivery == null) {
+      // Unknown distance = base fee, never null (Lokesh rule). Free
+      // tiers still apply on the base assumption, said plainly.
+      const f = (s.cfg && s.cfg.customerFee) || {};
+      const tiers = (f.tiers || []).slice().sort((x, y) => y.min_order_paise - x.min_order_paise);
+      const tier = tiers.find((x) => food >= x.min_order_paise);
+      delivery = tier ? 0 : (f.base_paise || 2000);
+      deliveryNote = tier ? 'free delivery tier' : 'base delivery, distance tho marochu';
+    }
+    const gst = Math.round(food * (t.food_pct || 5) / 100 +
+      delivery * (t.delivery_pct || 18) / 100 + platform * (t.platform_pct || 18) / 100);
+    const total = food + delivery + platform + gst;
+    grand += total;
+    bills.push({ kitchen: r.name || '', food, delivery, deliveryNote, platform, gst, discount: 0, total, km });
+  }
+  return { bills, grand };
+}
+function flStructQuoteText(s, lines, loc, tang) {
+  const q = flStructQuote(s, lines, loc);
+  const parts = [];
+  for (const b of q.bills) {
+    parts.push((tang ? 'Food ' : 'Food ') + rs(b.food) +
+      ', delivery ' + (b.delivery === 0 ? 'FREE' : rs(b.delivery)) +
+      (b.deliveryNote ? ' (' + b.deliveryNote + ')' : '') +
+      ', platform ' + rs(b.platform) + ', GST ' + rs(b.gst) +
+      ', discount ' + rs(b.discount) +
+      (tang ? ', final total ' : ', final total ') + rs(b.total) +
+      (q.bills.length > 1 ? ' (' + b.kitchen + ')' : ''));
+  }
+  if (q.bills.length > 1) parts.push('Motham final total ' + rs(q.grand));
+  return { text: parts.join('\n'), grand: q.grand, bills: q.bills };
+}
+function flStructDishBad(d, spec) {
+  const text = ' ' + flDishText(d) + ' ';
+  const name = norm(d.name);
+  if (spec.diet === 'veg' && !d.veg) return true;
+  if (spec.diet === 'egg' && !/egg|omlet|omelette/.test(text)) return true;
+  if (spec.diet === 'chicken' && !/chicken/.test(text)) return true;
+  if (spec.diet === 'nonveg' && d.veg) return true;
+  if (spec.egg_free && /egg|omlet|omelette/.test(text)) return true;
+  for (const ex of (spec.exclusions || [])) {
+    const e = norm(ex);
+    if (!e) continue;
+    if (e === 'egg' && /egg|omlet|omelette/.test(text)) return true;
+    if (e === 'nonveg' && !d.veg) return true;
+    if (e === 'veg' && d.veg) return true;
+    if (e === 'spicy' && flSpicyDish(d)) return true;
+    if (e === 'sweet' && flSweetDish(d)) return true;
+    if (name.includes(e) || text.includes(' ' + e + ' ')) return true;
+  }
+  if (spec.spicy === 'mild' && flSpicyDish(d)) return true;
+  if (spec.temperature === 'cold' && !flColdDish(d)) return true;
+  if (spec.temperature === 'hot' && flColdDish(d)) return true;
+  if (spec.sweet === 'refuse' && flSweetDish(d)) return true;
+  if (spec.sweet === 'want' && !flSweetDish(d)) return true;
+  return false;
+}
+function flStructRetrieve(s, spec, opts) {
+  opts = opts || {};
+  let pool = s.dishes.filter((d) => openNow(s.byId[d.restaurant_id]) && !flStructDishBad(d, spec));
+  if (opts.restaurantId) pool = pool.filter((d) => d.restaurant_id === opts.restaurantId);
+  if (opts.excludeKitchen) pool = pool.filter((d) => norm((s.byId[d.restaurant_id] || {}).name || '') !== norm(opts.excludeKitchen) &&
+    !norm((s.byId[d.restaurant_id] || {}).name || '').includes(norm(opts.excludeKitchen)));
+  if (opts.kitchenHint) {
+    const r = matchRestaurant(s, opts.kitchenHint);
+    if (r) pool = pool.filter((d) => d.restaurant_id === r.id);
+  }
+  if (opts.maxItemPaise) pool = pool.filter((d) => d.price_paise <= opts.maxItemPaise);
+  const terms = [...new Set([spec.query || ''].concat(spec.search_terms || [])
+    .flatMap((x) => norm(x).split(' ')).filter((w) => w.length > 2 &&
+      !['dish', 'food', 'item', 'items', 'something', 'options', 'meal', 'veg', 'nonveg', 'spicy', 'mild', 'light', 'cold', 'hot', 'best', 'good'].includes(w)))];
+  const scored = pool.map((d) => {
+    const name = norm(d.name), cat = norm(d.category || ''), desc = norm(d.description || '');
+    let sc = 0;
+    for (const w of terms) {
+      const sing = w.replace(/s$/, '');
+      if (name.split(' ').some((x) => x === w || x === sing || (w.length >= 4 && x.startsWith(sing)))) sc += 10;
+      else if (cat.includes(w)) sc += 5;
+      else if (desc.includes(w)) sc += 2;
+    }
+    if (spec.spicy === 'spicy' && flSpicyDish(d)) sc += 8;
+    if (spec.light && /idli|soup|dosa|upma|pongal|khichdi|curd rice|buttermilk/.test(name)) sc += 6;
+    if (spec.light && flHeavyDish(d)) sc -= 8;
+    if (!spec.query && !terms.length) {
+      // Open craving: real mains first, never a bare side or drink.
+      if (/biryani|dosa|meals|fried rice|curry|paneer|thali|combo|chicken|mutton|fish|egg|noodles|roti|chapathi/.test(name)) sc += 6;
+      if (flDrinkDish(d) || /water bottle/.test(name)) sc -= 10;
+      if (/^(plain rice|rice|roti|chapathi)$/.test(name)) sc -= 6;
+    }
+    const termSc = sc; sc += Math.min(0.9, (d.ordered_count || 0) / 100); return { d, sc, termSc };
+  }).filter((x) => !terms.length || x.termSc > 0);
+  scored.sort((a, b) => opts.cheapest
+    ? (a.d.price_paise - b.d.price_paise || b.sc - a.sc)
+    : (b.sc - a.sc || (b.d.ordered_count || 0) - (a.d.ordered_count || 0) || a.d.price_paise - b.d.price_paise));
+  return scored.map((x) => x.d);
+}
+function flStructReply(lines) {
+  return lines.filter(Boolean).join('\n').replace(/\s+—\s+/g, ', ').replace(/ - /g, ', ');
+}
+function flStructExecute(s, it, ctx) {
+  const tang = it.reply_language !== 'english';
+  const friend = String(it.friend_line || '').replace(/[—–-]/g, ' ').trim().slice(0, 160);
+  const askAdd = tang ? 'Cart lo add cheyyana?' : 'Shall I add it to your cart?';
+  const notAdded = tang ? 'Inka emi add cheyyaledu.' : 'I have not added anything yet.';
+  const shown = ctx.shown || [];
+  const cartDishes = (ctx.cartCtx || []).map((c) => ({
+    d: s.dishes.find((x) => String(x.id) === String(c.dish_id)), qty: Math.max(1, Math.round(Number(c.qty) || 1)), name: c.name
+  })).filter((x) => x.d);
+  const budgetPaise = it.budget_rupees ? Math.round(it.budget_rupees *
+    (it.budget_scope === 'per_head' ? Math.max(1, it.people || 1) : 1) * 100) : null;
+  const base = { brain: 'structured', cards: [], actions: [], _intent: it.action, _confidence: it.confidence };
+
+  if (it.action === 'stop' || it.stop) {
+    return Object.assign(base, { reply: flStructReply([
+      friend || (tang ? 'Sare bro, aapestha.' : 'Okay, I will pause here.'),
+      tang ? 'Cart lo emi marchaledhu.' : 'I have not changed your cart.',
+      tang ? 'Nuvvu cheppinappude malli start chestha.' : 'Tell me when to start again.']) });
+  }
+  if (it.action === 'refuse_outside' || it.action === 'safety_refuse') {
+    return Object.assign(base, { reply: flStructReply([
+      friend || (tang ? 'Sare bro, adi nenu cheyyalenu.' : 'Sorry, I cannot do that.'),
+      tang ? 'Nenu Floop food, kitchens, rates, nee orders gurinchi matrame help chestha.' :
+        'I can only help with Floop food, kitchens, prices and your own orders.',
+      tang ? 'Emaina tinalani unda, chupinchana?' : 'Want me to show something to eat?']) });
+  }
+  if (['status', 'history', 'schedule', 'account', 'fees', 'hours', 'app_how'].includes(it.action)) return null; // code owns these
+
+  const resolveRef = () => {
+    const ref = it.reference || {};
+    if (ref.kind === 'shown_index' && ref.index && shown[ref.index - 1]) return [shown[ref.index - 1]];
+    if (ref.kind === 'shown_last' && shown.length) return [shown[shown.length - 1]];
+    if (ref.kind === 'shown_all' && shown.length) {
+      const ex = (ref.exclude_name_hints || []).map(norm).filter(Boolean);
+      return shown.filter((d) => !ex.some((e) => norm(d.name).includes(e) || e.includes(norm(d.name))));
+    }
+    if (ref.kind === 'cart_item' && cartDishes.length) {
+      const hint = norm(ref.name_hint || '');
+      const hit = cartDishes.find((x) => hint && norm(x.d.name).includes(hint)) || cartDishes[cartDishes.length - 1];
+      return hit ? [hit.d] : [];
+    }
+    if (ref.name_hint) {
+      const hint = norm(ref.name_hint);
+      const inShown = shown.filter((d) => norm(d.name).includes(hint));
+      if (inShown.length) return inShown.slice(0, 1);
+      const inCart = cartDishes.filter((x) => norm(x.d.name).includes(hint));
+      if (inCart.length) return [inCart[0].d];
+    }
+    return [];
+  };
+
+  if (it.action === 'clear_cart') {
+    if (!it.explicit_cart_permission && !it.explicit_order) return null;
+    return Object.assign(base, { actions: [{ type: 'cart_clear' }],
+      reply: flStructReply([friend, tang ? 'Cart clear cheyyadaniki card chupistunna, Confirm tap cheyyi.' :
+        'Tap Confirm on the card to clear your cart.']) });
+  }
+  if (it.action === 'remove') {
+    const hints = (it.remove_name_hints || []).map(norm).filter(Boolean);
+    let targets = cartDishes.filter((x) => hints.some((h) => norm(x.d.name).includes(h) || h.includes(norm(x.d.name))));
+    if (!targets.length) { const r = resolveRef(); targets = cartDishes.filter((x) => r.some((d) => d.id === x.d.id)); }
+    if (!targets.length && cartDishes.length === 1) targets = cartDishes;
+    if (!targets.length) return Object.assign(base, { reply: flStructReply([friend,
+      tang ? 'Cart lo adi kanipinchaledu, emi teeyaledu. Cart lo emundi cheppana?' :
+        'That is not in your cart, so I removed nothing.']) });
+    const rest = cartDishes.filter((x) => !targets.some((t) => t.d.id === x.d.id));
+    const lines = [friend,
+      (tang ? 'Teeseyyadaniki card chupistunna: ' : 'Tap Confirm to remove: ') + targets.map((x) => x.d.name).join(', ') + '.'];
+    if (rest.length) lines.push(flStructQuoteText(s, rest, ctx.loc, tang).text);
+    else lines.push(tang ? 'Cart khali avuthundi, final total ₹0.' : 'Your cart will be empty, final total ₹0.');
+    return Object.assign(base, { cards: targets.map((x) => dishCard(s, x.d, ctx.loc)),
+      actions: [{ type: 'cart_remove', dish_ids: targets.map((x) => x.d.id) }],
+      reply: flStructReply(lines) });
+  }
+  if (it.action === 'set_qty') {
+    const refs = resolveRef();
+    const target = refs[0] || (cartDishes[cartDishes.length - 1] || {}).d;
+    if (!target) return null;
+    const cur = (cartDishes.find((x) => x.d.id === target.id) || {}).qty || 1;
+    let qty = it.set_qty != null ? Math.round(it.set_qty) :
+      (it.qty_delta != null ? cur + Math.round(it.qty_delta) :
+        ((it.items || [])[0] && (it.items[0].qty != null) ? Math.round(it.items[0].qty) : cur));
+    qty = Math.max(0, Math.min(20, qty));
+    if (qty === 0) {
+      return Object.assign(base, { cards: [dishCard(s, target, ctx.loc)],
+        actions: [{ type: 'cart_remove', dish_ids: [target.id] }],
+        reply: flStructReply([friend, target.name + (tang ? ' teeseyyadaniki Confirm tap cheyyi.' : ', tap Confirm to remove it.')]) });
+    }
+    const rest = cartDishes.filter((x) => x.d.id !== target.id).concat([{ d: target, qty }]);
+    return Object.assign(base, { cards: [dishCard(s, target, ctx.loc)],
+      actions: [{ type: 'cart_set', items: [{ dish_id: target.id, qty }] }],
+      reply: flStructReply([friend,
+        target.name + ' quantity ' + qty + (tang ? ' chesanu.' : ' now.'),
+        flStructQuoteText(s, rest, ctx.loc, tang).text]) });
+  }
+
+  // Build wanted lines: actors (plan) or items, else reference.
+  const specs = [];
+  if ((it.actors || []).length && (it.action === 'plan' || it.actors.length > 1 ||
+      it.actors.some((a) => (a.count || 1) > 1))) {
+    for (const a of it.actors) specs.push({ spec: a, qty: Math.max(1, Math.round(a.count || 1)), label: a.label || '' });
+  } else {
+    for (const i of (it.items || [])) specs.push({ spec: i, qty: Math.max(1, Math.round(i.qty || 1)), label: '' });
+  }
+  const refs = resolveRef();
+  let lines = [];
+  if (!specs.length && refs.length) {
+    const qty = Math.max(1, Math.round(((it.items || [])[0] || {}).qty || it.set_qty || 1));
+    lines = refs.map((d) => ({ d, qty, label: '' }));
+  } else if (specs.length) {
+    // Prefer one kitchen for the whole plan so one delivery covers it.
+    const perSpec = specs.map((sp) => flStructRetrieve(s, sp.spec, {
+      cheapest: it.cheapest || !!budgetPaise, excludeKitchen: it.excluded_kitchen_hint, kitchenHint: it.kitchen_hint }));
+    if (perSpec.some((l) => !l.length)) {
+      const missing = specs[perSpec.findIndex((l) => !l.length)];
+      return Object.assign(base, { reply: flStructReply([friend,
+        tang ? 'Aa rakam dish Floop lo ippudu ledu, invent cheyyanu.' :
+          'That kind of dish is not on Floop right now, and I will not invent one.',
+        tang ? 'Vere option chupinchana?' : 'Shall I show a different option?']),
+        _missing: missing && missing.spec && missing.spec.query });
+    }
+    let bestPlan = null;
+    const kitchenIds = [...new Set(perSpec.flatMap((l) => l.slice(0, 12).map((d) => d.restaurant_id)))];
+    for (const rid of kitchenIds) {
+      const cand = [];
+      let ok = true;
+      specs.forEach((sp, i) => {
+        const d = perSpec[i].find((x) => x.restaurant_id === rid);
+        if (!d) { ok = false; return; }
+        cand.push({ d, qty: sp.qty, label: sp.label });
+      });
+      if (!ok) continue;
+      const quote = flStructQuote(s, cand, ctx.loc);
+      const score = cand.reduce((x, l) => x + (l.d.ordered_count || 0), 0);
+      const within = !budgetPaise || quote.grand <= budgetPaise;
+      const rank = (within ? 0 : 1e12) + (it.cheapest || budgetPaise ? quote.grand : -score * 100 + quote.grand / 100);
+      if (!bestPlan || rank < bestPlan.rank) bestPlan = { lines: cand, quote, rank, within };
+    }
+    if (!bestPlan) {
+      lines = specs.map((sp, i) => ({ d: perSpec[i][0], qty: sp.qty, label: sp.label }));
+    } else lines = bestPlan.lines;
+  }
+  if (!lines.length) {
+    if (it.action === 'friend' || it.action === 'clarify') {
+      const pool = flStructRetrieve(s, { query: '', search_terms: [], diet: 'any', exclusions: [], spicy: 'any', temperature: 'any' }, {});
+      lines = pool.slice(0, 3).map((d) => ({ d, qty: 1, label: '' }));
+      if (!lines.length) return null;
+    } else return null;
+  }
+  const quote = flStructQuoteText(s, lines, ctx.loc, tang);
+  const over = budgetPaise && quote.grand > budgetPaise;
+  const cards = [];
+  for (const l of lines) if (!cards.some((c) => c.id === l.d.id)) cards.push(dishCard(s, l.d, ctx.loc));
+  // Show asks get alternatives too, same constraints, distinct names.
+  if (it.action === 'show' && specs.length === 1 && cards.length < 3) {
+    const alt = flStructRetrieve(s, specs[0].spec, { cheapest: it.cheapest, excludeKitchen: it.excluded_kitchen_hint, kitchenHint: it.kitchen_hint });
+    for (const d of alt) {
+      if (cards.length >= 3) break;
+      if (!cards.some((c) => norm(c.name) === norm(d.name))) cards.push(dishCard(s, d, ctx.loc));
+    }
+  }
+  const lineText = lines.map((l) => (l.label ? l.label + ': ' : '') +
+    l.qty + ' x ' + l.d.name + ' ' + rs(l.d.price_paise) + ' (' + ((s.byId[l.d.restaurant_id] || {}).name || '') + ')');
+  const people = it.people || specs.reduce((x, sp) => x + sp.qty, 0);
+  const outLines = [friend];
+  if (it.action === 'compare') {
+    const spec = specs[0] ? specs[0].spec : { query: lines[0].d.name, search_terms: [] };
+    const rows = flCompareCost(s, { query: spec.query || lines[0].d.name, qty: lines[0].qty,
+      diet: spec.diet === 'veg' ? 'veg' : spec.diet === 'nonveg' || spec.diet === 'chicken' ? 'non-veg' : 'any',
+      excluded_ingredients: spec.exclusions || [], egg_free: !!spec.egg_free,
+      spicy: spec.spicy || 'any', temperature: spec.temperature || 'any' }, ctx.loc);
+    const cmpCards = rows.rows.slice(0, 3).map((r) => dishCard(s, s.dishes.find((d) => d.id === r.dish_id), ctx.loc)).filter(Boolean);
+    outLines.push(...rows.rows.slice(0, 3).map((r, i) => (i + 1) + '. ' + r.dish + ' (' + r.kitchen + ') final total ' +
+      (r.total || rs(flStructQuote(s, [{ d: s.dishes.find((d) => d.id === r.dish_id), qty: lines[0].qty }], ctx.loc).grand))));
+    outLines.push(tang ? 'Takkuva final total first eh pettanu.' : 'Cheapest final total is first.');
+    if (!it.explicit_cart_permission) outLines.push(notAdded, askAdd);
+    return Object.assign(base, { cards: cmpCards.length ? cmpCards : cards,
+      actions: it.explicit_cart_permission ? [{ type: 'cart_add', items: lines.map((l) => ({ dish_id: l.d.id, qty: l.qty })) }] : [],
+      reply: flStructReply(outLines) });
+  }
+  outLines.push(...lineText);
+  if (it.wants_total || it.wants_final_total || it.action === 'total' || it.action === 'plan' || budgetPaise || it.explicit_cart_permission) {
+    outLines.push(quote.text);
+    if (people > 1 && (it.budget_scope === 'per_head' || it.action === 'plan'))
+      outLines.push((tang ? 'Per head final total ' : 'Per head final total ') + rs(Math.round(quote.grand / people)));
+    if (over) outLines.push(tang
+      ? 'Budget ' + rs(budgetPaise) + ' datuthundi, honest ga chepthunna. Takkuva option chupinchana?'
+      : 'That crosses your ' + rs(budgetPaise) + ' budget, honestly. Shall I show a cheaper option?');
+    else if (budgetPaise) outLines.push(tang ? 'Budget ' + rs(budgetPaise) + ' lopu eh undi.' : 'It stays within your ' + rs(budgetPaise) + ' budget.');
+  }
+  if (it.fast_minutes) outLines.push(tang
+    ? 'Prep time kitchen dhi, delivery distance tho maruthundi, ' + it.fast_minutes + ' minutes guarantee invent cheyyanu.'
+    : 'Prep is the kitchen time and delivery depends on distance, so I will not invent a ' + it.fast_minutes + ' minute guarantee.');
+  if (it.clarify_question && it.action === 'clarify') outLines.push(it.clarify_question);
+  if (it.explicit_cart_permission && !over) {
+    outLines.push(tang ? 'Cart lo ready chesanu, order place cheyyaledu. Checkout lo Place order meeru tap cheyyandi.'
+      : 'Your cart is ready and no order is placed. Tap Place order at checkout yourself.');
+    return Object.assign(base, { cards, actions: [{ type: 'cart_add', items: lines.map((l) => ({ dish_id: l.d.id, qty: l.qty })) }],
+      reply: flStructReply(outLines) });
+  }
+  outLines.push(notAdded, askAdd);
+  return Object.assign(base, { cards, actions: [], reply: flStructReply(outLines) });
+}
+async function flStructuredChat(s, ctx) {
+  if (!flStructEnabled()) return null;
+  const groups = FL_STRUCT_GROUPS();
+  const it = await flStructuredIntent(s, ctx);
+  if (!it) return null;
+  if (groups && !groups.has(it.action)) return null;
+  if ((it.confidence || 0) < 0.35 && !['friend', 'clarify', 'stop'].includes(it.action)) return null;
+  const out = flStructExecute(s, it, ctx);
+  if (out) { out._struct_model = it._model; out._struct_tokens = it._tokens; }
+  return out;
+}
+
 const FL_REACTIONS=['❤️','😋','🔥','🎉','😂','😊'];
 function flReaction(qRaw,out,hist){
  const q=String(qRaw||'').toLowerCase();
@@ -14293,6 +14741,14 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (saved.some((x) => (x.dishes || []).length)) turns = turns.concat(saved);
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
+  let flStruct = false;
+  if (!out) {
+    try {
+      const shownS = flStructShown(s, (req.body || {}).context, turns);
+      const so = await flStructuredChat(s, { qRaw, hist, turns, shown: shownS, cartCtx, user: req.user, loc: flLoc });
+      if (so) { out = so; flStruct = true; flLayer = 'structured:' + (so._intent || ''); }
+    } catch (e) { console.error('[floopi] structured:', e.message); if (/provider (401|403)/.test(String(e.message))) aiDead = true; }
+  }
   if (!out && !gated && !flModelFirst) {
     try { const sl0 = await flSlotIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (sl0) out = Object.assign(sl0, { brain: 'deterministic' }); }
@@ -14527,18 +14983,15 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       out.actions = (out.actions || []).filter((a) => a.type === 'confirm' || a.type === 'link');
     } }
   /* E design: many matches = best 10 + see all, never a flooded chat. */
-  try { if(!flModelFirst || /\b(all|anni|list|options|menu|best 10|top 10)\b/i.test(qRaw)) flTop10(s, out, q, qRaw, turns, flLoc); else if((out.cards||[]).length>3 && !(out.actions||[]).length) out.cards=out.cards.slice(0,3); } catch (e) { /* cards stand */ }
-  try { if(!flModelFirst) flDialogueShape(out, q, qRaw, turns); } catch (e) { /* words stand */ }
+  try { if(flStruct) {} else if(!flModelFirst || /\b(all|anni|list|options|menu|best 10|top 10)\b/i.test(qRaw)) flTop10(s, out, q, qRaw, turns, flLoc); else if((out.cards||[]).length>3 && !(out.actions||[]).length) out.cards=out.cards.slice(0,3); } catch (e) { /* cards stand */ }
+  try { if(!flModelFirst && !flStruct) flDialogueShape(out, q, qRaw, turns); } catch (e) { /* words stand */ }
   /* Lokesh's cart rule, code-enforced over both brains: show first,
      ask, add only on explicit add/cart/order words. */
-  flCartGuard(s, out, qRaw, q, turns);
-  flNegationGuard(s, out, qRaw, q);
-  if(!flModelFirst) flSpicyGuard(s, out, qRaw, q);
-  if(!flModelFirst) flQualityGuard(s, out, qRaw, q);
-  if(!flModelFirst) flCheapestGuard(s, out, qRaw, q);
-  flBudgetGuard(s, out, qRaw, q);
-  flRetractGuard(s, out, qRaw, q);
-  flBatch1Guard(s, out, qRaw, q, cartCtx);
+  if(!flStruct){ flCartGuard(s, out, qRaw, q, turns); flNegationGuard(s, out, qRaw, q); }
+  if(!flModelFirst && !flStruct) flSpicyGuard(s, out, qRaw, q);
+  if(!flModelFirst && !flStruct) flQualityGuard(s, out, qRaw, q);
+  if(!flModelFirst && !flStruct) flCheapestGuard(s, out, qRaw, q);
+  if(!flStruct){ flBudgetGuard(s, out, qRaw, q); flRetractGuard(s, out, qRaw, q); flBatch1Guard(s, out, qRaw, q, cartCtx); }
   /* See-all hygiene over both brains: the search query is dish words
      only; near/budget/veg travel as filters, never as literal text. */
   if ((out.cards || []).some((c) => c && c.type === 'dish')) {
@@ -14573,14 +15026,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     out = det ? Object.assign(det, { brain: 'deterministic' })
       : Object.assign(reply('I have not changed your cart. Tell me a dish, a budget, or say “cheaper” and I will show real options.'), { brain: 'deterministic' });
   }
-  flCartGuard(s, out, qRaw, q, turns, hist); // a fallback answer obeys the same rule
-  flNegationGuard(s, out, qRaw, q);
-  if(!flModelFirst) flSpicyGuard(s, out, qRaw, q);
-  if(!flModelFirst) flQualityGuard(s, out, qRaw, q);
-  if(!flModelFirst) flCheapestGuard(s, out, qRaw, q);
-  flBudgetGuard(s, out, qRaw, q);
-  flRetractGuard(s, out, qRaw, q);
-  flBatch1Guard(s, out, qRaw, q, cartCtx);
+  if(!flStruct){ flCartGuard(s, out, qRaw, q, turns, hist); flNegationGuard(s, out, qRaw, q); }
+  if(!flModelFirst && !flStruct) flSpicyGuard(s, out, qRaw, q);
+  if(!flModelFirst && !flStruct) flQualityGuard(s, out, qRaw, q);
+  if(!flModelFirst && !flStruct) flCheapestGuard(s, out, qRaw, q);
+  if(!flStruct){ flBudgetGuard(s, out, qRaw, q); flRetractGuard(s, out, qRaw, q); flBatch1Guard(s, out, qRaw, q, cartCtx); }
   { const adds = (out.actions || []).filter((a) => a && (a.type === 'cart_add' || a.type === 'cart_set'))
       .flatMap((a) => a.items || []).map((i) => String(i.dish_id));
     if (adds.length) { // the cards under "ready" are the food that is ready, nothing else
@@ -14592,21 +15042,21 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   if (out.reply) out.reply = String(out.reply).replace(/\*\*/g, '').replace(/^\s*[-•]\s+/gm, '').replace(/\n{3,}/g, '\n\n').trim();
   if (!flLang) { try { await flEnsureEnglish(out); } catch (e) { /* her words stand */ } }
   /* matcher removal: self-learning word rules disabled */
-  if (flLang && flTranslated) {
+  if (flLang && flTranslated && !flStruct) {
     try { await flTranslateOut(out, flLang); } catch (e) { /* fallback below */ }
   }
-  if (flLang) { flTanglishFallback(out); flNelloreWords(out); }
+  if (flLang && !flStruct) { flTanglishFallback(out); flNelloreWords(out); }
   flNoSearchingWords(out); // loading words never in final answer
-  flSlotGuard(s, out, hist, qRaw); // filled slot never re-asked, any layer
+  if(!flStruct) flSlotGuard(s, out, hist, qRaw);
   flSuggestGuard(out, q, qRaw); // proactive chips on every answer
   flNameGuard(out, req.user && req.user.name); // login name, not friend
-  if(!flModelFirst) flOrganizeReply(out); else out.reply=String(out.reply||'').replace(/\*\*/g,'').trim();
+  if(!flModelFirst && !flStruct) flOrganizeReply(out); else out.reply=String(out.reply||'').replace(/\*\*/g,'').trim();
   try { flFinalValidator(s, out, qRaw, q, cartCtx, flLang); } catch (e) { console.error('[floopi] final validator:', e.message); }
   if (flLang) out.language = flLang;
   out.reaction = flReaction(qRaw, out, hist);
-  out.meta = { layer: flLayer==='model-first' ? (out.brain||flLayer) : flLayer, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, provider_note: String(lastAi||'').slice(0,80), reply_language: flLang ? 'tanglish' : 'english' };
+  out.meta = { layer: flLayer==='model-first' ? (out.brain||flLayer) : flLayer, structured: !!flStruct, intent: out._intent || null, confidence: out._confidence != null ? out._confidence : null, struct_model: out._struct_model || null, struct_tokens: out._struct_tokens || null, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, provider_note: String(lastAi||'').slice(0,80), reply_language: flLang ? 'tanglish' : 'english' };
   console.log('[floopi-meta]', JSON.stringify(out.meta));
-  delete out.toolCalls;
+  delete out.toolCalls; delete out._intent; delete out._confidence; delete out._struct_model; delete out._struct_tokens; delete out._missing;
   await flSaveTurn(req.user, qRaw, out);
   res.json(Object.assign({ ok: true, snapshot: { kitchens: s.restaurants.length, dishes: s.dishes.length, at: new Date(s.at).toISOString() } }, out));
 }));
@@ -15165,4 +15615,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flReportedNeg, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flCheapestGuard, flBudgetGuard, flBatch1Guard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flPerfect3Intent, flPerfect4Intent, flRetractParse, flRetractIntent, flRetractGuard, flBatch1Intent, flBatch1Guard, flB1Seg, flFinalValidator, flHoursAsk, flHoursIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flObserveLearning, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flReportedNeg, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flCheapestGuard, flBudgetGuard, flBatch1Guard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flPerfect3Intent, flPerfect4Intent, flRetractParse, flRetractIntent, flRetractGuard, flBatch1Intent, flBatch1Guard, flB1Seg, flFinalValidator, flHoursAsk, flHoursIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flObserveLearning, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flStructuredIntent, flStructExecute, flStructQuote, flStructRetrieve, flTierFor, flHardCap, aiDayNow };
