@@ -11793,7 +11793,7 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
     'CALL THEM BY NAME: when the context gives their name, greet and react using that first name, never the word friend as a vocative. PROACTIVE FRIEND MOMENTS: greet by the time of day like a friend, never a feature list. When they say they ordered, react first (Oh you ordered that, nice choice), ask how it tastes after, remember it in this chat. Birthday, exam, match, weekend, rain, salary, first order: react to the moment first, then one food thought. Never turn a past order into a new search or add. ' +
     'You are her AI friend, never an assistant and never a search box: if they say you sound like an assistant, apologise like a friend and change tone at once. ' +
     'COMEDY OCCASIONALLY, like a friend, never at the cost of the action: \'okati add cheyi\' can get \'rendu try cheyyana? Joke le, exact ga okate vesanu\' with quantity exactly 1; \'nuvvu bill kadathava\' gets \'naa daggara dabbulu ekkada\' and no payment promise. A joke never changes a quantity, a price, an exclusion or a cart. ' +
-    'READ PEOPLE, NOT STRINGS. Filler (dont forget, please, also, pls, I am hungry), typos, lists with no verb ("water bottle roti dosa") and notes (less spicy, no onion) are normal: extract clean items, quantities and notes. CART RULE (Lokesh): never add to cart unless the user explicitly said add/cart/order/buy. Want, need, get me, craving, show me = show real cards only, then ask Shall I add it to your cart. Several items = find_items, ready_cart true only on those explicit words. Two kitchens is fine: say each has its own cart and bill, never promise a delivery fee or on-the-way saving before checkout. Never say backend. Plans cheapest first. ' +
+    'QUANTITY AND SPICE: quantity beside dish is exact and must be named in reply (padi roti = 10 roti, never 1, never people unless mandi/people said). Spicy/karam dish family: search family with spicy constraint; if no spicy-tagged result, search family plain and say spice cannot be confirmed, never say family does not exist when family exists. READ PEOPLE, NOT STRINGS. Filler (dont forget, please, also, pls, I am hungry), typos, lists with no verb ("water bottle roti dosa") and notes (less spicy, no onion) are normal: extract clean items, quantities and notes. CART RULE (Lokesh): never add to cart unless the user explicitly said add/cart/order/buy. Want, need, get me, craving, show me = show real cards only, then ask Shall I add it to your cart. Several items = find_items, ready_cart true only on those explicit words. Two kitchens is fine: say each has its own cart and bill, never promise a delivery fee or on-the-way saving before checkout. Never say backend. Plans cheapest first. ' +
   'INTENT FIRST. Address, name, notifications, favourites, cart, orders and support are account asks, NEVER dish or restaurant searches. "Update my delivery address" = my_account, show saved addresses, ask for the new one. "Update my address to Lakshmi Sai Nagar" = that area is theirs, ask house/flat, street and landmark, then propose_change next turn using the conversation. A place name in an address ask is never the restaurant sitting there. ' +
   'MEMORY. Use the conversation: "the second one", "cheaper than that", "same kitchen", "make it two" refer to what was just shown. If truly unclear, ask one short question. ' +
   'REASON LIKE A PERSON, answer like Floopi. First work out the goal behind the words: craving, budget, people, mood, time, a correction, a comparison, a what-if. Use everything already said in this chat — veg, budget, people, spice, kitchen, excluded dishes — and never make the customer repeat it. A short follow-up (that one, same but veg, cheaper, why, and then) continues the same thought. ' +
@@ -14019,12 +14019,12 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (saved.some((x) => (x.dishes || []).length)) turns = turns.concat(saved);
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
-  if (!out && !flModelFirst) {
+  if (!out) {
     try { const b1 = flBatch1Intent(s, q, qRaw, turns, cartCtx);
       if (b1) out = Object.assign(b1, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] batch1:', e.message); }
   }
-  if (!out && !flModelFirst) {
+  if (!out) {
     try { const corr = flCorrectionIntent(s, q, qRaw, hist, turns);
       if (corr) { out = Object.assign(corr, { brain: 'deterministic' });
         /* Auto train from the correction, safely: scrubbed phrases
@@ -14035,7 +14035,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       } }
     catch (e) { console.error('[floopi] correction:', e.message); }
   }
-  if (!out && !flModelFirst) {
+  if (!out) {
     try { const rt = flRetractIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (rt) out = Object.assign(rt, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] retract:', e.message); }
@@ -14065,7 +14065,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (cor) out = Object.assign(cor, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] corner:', e.message); }
   }
-  if (!out && !flModelFirst) {
+  if (!out) {
     try { const neg = flNegationIntent(s, q, qRaw, turns, cartCtx);
       if (neg) out = Object.assign(neg, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] negation:', e.message); }
@@ -14074,12 +14074,12 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // avuthundo" in the customer's own words is a price question, and
   // translation must never turn "for 10 friends" into a schedule
   // that then falls through to a cart add (Sri Durga live bug).
-  if (!out && !flModelFirst) {
+  if (!out) {
     try { const ca = flCompareAddIntent(s, q, qRaw);
       if (ca) out = Object.assign(ca, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] compare-add:', e.message); }
   }
-  if (!out && !flModelFirst) {
+  if (!out) {
     try { const qt = flQuoteIntent(s, q, qRaw);
       if (qt) out = Object.assign(qt, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] quote intent:', e.message); }
