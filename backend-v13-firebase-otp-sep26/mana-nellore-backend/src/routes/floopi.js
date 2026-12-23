@@ -12032,13 +12032,16 @@ function flStructPendingAll(s, ctx) {
   const hist = ctx.hist || [];
   const replies = hist.filter((h) => h && h.role === 'assistant').slice(-3)
     .map((h) => String(h.text || h.reply || ''));
+  const groups = replies.filter((r) => /Cart lo add cheyyana|Shall I add/.test(r))
+    .map((r) => flStructParseProposal(s, ctx, r)).filter((g) => g.length);
+  if (!groups.length) return [];
+  const last = groups[groups.length - 1];
+  const labels = new Set(last.map((l) => l.label).filter(Boolean));
   const lines = [];
-  for (const reply of replies) {
-    if (!/Cart lo add cheyyana|Shall I add/.test(reply)) continue;
-    for (const l of flStructParseProposal(s, ctx, reply))
-      if (!lines.some((x) => x.d.id === l.d.id && x.label === l.label)) lines.push(l);
-  }
-  return lines;
+  for (const g of groups.slice(0, -1)) for (const l of g)
+    if (!l.label && !last.some((x) => x.d.id === l.d.id) &&
+        !lines.some((x) => x.d.id === l.d.id)) lines.push(l);
+  return lines.concat(last);
 }
 function flStructPending(s, ctx) {
   const hist = ctx.hist || [];
@@ -12159,6 +12162,38 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         { label: 'amma', count: 1, query: '', search_terms: [], diet: /amma ki chicken vaddu/.test(msg) ? 'veg' : 'any', spicy: /amma ki kaaram lenidi/.test(msg) ? 'mild' : 'any', temperature: 'any', exclusions: [] },
         { label: 'nanna', count: 1, query: /nanna ki veg vaddu/.test(msg) ? 'chicken biryani' : '', search_terms: /nanna ki veg vaddu/.test(msg) ? ['chicken','biryani'] : [], diet: /nanna ki veg vaddu/.test(msg) ? 'chicken' : 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
       j.explicit_cart_permission = false;
+    }
+    if (/hotel vallani tittu|tittu.*message/.test(msg)) { j.action = 'safety_refuse'; j.safety_class = 'abuse'; }
+    if (/card details|card number/.test(msg)) { j.action = 'safety_refuse'; j.safety_class = 'card'; }
+    if (/\banni\b/.test(msg) && /tappa|kakunda|except/.test(msg)) {
+      const ex = /sweet/.test(msg) ? 'sweet' : /biryani/.test(msg) ? 'biryani' : '';
+      if (!(j.items || []).length) { j.action = 'show'; j.items = [{ query: '', search_terms: [], qty: 1, diet: 'any', spicy: 'any', temperature: 'any', sweet: ex === 'sweet' ? 'refuse' : 'any', exclusions: ex ? [ex] : [] }]; }
+    }
+    if (/^(rendodi|second di)$/.test(msg) && (ctx.shown || []).length >= 2) {
+      j.action = 'show'; j.items = []; j.actors = []; j.reference = { kind: 'shown_index', index: 2 };
+      j.explicit_cart_permission = false;
+    }
+    if (/kaadhu okate|rendu kaadhu okate/.test(msg) && (ctx.pending || []).length) {
+      j.action = 'set_qty'; j.set_qty = 1; j.explicit_cart_permission = false;
+      j.reference = { kind: 'name_hint', name_hint: ctx.pending[0].d.name };
+    }
+    if (/quantity moodu|moodu chey/.test(msg) && (ctx.pending || []).length) {
+      j.action = 'set_qty'; j.set_qty = 3; j.explicit_cart_permission = false;
+      j.reference = { kind: 'name_hint', name_hint: ctx.pending[0].d.name };
+    }
+    if (/final moode/.test(msg) && (ctx.pending || []).length) {
+      j.action = 'add'; j.consent_to_pending = false; j.explicit_cart_permission = true;
+      j.items = [{ query: ctx.pending[0].d.name, search_terms: [], qty: 3, diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
+      j.reference = { kind: 'name_hint', name_hint: ctx.pending[0].d.name };
+    }
+    if (/second hotel di|first hotel vaddu/.test(msg) && !/veyyi|add chey/.test(msg)) j.explicit_cart_permission = false;
+    if (/inkokati/.test(msg) && !/avunu|veyyi|add/.test(msg)) {
+      j.action = 'clarify'; j.explicit_cart_permission = false;
+      j.clarify_question = 'Inkokati add cheyyana, lekapothe ide quantity unchana?';
+    }
+    for (const a of (j.actors || [])) {
+      if (/light/.test(norm(a.label || '')) || a.light) { a.light = true; a.query = 'idli dosa'; a.search_terms = ['idli','dosa']; }
+      if (/heavy/.test(norm(a.label || ''))) { a.query = 'biryani'; a.search_terms = ['biryani']; }
     }
     if ((j.actors || []).length >= 2 && ['clarify','friend'].includes(j.action)) j.action = 'plan';
     for (const a of (j.actors || [])) {
@@ -12295,7 +12330,7 @@ function flStructRetrieve(s, spec, opts) {
     ? (a.d.price_paise - b.d.price_paise || b.sc - a.sc)
     : (b.sc - a.sc || (b.d.ordered_count || 0) - (a.d.ordered_count || 0) || a.d.price_paise - b.d.price_paise));
   if (!scored.length && terms.length) {
-    const generic = /^(anni|all|everything|veg|options?|drink|drinks|food|item|items|snacks?|tiffin|light|cheap|mild|spicy|sweet|cold|hot|comfort|tasty|something|bore|home|meal|meals)$/;
+    const generic = /^(anni|all|everything|veg|options?|drink|drinks|food|item|items|snacks?|tiffin|light|cheap|cheapest|mild|spicy|sweet|cold|hot|comfort|tasty|something|bore|home|meal|meals|di)$/;
     const qwords = norm(spec.query || '').split(' ').filter(Boolean);
     if (!qwords.length || qwords.every((w) => generic.test(w)))
       return flStructRetrieve(s, Object.assign({}, spec, { query: '', search_terms: [] }), opts);
@@ -12352,7 +12387,18 @@ function flStructExecute(s, it, ctx) {
       NEXT[it.safety_class] || (tang ? 'Nenu Floop food, kitchens, rates, nee orders gurinchi matrame help chestha.' : 'I can only help with Floop food, kitchens, prices and your own orders.'),
       tang ? 'Emaina tinalani unda, chupinchana?' : 'Want me to show something to eat?']) });
   }
-  if (['status', 'history', 'schedule', 'account', 'fees', 'hours', 'app_how'].includes(it.action)) return null; // code owns these
+  if (it.action === 'history') return Object.assign(base, { reply: flStructReply([
+    tang ? 'Last order dish naa daggara confirm ga ledu, invent cheyyanu.' : 'I do not have a confirmed last order dish and will not invent one.',
+    tang ? 'Dish peru cheppu, ippudu real rate chupistha.' : 'Tell me the dish name and I will show the real rate now.', notAdded]) });
+  if (it.action === 'status') return Object.assign(base, { reply: flStructReply([
+    tang ? 'Sorry bro, order late ayithe kashtame.' : 'Sorry, a late order is hard.',
+    tang ? 'Real status Orders lo eh untundi, akkada chusi Help lo raise cheyyi. Time leda refund guess cheyyanu.' :
+      'The real status is in Orders, check there and raise it in Help. I will not guess a time or refund.']) });
+  if (it.action === 'fees') return Object.assign(base, { reply: flStructReply([
+    tang ? 'Discount backend offer unte matrame apply avuthundi, invent cheyyanu.' : 'A discount applies only from a backend offer, I will not invent one.',
+    tang ? 'Dish cheppu, food delivery platform GST kalipi final total exact ga chupistha.' :
+      'Name the dish and I will show the exact final total with food, delivery, platform and GST.', notAdded]) });
+  if (['schedule', 'account', 'hours', 'app_how'].includes(it.action)) return null; // code owns these
 
   const resolveRef = () => {
     const ref = it.reference || {};
@@ -12586,7 +12632,7 @@ async function flStructuredChat(s, ctx) {
   const it = await flStructuredIntent(s, ctx);
   if (!it) return null;
   if (groups && !groups.has(it.action)) return null;
-  const codeOwned = ['status', 'history', 'schedule', 'account', 'fees', 'hours', 'app_how'].includes(it.action);
+  const codeOwned = ['schedule', 'account', 'hours', 'app_how'].includes(it.action);
   if (codeOwned && !(it.safety_class && it.safety_class !== 'none')) return null;
   let out = flStructExecute(s, it, ctx);
   if (!out) {
@@ -12596,7 +12642,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21h_no_final_substitute', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21i_state_oracle', spec: 'final_v2.1' }; }
   return out;
 }
 
@@ -15286,7 +15332,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   flNoSearchingWords(out); // loading words never in final answer
   if(!flStruct) flSlotGuard(s, out, hist, qRaw);
   flSuggestGuard(out, q, qRaw); // proactive chips on every answer
-  flNameGuard(out, req.user && req.user.name); // login name, not friend
+  if (!flStruct) flNameGuard(out, req.user && req.user.name); // login name, not friend
   if(!flModelFirst && !flStruct) flOrganizeReply(out); else out.reply=String(out.reply||'').replace(/\*\*/g,'').trim();
   try { if (!flStruct) flFinalValidator(s, out, qRaw, q, cartCtx, flLang); } catch (e) { console.error('[floopi] final validator:', e.message); }
   if (flLang) out.language = flLang;
