@@ -13596,6 +13596,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
   if (!out) {
+    try { const b1 = flBatch1Intent(s, q, qRaw, turns, cartCtx);
+      if (b1) out = Object.assign(b1, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] batch1:', e.message); }
+  }
+  if (!out) {
     try { const corr = flCorrectionIntent(s, q, qRaw, hist, turns);
       if (corr) { out = Object.assign(corr, { brain: 'deterministic' });
         /* Auto train from the correction, safely: scrubbed phrases
@@ -13610,11 +13615,6 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try { const rt = flRetractIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (rt) out = Object.assign(rt, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] retract:', e.message); }
-  }
-  if (!out) {
-    try { const b1 = flBatch1Intent(s, q, qRaw, turns, cartCtx);
-      if (b1) out = Object.assign(b1, { brain: 'deterministic' }); }
-    catch (e) { console.error('[floopi] batch1:', e.message); }
   }
   if (!out) {
     try { const p4 = flPerfect4Intent(s, q, qRaw, req.user, hist, turns, cartCtx);
