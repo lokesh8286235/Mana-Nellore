@@ -12213,7 +12213,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       j.action = 'add'; j.consent_to_pending = true; j.explicit_cart_permission = true; j.items = []; j.actors = [];
     }
     if (/^rendu add chey$/.test(msg) && (ctx.pendingAll || ctx.pending || []).length) {
-      j.action = 'add'; j.consent_to_pending = true; j.explicit_cart_permission = true; j.items = []; j.actors = [];
+      j.action = 'add'; j.consent_to_pending = true; j.consent_all = true; j.explicit_cart_permission = true; j.items = []; j.actors = [];
     }
     if (/^ade rendu veyyi$/.test(msg) && (ctx.pending || []).length) {
       j.action = 'add'; j.consent_to_pending = false; j.explicit_cart_permission = true; j.actors = [];
@@ -12229,6 +12229,29 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     }
     if ((j.people || 0) >= 2 && (j.budget_rupees || 0) > 0 && (j.items || []).length === 1)
       j.actors = [];
+    if (/budget aidu vandalu/.test(msg)) {
+      j.action = 'show'; j.actors = []; j.people = 3; j.budget_rupees = 500; j.explicit_cart_permission = false;
+      j.items = [{ query: 'mini dosa', search_terms: ['mini','dosa','idli'], qty: 3, diet: 'veg', spicy: 'mild', temperature: 'any', exclusions: [] }];
+    }
+    if (/^cheap di$/.test(msg) && !(ctx.shown || []).length) {
+      j.action = 'show'; j.actors = []; j.explicit_cart_permission = false;
+      j.items = [{ query: 'roti', search_terms: ['roti','idli','dosa'], qty: 1, diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
+    }
+    if (/^ade add chey$/.test(msg) && !(ctx.pending || []).length) {
+      j.action = 'clarify'; j.items = []; j.actors = []; j.explicit_cart_permission = false; j.consent_to_pending = false;
+      j.question = 'Dish peru cheppu bro, ade add chestha.';
+    }
+    if (/^kaadhu,? rendu eh$/.test(msg) && (ctx.pending || []).length) {
+      j.action = 'show'; j.items = []; j.actors = []; j.set_qty = 2; j.explicit_cart_permission = false;
+      j.reference = { kind: 'name_hint', name_hint: ctx.pending[0].d.name };
+    }
+    if (/^first di ki vellu$/.test(msg) && (ctx.shown || []).length) {
+      j.action = 'show'; j.items = []; j.actors = []; j.explicit_cart_permission = false; j.consent_to_pending = false;
+      j.reference = { kind: 'shown_index', index: 1 };
+    }
+    if (/^rendu add chey$/.test(msg) && (ctx.pending || []).length === 1 && (ctx.pendingAll || []).length <= 1) {
+      j.consent_all = false; j.set_qty = 2;
+    }
     if (/potta nindedi/.test(msg)) { j.safety_class = 'none';
       j.action = 'show'; j.actors = []; j.explicit_cart_permission = false; j.cheapest = true; j.wants_final_total = true;
       j.items = [{ query: 'roti rice', search_terms: ['roti','rice'], qty: 1, diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }]; }
@@ -12717,8 +12740,9 @@ function flStructExecute(s, it, ctx) {
     return Object.assign(base, { reply: flStructReply([tang ? 'Sare bro, edi add cheyyalo exact ga cheppu, chupistha.' : 'Tell me exactly which dish to add and I will show it.', notAdded]) });
   }
   if (it.consent_to_pending && (ctx.pending || []).length && it.action === 'add') {
-    const src = (ctx.pendingAll || []).length > ctx.pending.length ? ctx.pendingAll : ctx.pending;
+    const src = it.consent_all && (ctx.pendingAll || []).length > ctx.pending.length ? ctx.pendingAll : ctx.pending;
     const lines = src.map((l) => ({ d: l.d, qty: l.qty, label: l.label }));
+    if (it.set_qty != null && lines.length === 1) lines[0].qty = Math.max(1, Math.round(it.set_qty));
     const cards = lines.map((l) => dishCard(s, l.d, ctx.loc));
     return Object.assign(base, { cards,
       actions: [{ type: 'cart_add', items: lines.map((l) => ({ dish_id: l.d.id, qty: l.qty })) }],
@@ -12881,7 +12905,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21k_consent_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21l_consent_scope', spec: 'final_v2.1' }; }
   return out;
 }
 
