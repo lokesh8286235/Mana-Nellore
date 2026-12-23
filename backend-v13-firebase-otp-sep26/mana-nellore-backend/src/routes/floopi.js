@@ -12160,6 +12160,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         { label: 'nanna', count: 1, query: /nanna ki veg vaddu/.test(msg) ? 'chicken biryani' : '', search_terms: /nanna ki veg vaddu/.test(msg) ? ['chicken','biryani'] : [], diet: /nanna ki veg vaddu/.test(msg) ? 'chicken' : 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
       j.explicit_cart_permission = false;
     }
+    if ((j.actors || []).length >= 2 && ['clarify','friend'].includes(j.action)) j.action = 'plan';
     for (const a of (j.actors || [])) {
       const lab = norm(a.label || '');
       if (lab && new RegExp(lab + ' ki chicken vaddu').test(msg)) { a.diet = 'veg'; a.query = ''; a.search_terms = []; }
@@ -12595,7 +12596,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21f_person_split', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21g_actors_plan', spec: 'final_v2.1' }; }
   return out;
 }
 
