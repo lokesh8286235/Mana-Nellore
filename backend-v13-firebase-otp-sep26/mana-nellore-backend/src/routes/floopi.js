@@ -8069,6 +8069,12 @@ function scheduleAsk(q) {
   // overrides; a budget amount is never a clock.
   if (/\b(party|function|birthday|get together|gettogether|guests coming|hostel friends|office lunch|family dinner|family lunch|celebration)\b/.test(t) &&
       !/\b(schedul(e|ed|ing)?|scheduel|scedule|schdule)\b/.test(t)) return null;
+  // Sister293 critical: duration/quantity/total/show asks are never schedules.
+  // Only explicit schedule word or day+clock+order verb may create one.
+  if (!/\b(schedul(e|ed|ing)?|scheduel|scedule|schdule)\b/.test(t) &&
+      (/\b(\d+\s*(minutes?|mins?|nimishalu|nimishallo)|train|quantity|qty|tagginchu|penchu|total|entha|budget|lopu|chupinchu|show|options)\b/.test(t) ||
+       /\b(okate|rendu|moodu|padakondu|quantity)\b/.test(t)) &&
+      !(/\b(tomorrow|repu)\b/.test(t) && /\b(order|pampu|send|deliver|marchu|change)\b/.test(t))) return null;
   if (/\b(pause|hold)\b/.test(t) && /\b(schedul|daily|weekly|every|repeat)\b/.test(t)) return 'pause';
   if (/\b(resume|restart|continue)\b/.test(t) && /\b(schedul|daily|weekly|every|repeat)\b/.test(t)) return 'resume';
   if (/\bcancel\b/.test(t) && (/\bschedul/.test(t) || /\b(daily|weekly|every day|repeat)\b/.test(t) || sched.parseScheduleTime(q))) return 'cancel';
