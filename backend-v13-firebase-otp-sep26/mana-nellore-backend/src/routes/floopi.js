@@ -2053,7 +2053,7 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
   const snacksOnly = /\b(snacks? only|only snacks?|snacks? matrame|just snacks?)\b/.test(text);
   const named = matchRestaurant(s, q);
   const dishWs = queryWords(q).filter((w) => menuVocab(s).has(w) &&
-    !['snack', 'snacks', 'members', 'people', 'lunch', 'dinner', 'breakfast', 'office'].includes(w) &&
+    !['snack', 'snacks', 'members', 'people', 'lunch', 'dinner', 'breakfast', 'office', 'veg', 'non', 'nonveg', 'mix', 'rendu', 'plan', 'both'].includes(w) &&
     !(named && words(named.name).includes(w)));
   const rawFood = (d) => /\b(onions?|tomatoes?|potatoes?|raw|vegetables? by)\b/i.test(d.name) ||
     /ingredient/i.test(d.category || '');
@@ -2086,7 +2086,9 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
       const bothMix=/\bveg\b/.test(text)&&/\bnon[ -]?veg\b/.test(text)&&!/veg\s+(kaadhu|kaadu|vaddu)/.test(text);
       const kids=/\b(pillalu|pillala|kids|children)\b/.test(text);
       const mild=/\b(kaaram takkuva|karam takkuva|mild|less spicy)\b/.test(text);
-      const kitchens2=[...new Set(pool.map(d=>d.restaurant_id))];
+      const kitchens2=[...new Set(pool.map(d=>d.restaurant_id))].filter(rid=>{const r=s.byId[rid]||{};
+        if(r.lat==null||r.lng==null)return true;
+        return flHaversineKm(14.4426,79.9865,Number(r.lat),Number(r.lng))<=25;});
       let bestPlan=null;
       for(const rid of kitchens2){
         let kp=pool.filter(d=>d.restaurant_id===rid&&!sideOnly(d)&&!drinkOnly(d)&&d.price_paise>=5000);
