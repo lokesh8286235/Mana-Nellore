@@ -12069,7 +12069,8 @@ const FL_TANGLISH = new Set(('emundi emundhi emunnayi dabbulu ippude unda undha 
 function flDetectLang(q) {
   const t = String(q || '');
   if (/[\u0C00-\u0C7F]/.test(t)) return 'te'; // Telugu script
-  const words = flMorphNormalize(t).toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+  const seg = (typeof flB1Seg === 'function') ? flB1Seg(t) : t;
+  const words = flMorphNormalize(seg).toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
   return words.some((w) => FL_TANGLISH.has(w) || (flLearned.has(w) && flLearned.get(w).kind === 'tanglish')) ? 'tanglish' : null;
 }
 const flDigits = (t) => String(t || '').replace(/[\u0C66-\u0C6F]/g, (d) => String(d.charCodeAt(0) - 0x0C66));
@@ -13605,7 +13606,7 @@ function flBatch1Intent(s, q, original, turns, cartCtx) {
 }
 /* Last word over every layer: a negated clear never clears, a
    negated add never adds, excluded dishes never ride as cards. */
-function flBatch1Guard(s, out, original, q) {
+function flBatch1Guard(s, out, original, q, cartCtx) {
   if (!out) return out;
   const raw = String(original || q || '');
   const o = ' ' + norm(flMorphNormalize(raw.toLowerCase())) + ' ';
@@ -13613,6 +13614,28 @@ function flBatch1Guard(s, out, original, q) {
   if (/\bclear\b[^.?!]*\b(cheyyaku|cheyaku|cheyyoddu|vaddu)\b|\b(do not|dont|never)\s+clear\b/.test(o))
     out.actions = (out.actions || []).filter((a) => a && a.type !== 'cart_clear');
 
+  /* Reply customization (Lokesh): friend tone, ask form is a
+     question, never an instruction to the customer. */
+  if (out.reply) out.reply = String(out.reply)
+    .replace(/Cart lo add cheyyandi\?/g, 'Cart lo add cheyyana?')
+    .replace(/add cheyyandi\?/gi, 'add cheyyana?');
+  /* Negated add + remove, last word over every layer: the reply
+     and the cart action both say remove, never add. */
+  const segEarly = ' ' + norm(flMorphNormalize(flB1Seg(raw))) + ' ';
+  if (/\badd\s+(cheyyaku|cheyaku|cheyyoddu)\b/.test(segEarly) &&
+      /\b(teseyi|teseyyi|teeseyi|remove)\b/.test(segEarly) && (cartCtx || []).length) {
+    const cart = flB1Cart(s, cartCtx);
+    let mentions = [];
+    try { mentions = flNegParse(s, raw).mentions.map((x) => x.phrase); } catch (e) {}
+    const list = cart.filter((x) => mentions.some((ph) => flB1Match(ph, x.dish)));
+    if (list.length) {
+      out.reply = 'Sare, ' + list.map((x) => x.dish.name).join(', ') +
+        ' add cheyyanu. Cart lo unna ' + list.map((x) => x.dish.name).join(', ') + ' tesesanu.';
+      out.cards = list.map((x) => dishCard(s, x.dish));
+      out.actions = [{ type: 'cart_remove', dish_ids: list.map((x) => x.dish.id) }];
+      return out;
+    }
+  }
   /* Ingredient words never cart-add alone, and she may claim
      added only when a cart action truly changed the cart. */
   const segO = ' ' + norm(flMorphNormalize(flB1Seg(raw))) + ' ';
@@ -14003,7 +14026,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   flCheapestGuard(s, out, qRaw, q);
   flBudgetGuard(s, out, qRaw, q);
   flRetractGuard(s, out, qRaw, q);
-  flBatch1Guard(s, out, qRaw, q);
+  flBatch1Guard(s, out, qRaw, q, cartCtx);
   /* See-all hygiene over both brains: the search query is dish words
      only; near/budget/veg travel as filters, never as literal text. */
   if ((out.cards || []).some((c) => c && c.type === 'dish')) {
@@ -14045,7 +14068,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   flCheapestGuard(s, out, qRaw, q);
   flBudgetGuard(s, out, qRaw, q);
   flRetractGuard(s, out, qRaw, q);
-  flBatch1Guard(s, out, qRaw, q);
+  flBatch1Guard(s, out, qRaw, q, cartCtx);
   { const adds = (out.actions || []).filter((a) => a && (a.type === 'cart_add' || a.type === 'cart_set'))
       .flatMap((a) => a.items || []).map((i) => String(i.dish_id));
     if (adds.length) { // the cards under "ready" are the food that is ready, nothing else
