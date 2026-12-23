@@ -1042,6 +1042,7 @@ function flExplicitCartIntent(original, translated, turns) {
       /\b(okati|oka|one|1|adi|ide|that|this)\b/.test(o)) return true;
   if (/\b(tagginchu|tagginchandi|penchu|penchandi|reduce|decrease|increase)\b/.test(o)) return true;
   if (/\b(okati|oka|one)\s+chaalu\b/.test(o)) return true;
+  if (/\b(inko|inkoti|inkokati|one more)\b[^.?!]*\b(kalupu|kalapandi)\b/.test(o)) return true; /* repair J27: kalupu is explicit cart quantity, guard must not strip cart_set */
   if (/\bcartlo\b/.test(o) && /\b(veyyi|veyi|add|pettu)\b/.test(o)) return true;
   if (/\bquantity\b[^.?!]*\b(marchu|marchali|cheyyi|chey|set|change)\b/.test(o) ||
       /\bquantity\s+(oka|rendu|moodu|nalugu|aidu|\d{1,2})\b/.test(o)) return true;
