@@ -1280,6 +1280,7 @@ function flQualityPool(s, kind, veg) {
    never a cold item and a roti is never a drink. Wrong cards are
    replaced by the real quality pool, or none is said honestly. */
 function flQualityGuard(s, out, original, translated) {
+  if (out && (out.actions||[]).some((a)=>a&&(a.type==='cart_set'||a.type==='cart_remove'||a.type==='cart_clear'))) return out; /* cart state action stands, no substitute add */
   if (!out) return out;
   if (/^Ardham ayindi, (challaga|vediga|kaaram|sweet)/.test(String(out.reply || ''))) return out;
   if (/\bkakunda\b/.test(String(original || '').toLowerCase()) &&
@@ -1439,6 +1440,7 @@ function flFamilyPool(s, ask) {
     a.name.localeCompare(b.name));
 }
 function flCheapestGuard(s, out, original, translated) {
+  if (out && (out.actions||[]).some((a)=>a&&(a.type==='cart_set'||a.type==='cart_remove'||a.type==='cart_clear'))) return out; /* cart state action stands, no substitute add */
   if (/\bperiginda\b/.test(String(original || '').toLowerCase())) return out;
   if (!out) return out;
   const ask = flCheapestAsk(original, translated);
@@ -2282,6 +2284,7 @@ function flSpicyAsk(original, translated) {
    honestly that none is listed and offers a kitchen note. A dish
    the customer named herself is never touched. */
 function flSpicyGuard(s, out, original, translated) {
+  if (out && (out.actions||[]).some((a)=>a&&(a.type==='cart_set'||a.type==='cart_remove'||a.type==='cart_clear'))) return out; /* cart state action stands, no substitute add */
   if (!out || !flSpicyAsk(original, translated)) return out;
   if (/\b(kaaram|karam|spicy)\s+(leni|lekunda|vaddu|kaadu)\b/.test(flMorphNormalize(String(original || '').toLowerCase())) &&
       !/\b(kaaram|karam|spicy)\s+(kavali|undali)\b/.test(flMorphNormalize(String(original || '').toLowerCase()))) return out;
