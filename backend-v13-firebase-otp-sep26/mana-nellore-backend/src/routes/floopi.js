@@ -602,6 +602,8 @@ function flExplicitCartIntent(original, translated, turns) {
   // Negation with a positive replacement ("biryani veyyaku, roti
   // veyyi", "anni vaddu okati matrame veyyi") is explicit for the
   // replacement half only.
+  if (/(వేయి|పెట్టు|యాడ్)/.test(raw) && !/(వద్దు|ఒద్దు|చేయకు|పెట్టకు|వేయకు)/.test(raw.split(',').slice(1).join(',')))
+    return true;
   if (/\b(veyyaku|veyaku|pettaku|vaddu|do not put|dont add)\b/.test(o) &&
       /,|okati matrame|only one/.test(o + raw) &&
       /\b(veyyi|pettu|add|put)\b/.test(o.split(',').slice(1).join(',') || o))
@@ -813,7 +815,9 @@ function flQualityKind(original, translated) {
   if (coldAsk && !coldNegated && !coldComplaint && !coldWeather) return 'cold';
   if (/\b(tagali|tagalani|tagadaniki|tagali ani|daham|thirsty|drink kavali|drinks kavali|something to drink|want to drink)\b/.test(both) ||
       /తాగాలి|తాగాలని|తాగడానికి|దాహం/.test(raw)) return 'drinks';
-  if (/\b(teepiga|teepi|sweet ga|sweet kavali|sweet tinnali|sweet tinnalani|something sweet|want sweet|feel like sweet|sweet something|sweet show|sweet chupinchu)\b/.test(both) || /తీపి/.test(raw)) return 'sweet';
+  const sweetNegated = /\b(sweet|teepi|teepiga|sugar)\b[^.?!]{0,20}\b(vaddu|vaddhu|kaadu|kaadhu|lekunda|ledu|not|no)\b/.test(both) ||
+    /\b(sugar lekunda|no sugar|without sugar)\b/.test(both) || /(తీపి|స్వీట్)[^.?!]{0,16}(వద్దు|కాదు|లేకుండా)/.test(raw);
+  if (!sweetNegated && (/\b(teepiga|teepi|sweet ga|sweet kavali|sweet tinnali|sweet tinnalani|something sweet|want sweet|feel like sweet|sweet something|sweet show|sweet chupinchu)\b/.test(both) || /తీపి/.test(raw))) return 'sweet';
   if (/\b(not heavy|heavy vaddu|heavy kaadhu|nothing heavy)\b/.test(both)) return 'light';
   if (/\b(pulupu|pulupu ga|sour|tangy)\b/.test(both) || /పులుపు/.test(raw)) return 'sour';
   if (/\b(crispy|crunchy|karakara)\b/.test(both)) return 'crispy';
@@ -1000,6 +1004,7 @@ function flCheapestGuard(s, out, original, translated) {
   if (!out) return out;
   const ask = flCheapestAsk(original, translated);
   if (!ask) return out;
+  if (/^(Compare chesthanu|Total chepthanu)/.test(String(out.reply || ''))) return out;
   if (/\b(ade kitchen|same kitchen|ade restaurant)\b/.test(
       flMorphNormalize(String(original || '').toLowerCase()))) return out;
   const both = ' ' + norm(translated || '') + ' ' + String(original || '').toLowerCase() + ' ';
@@ -1496,7 +1501,8 @@ function flPeopleBudgetParse(q, original) {
     iddaru: 2, mugguru: 3, naluguru: 4, aiduguru: 5, aaruguru: 6, eduguru: 7 };
   const pm = text.match(/\b(\d{1,3}|two|three|four|five|six|seven|eight|nine|ten|padi)\s*(people|persons|members|member|mandiki|mandi|friends|guests|vallu|pillalu|children|kids)\b/) ||
     text.match(/\b(iddaru|mugguru|naluguru|aiduguru|aaruguru|eduguru)\b/) ||
-    raw.match(/(\d{1,3})\s*(?:మంది|మెంబర్స్|మెంబర్లు|మెంబర్|జనం)/);
+    raw.match(/(\d{1,3})\s*(?:మంది|మందికి|మెంబర్స్|మెంబర్లు|మెంబర్|జనం)/) ||
+    (() => { const m2 = raw.match(/(ఇద్దరు|ముగ్గురు|నలుగురు|ఐదుగురు|ఆరుగురు|ఏడుగురు|ఎనిమిది|తొమ్మిది|పది|పదిమంది)\s*(?:మంది|మందికి)?/); return m2 ? [m2[0], String({ 'ఇద్దరు':2,'ముగ్గురు':3,'నలుగురు':4,'ఐదుగురు':5,'ఆరుగురు':6,'ఏడుగురు':7,'ఎనిమిది':8,'తొమ్మిది':9,'పది':10,'పదిమంది':10 }[m2[1]])] : null; })();
   let people = pm ? (numWord[pm[1]] || Number(pm[1])) : null;
   if (!people) {
     /* Named family is a headcount: amma + nanna + nenu is three. */
@@ -1508,6 +1514,7 @@ function flPeopleBudgetParse(q, original) {
   }
   if (!people || people < 2 || people > 200) return null;
   let cap = priceCap(q) || priceCap(original);
+  if (cap && cap < 1000) cap = null;
   if (!cap) {
     const m = text.match(/\b(\d{2,6})\s*(lopu|lope|budget|rupees|rupayalu|rupayalaki)\b/) ||
       text.match(/\bbudget[^0-9₹]*₹?\s*(\d{2,6})\b/) ||
@@ -1519,8 +1526,9 @@ function flPeopleBudgetParse(q, original) {
       // "oka thousand lo" / "veyyi lopu" beside people is the budget
       // (Lokesh: "10 members friends unnaru, thousand lo order" was
       // searched as a dish called members). Bare veyyi stays put.
-      (() => { const t = text.match(/\b(rendu|moodu|nalugu|naalugu|aidu|two|three|four|five|oka|one)?\s*(thousand|veyyi|veyi)\s*(?:rupees|rupayalu)?\s*(lo|lopu|lope|ki|ku|within|under)?\b/);
-        return t && (t[3] || t[1]) ? [t[0], String((({rendu:2,moodu:3,nalugu:4,naalugu:4,aidu:5,two:2,three:3,four:4,five:5})[t[1]] || 1) * 1000)] : null; })() ||
+      (() => { const t = text.match(/\b(rendu|moodu|nalugu|naalugu|aidu|two|three|four|five|oka|one|\d)\s*(thousand|veyyi|veyi|velu|vela|velaki)\s*(?:rupees|rupayalu)?\s*(lo|lopu|lope|ki|ku|within|under)?\b/) ||
+          text.match(/\b()(thousand|veyyi|veyi|velu|vela|velaki)\s*(?:rupees|rupayalu)?\s*(lo|lopu|lope|ki|ku|within|under)\b/);
+        return t && (t[3] || t[1]) ? [t[0], String((({rendu:2,moodu:3,nalugu:4,naalugu:4,aidu:5,two:2,three:3,four:4,five:5})[t[1]] || Number(t[1]) || 1) * 1000)] : null; })() ||
       raw.match(/(\d{2,6})\s*(?:రూపాయలకి|రూపాయలు)?\s*(?:కి|కు|లోపు)(?=\s|$)/);
     if (m) cap = Number(m[1]) * 100;
   }
@@ -1545,6 +1553,19 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
       !/\b(em vast|what will|what can|plan|food|eat|snacks?|meal|dinner|lunch|breakfast|party|function)\b/.test(text))
     return null;
   if (!cap) {
+    if (/\b(party|function|birthday|celebration|guests coming)\b|పార్టీ|పుట్టినరోజు/.test(text)) {
+      const tang = /\b(mandi|mandiki|party ki|cheppu|gurtundi)\b/.test(text) || /[\u0C00-\u0C7F]/.test(String(original || ''));
+      const whenKnown = /\b(tomorrow|today|tonight|repu|ivvala|raatri|udayam|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/.test(text);
+      const vegKnown = vegOf(q) != null || /\brendu\b/.test(text);
+      const asks = [];
+      asks.push(tang ? 'budget entha' : 'what is your budget');
+      if (!vegKnown) asks.push(tang ? 'veg na non veg na rendu na' : 'veg, non veg, or both');
+      if (!whenKnown) asks.push(tang ? 'eppudu' : 'when is it');
+      return reply((tang ? people + ' mandi gurtundi. ' : 'Got it, ' + people + ' people. ') +
+        asks.join(', ') + '? ' + (tang ? 'One line lo cheppu, exact total tho plan chesthanu. Nothing is added yet.'
+          : 'Tell me in one line and I will plan it with the exact total. Nothing is added yet.'),
+        { suggestions: ['Budget 2000, veg, tomorrow 7 PM', 'Budget 1000, both, tonight'] });
+    }
     const cheapAsk = /\b(hostel|takkuva|cheap|budget|dabbulu)\b/.test(text);
     const mains0 = s.dishes.filter((d) => openNow(s.byId[d.restaurant_id]) && d.price_paise >= 5000 &&
       !/water|lassi|cool drink|buttermilk|coffee|tea|gulab|jamun|sweet|dessert/i.test(d.name + ' ' + (d.category || '')))
@@ -1584,6 +1605,8 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
   const eventAsk = /\b(party|function|birthday|celebration|guests coming|family dinner|family lunch)\b/.test(text);
   if (mealFits && !snacksOnly) {
     // Feasible: party planner / near-me keep their richer asks.
+    // (Deep birthday moment yields when people+budget are known, so
+    // the train party planner plans instead of re-asking.)
     if (eventAsk || flNearAsk(q, original)) return null;
     const count = Math.min(10, Math.max(3, people));
     const plan = flShowManyIntent(s, people + ' people under ' + Math.round(cap / 100) +
@@ -1774,8 +1797,9 @@ function flSpicyAsk(original, translated) {
   const raw = String(original || '');
   const both = ' ' + norm(translated || '') + ' ' + raw.toLowerCase() + ' ';
   if (!(/\b(spicy|kaaram|karam)\b/.test(both) || /కారం/.test(raw))) return false;
-  if (/\b(less spicy|not spicy|no spicy|spicy vaddu|kaaram vaddu|kaaram takkuva|karam takkuva|kaaram lekunda|karam lekunda|kaaram ledu|spicy lekunda|mild)\b/.test(both) ||
-      /\b(spicy|kaaram|karam)\b[^.?!]{0,24}\b(vaddu|vaddhu|oddhu|do not want|not want|takkuva|lekunda|ledu)\b/.test(both) ||
+  if (/\bkaram dosa\b/.test(both) && /\b(tappa|except|vaddu|kaadu)\b/.test(both)) return false;
+  if (/\b(less spicy|not spicy|no spicy|spicy vaddu|spicy kaadu|spicy kaadhu|kaaram vaddu|kaaram kaadu|kaaram takkuva|karam takkuva|kaaram lekunda|karam lekunda|kaaram ledu|spicy lekunda|mild)\b/.test(both) ||
+      /\b(spicy|kaaram|karam)\b[^.?!]{0,24}\b(vaddu|vaddhu|oddhu|kaadu|kaadhu|kadu|do not want|not want|takkuva|lekunda|ledu)\b/.test(both) ||
       /కారం[^.?!]{0,16}(వద్దు|తక్కువ|లేకుండా)/.test(raw)) return false;
   if (/\b(which|edi|renditilo)\b[^.?!]*\b(spicier|spicy ekkuva|kaaram ekkuva)\b/.test(both)) return false;
   /* "adi spicy a" asks ABOUT the shown dish, it is not a craving:
@@ -2145,7 +2169,8 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
   if (teach && !/^(what|why|how)\b/i.test(raw.trim()) && !/\?\s*$/.test(raw.trim()) &&
       teach[1].trim().split(/\s+/).length <= 4 && teach[2].trim().split(/\s+/).length <= 6 &&
       !/\b(chupinchu|show|kavali|tinali|ishtam|kabatti|kani|bagoledu|cheppu|options)\b/i.test(teach[2]) &&
-      !/\b(enti|english lo|what|meaning)\b/i.test(teach[2])) {
+      !/\b(enti|ela|explain|cheppu|english lo|what|meaning|how)\b/i.test(teach[2]) &&
+      !/\b(cheyyali|cheyali|kavali|chupinchu)\b/i.test(teach[1])) {
     const lhs = teach[1].trim(), rhs = teach[2].trim().replace(/[.!]+$/, '');
     const negDish = flNegParse(s, lhs + ' ' + rhs).excluded;
     return reply('Got it — ' + lhs + ' means ' + rhs + '. I understood you' +
@@ -2276,6 +2301,8 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
         list = list.filter((d) => !excluded.some((ph) => flNegMatchesDish(ph, d) &&
           !norm(flTePrepare(clean)).includes(norm(d.name))));
         if (/\bveg matrame\b/.test(sent) || /\bveg\b/.test(norm(flTePrepare(clean)))) list = list.filter((d) => d.veg);
+        if (/\b(sweet|sugar)\b[^.?!]{0,20}\b(lekunda|vaddu|kaadu)\b/.test(sent)) list = list.filter((d) => !flSweetDish(d));
+        if (/\b(spicy|kaaram|karam)\b[^.?!]{0,20}\b(lekunda|vaddu|kaadu)\b/.test(sent)) list = list.filter((d) => !flSpicyDish(d));
         const cap = priceCap(q) || priceCap(raw);
         if (cap) list = list.filter((d) => d.price_paise <= cap);
         const r = showReply(list, 'Ardham ayindi, friend.');
@@ -2310,7 +2337,8 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
   if (/\b(vaddu|vaddhu|oddhu|veyyaku|veyaku|pettaku|kaadu|kaadhu)\b|వద్దు|కాదు/.test(flMorphNormalize(raw.toLowerCase())) && raw.includes(',')) {
     const tail = raw.split(',').slice(1).join(',');
     const tailPrep = flTePrepare(tail);
-    if (/\b(add|pettu|put|veyyi)\b/.test(tailPrep.toLowerCase()) &&
+    if (!/\banni\b[^.?!]*\b(vaddu|kaadu)\b/.test(o) &&
+        /\b(add|pettu|put|veyyi)\b/.test(tailPrep.toLowerCase()) &&
         !/\b(veyyaku|veyaku|pettaku|do not put|dont add)\b/.test(tailPrep.toLowerCase())) {
       const clean = tailPrep.replace(/\b(add|cart|lo|pettu|put|veyyi|cheyyi|do)\b/gi, ' ').trim();
       const dish = bestDishes(s, clean, {})[0] ||
@@ -2348,7 +2376,8 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
     if (ing && !hasReplacement && !flQuoteAsk(raw, q)) {
       const word = ing[1].length > 3 && /onion|garlic|peanut|egg|milk|curd|oil|salt|sugar/.test(ing[1]) ? ing[1] : ing[2];
       const list = s.dishes.filter((d) => openNow(s.byId[d.restaurant_id]) && d.veg && d.price_paise >= 5000 &&
-        !new RegExp(word, 'i').test(d.name) && !flRawOrGeneric(d))
+        !new RegExp(word, 'i').test(d.name) && !flRawOrGeneric(d) &&
+        !(word === 'sugar' && flSweetDish(d)) && !flSpicyDish(d))
         .sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0)).slice(0, 3);
       return reply('Ardham ayindi — ' + word + ' vaddu, mee food lo veyyakudadhu. Order chesinappudu kitchen note lo "' +
         word + ' lekunda" ani pedathanu, kitchen chustundi; nenu guarantee ivvalenu. Ivigo options. Nothing is added yet. Cart lo add cheyyana?',
@@ -2373,20 +2402,28 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
     const repl = (o + ' ' + n).match(/\b(?:kaadu|kaadhu|kadu|vaddu|vaddhu|no|not)\b[, ]+(.+?)\s+(?:chupinchu|chupinchandi|show)\b/) ||
       String(raw).match(/(?:వద్దు|కాదు)[, ]+(.+?)\s+(?:చూపించు|చూపించండి)/);
     if (repl) {
-      const commaSeg = raw.includes(',') ? raw.split(',').slice(1).join(',')
+      const commaSeg = raw.includes(',') ? raw.split(',').pop()
         .replace(/^\s*(show|chupinchu|chupinchandi)\s+/i, '')
-        .replace(/\s+(show|chupinchu|chupinchandi)\s*$/i, '').trim() : '';
-      let want = flTePrepare(commaSeg || repl[1]).replace(/\b(di|dhi|one|that|this|adi|ide)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+        .replace(/\s+(show|chupinchu|chupinchandi|చూపించు|చూపించండి)\s*$/i, '').trim() : '';
+      let want = flTePrepare(commaSeg || repl[1])
+        .replace(/\b(di|dhi|one|that|this|adi|ide|show|chupinchu|chupinchandi|emaina|edaina)\b/gi, ' ')
+        .replace(/చూపించు|చూపించండి/g, ' ').replace(/\s+/g, ' ').trim();
       const vegWant = /\bveg\b/.test(want) && !/\bnon\b/.test(want);
       want = want.replace(/\bnon veg\b/g, ' ').replace(/\bveg\b/g, ' ').trim();
-      const head = raw.split(',')[0].split(/\b(kaadu|kaadhu|vaddu|vaddhu|no|not)\b/)[0];
-      const excludedPhrases = flNegParse(s, head).mentions.map((m) => m.phrase);
-      const generic = !want || /\b(inkoti|another|other|light|something|edaina|emaina|some|one more|more)\b/.test(want);
+      const excludedPhrases = flNegParse(s, raw).excluded.map((m) => m.phrase);
+      const generic = !want || /\b(inkoti|another|other|light|something|edaina|emaina|some|one more|more|madhyalo|madhyalo)\b/.test(want) ||
+        /\b(spicy|kaaram|sweet)\b[^.?!]*\b(kaadu|vaddu)\b/.test(o);
       let list = [];
       if (generic) {
         const light = /\blight\b/.test(want);
         list = s.dishes.filter((d) => openNow(s.byId[d.restaurant_id]) && !flRawOrGeneric(d) &&
           (!vegWant || d.veg) &&
+          !(excludedPhrases.includes('veg') && d.veg) &&
+          !(excludedPhrases.includes('non veg') && !d.veg) &&
+          !(excludedPhrases.some((ph) => /spicy|kaaram|karam/.test(ph)) && flSpicyDish(d)) &&
+          !(excludedPhrases.some((ph) => /sweet/.test(ph)) && flSweetDish(d)) &&
+          !(/\b(spicy|kaaram|karam)\b[^.?!]{0,20}\b(kaadu|vaddu|lekunda)\b/.test(o) && flSpicyDish(d)) &&
+          !(/\b(sweet|sugar)\b[^.?!]{0,20}\b(kaadu|vaddu|lekunda)\b/.test(o) && flSweetDish(d)) &&
           !excludedPhrases.some((ph) => flNegMatchesDish(ph, d)) &&
           !(lastDishes.length && d.id === lastDishes[0].id) &&
           (!light || (d.veg && !/biryani|fried rice|65|kebab/i.test(d.name))))
@@ -2410,6 +2447,21 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
             ? 'Shall I add it to your cart?' : 'Cart lo add cheyyana?'),
           { cards: list.slice(0, 4).map((d) => dishCard(s, d)), suggestions: ['Add the first one', 'Cheaper'] });
     }
+  }
+  if (/\banni\b[^.?!]*\b(vaddu|kaadu|kaadhu)\b/.test(o) &&
+      /\b(okkati|okati|one)\b[^.?!]*\b(matrame|only)\b/.test(o) &&
+      /\b(veyyi|pettu|add)\b/.test(o) && lastDishes.length) {
+    const live = lastDishes.filter((d) => openNow(s.byId[d.restaurant_id]));
+    if (live.length === 1)
+      return reply('Sare, okkati matrame. Added to your cart: 1 × ' + live[0].name + ' from ' + kitchen(live[0]) +
+        ' at ' + rs(live[0].price_paise) + '. Nothing is ordered yet.',
+        { cards: [dishCard(s, live[0])], actions: [{ type: 'cart_add', items: [{ dish_id: live[0].id, qty: 1 }] }] });
+    if (live.length > 1)
+      return reply('Sare, anni vaddu, okkati matrame. Ee ' + live.length + ' lo edi veyyali? ' +
+        live.map((d) => d.name + ' (' + rs(d.price_paise) + ')').join(', or ') + '? Nothing is added yet.',
+        { cards: live.map((d) => dishCard(s, d)),
+          actions: [{ type: 'cart_choose', qty: 1, note: '', mode: 'add', dish_ids: live.map((d) => d.id) }],
+          suggestions: ['First one', 'Second one'] });
   }
   /* Bare yes / no: consent has a scope, or it is a question. */
   const bareYes = /^(yes|yeah|yep|yup|sure|ok|okay|fine|avunu|haan|ha|sare|sari|correct|do it|go ahead)$/.test(n) ||
@@ -2506,18 +2558,20 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
   /* Ordinal correction: "not second one, add first one",
      "adi kaadhu rendavadi add cheyyi" — scope over shown cards. */
   {
-    const ORD = { first: 0, modatidi: 0, modati: 0, second: 1, rendavadi: 1, rendava: 1,
-      third: 2, moodavadi: 2, fourth: 3, nalugavadi: 3, fifth: 4, sixth: 5 };
+    const ORD = { first: 0, modatidi: 0, modati: 0, modadidi: 0, second: 1, rendavadi: 1, rendava: 1, rendodi: 1, rendadi: 1,
+      third: 2, moodavadi: 2, moododi: 2, fourth: 3, nalugavadi: 3, nalugodi: 3, fifth: 4, aidodi: 4, sixth: 5 };
     const toks2 = (o + ' ' + n).split(' ').filter(Boolean);
     const ordHits = [];
     toks2.forEach((w, i) => {
       if (ORD[w] == null && w !== 'last' && w !== 'chivari') return;
       const idx = (w === 'last' || w === 'chivari') ? lastDishes.length - 1 : ORD[w];
-      const around = toks2.slice(Math.max(0, i - 3), i + 4);
-      const neg = around.some((x) => ['no', 'not', 'kaadhu', 'kaadu', 'kadu', 'vaddu', 'vaddhu', 'oddhu'].includes(x)) &&
-        !around.some((x) => ['add', 'pettu', 'veyyi'].includes(x) && toks2.indexOf(x) > i);
-      const add = around.some((x) => ['add', 'pettu', 'veyyi', 'cheyyi'].includes(x));
-      ordHits.push({ idx, neg: neg && !add, add });
+      const nextOrd = toks2.findIndex((x, xi) => xi > i && (ORD[x] != null || x === 'last' || x === 'chivari'));
+      const seg = toks2.slice(i + 1, nextOrd === -1 ? Math.min(toks2.length, i + 5) : nextOrd);
+      const before = toks2.slice(Math.max(0, i - 2), i);
+      const neg = seg.slice(0, 2).some((x) => ['kaadhu', 'kaadu', 'kadu', 'vaddu', 'vaddhu', 'oddhu'].includes(x)) ||
+        before.some((x) => ['no', 'not'].includes(x));
+      const add = !neg && seg.some((x) => ['add', 'pettu', 'veyyi', 'cheyyi'].includes(x));
+      ordHits.push({ idx, neg, add });
     });
     const ordAdd = ordHits.find((x) => x.add && !x.neg && lastDishes[x.idx]);
     const ordNeg = ordHits.filter((x) => x.neg && lastDishes[x.idx]);
@@ -2781,7 +2835,7 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
    ride back in on a card or a cart action, whatever the brain said. */
 function flNegationGuard(s, out, original, translated) {
   if (!out) return out;
-  if (/^(Ardham ayindi, friend|Showing only|Sare, only|Rendu chupisthanu|Sare, .*vere kitchen|Ardham ayindi, amma ki)/.test(String(out.reply || '')) || /price ₹\d+ at/.test(String(out.reply || ''))) return out;
+  if (/^(Ardham ayindi, friend|Showing only|Sare, only|Rendu chupisthanu|Sare, .*vere kitchen|Ardham ayindi, amma ki|Compare chesthanu|Total chepthanu|Ardham ayindi\. Ivigo options|Ardham ayindi, ivvala|Final ga ade|Ardham ayindi, quantity marchesthanu|Sare, adi tappa|Ardham ayindi, adi kaadu, ide)/.test(String(out.reply || '')) || /price ₹\d+ at/.test(String(out.reply || ''))) return out;
   if (/^showing only/i.test(String(out.reply || ''))) return out;
   const bothGuard = norm(translated || '') + ' ' + flMorphNormalize(String(original || '').toLowerCase());
   if (/\b(better|edi)\b/.test(bothGuard) && /\b(or|na|leda|vs|versus)\b/.test(bothGuard) &&
@@ -2805,11 +2859,12 @@ function flNegationGuard(s, out, original, translated) {
     const replM = rawLow.match(/\b(?:kaadu|kaadhu|vaddu|vaddhu)\b[, ]+(.+?)\s+(?:chupinchu|show|veyyi|pettu|add)\b/);
     const seg = rawLow.includes(',') ? rawLow.split(',').slice(1).join(',')
       : (replM ? replM[1] + ' chupinchu' : '');
-    if (seg && /\b(veyyi|pettu|add|put|chupinchu|show|tappa|thappa|except|vaddu|lekunda)\b/.test(seg)) {
+    if (seg && (/\b(veyyi|pettu|add|put|chupinchu|show|tappa|thappa|except|vaddu|lekunda)\b/.test(seg) || /చూపించు|వేయి|పెట్టు/.test(seg))) {
       const head = rawLow.slice(0, rawLow.length - seg.length);
+      const segPrep = norm(flTePrepare(seg)), headPrep = norm(flTePrepare(head));
       ex = ex.filter((x) => {
         const ph = norm(x.phrase);
-        if (seg.includes(ph) && !head.includes(ph)) return false;
+        if ((seg.includes(ph) || segPrep.includes(ph)) && !head.includes(ph) && !headPrep.includes(ph)) return false;
         const longer = (s.dishes || []).some((d) => {
           const nm = norm(d.name);
           return nm.length > ph.length && nm.endsWith(' ' + ph) && seg.includes(nm);
@@ -3317,19 +3372,32 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   const prevAsked = /how many people|entha mandi/i.test(histText) && /budget/i.test(histText);
   const curText = (q + ' ' + raw).toLowerCase();
   const bareAnswer = !eventWords.test(n) && /\b(\d+\s*(people|mandi|members|guests)|budget|veg|non veg|\d{3,6}\s*(lopu|budget)?|repu|tomorrow|tonight)\b/.test(n);
-  const allText = (bareAnswer && prevAsked
-    ? (hist || []).filter((h) => h.role === 'user').slice(-6).map((h) => String(h.text || '')).join(' ') + ' ' + q + ' ' + raw
-    : curText).toLowerCase();
+  const userHistParty = (hist || []).filter((h) => h.role === 'user').slice(-6)
+    .map((h) => flTePrepare(String(h.text || ''))).join(' ');
+  const partyFollow = eventWords.test(curText) &&
+    !/\b(pillala|kids|children|amma|nanna|office|hostel|birthday|function|celebration|get together)\b/.test(curText) &&
+    /\b(party|guests|mandi|people|members|friends)\b/.test(userHistParty.toLowerCase() + ' ' + histText.toLowerCase());
+  const allText = ((bareAnswer && prevAsked) || partyFollow
+    ? userHistParty + ' ' + q + ' ' + raw
+    : curText).toLowerCase()
+    .replace(/పది\s*మందికి/g, '10 mandiki').replace(/పదిమంది/g, '10 mandi')
+    .replace(/పది\s*మంది/g, '10 mandi').replace(/ఇద్దరు/g, '2 mandi')
+    .replace(/ముగ్గురు/g, '3 mandi').replace(/నలుగురు/g, '4 mandi')
+    .replace(/ఐదుగురు/g, '5 mandi').replace(/ఆరుగురు/g, '6 mandi')
+    .replace(/మందికి/g, 'mandiki').replace(/మంది/g, 'mandi')
+    .replace(/పార్టీ/g, 'party').replace(/రేపు/g, 'repu')
+    .replace(/రాత్రి/g, 'raatri').replace(/బడ్జెట్/g, 'budget')
+    .replace(/వెజ్/g, 'veg');
   const hostelGroup = /\bhostel\b/.test(curText) &&
     /(\d+\s*(mandi|people|members|friends)|em order|what should we order|order cheyyali)/.test(curText);
   if (eventWords.test(n) || eventWords.test(raw.toLowerCase()) || hostelGroup || bareAnswer && prevAsked && eventWords.test(histText.toLowerCase())) {
-    const peopleM = allText.match(/\b(\d{1,3})\s*(people|persons|members|mandi|friends|guests|vallu)\b/);
+    const peopleM = allText.match(/\b(\d{1,3})\s*(people|persons|members|mandiki|mandi|friends|guests|vallu)\b/);
     const people = peopleM ? Number(peopleM[1]) : null;
     // "oka 1000 ki" = around 1000 rupees: amount beside ki/rupees, a
     // rupee sign, or thousand words is the budget even before people
     // are known. A bare 3-6 digit amount in a party ask is money,
     // never a clock (clocks are 1-12) and never a dish.
-    const thousandM = allText.match(/\b(rendu|moodu|nalugu|naalugu|aidu|two|three|four|five)?\s*(?:thousand|veyyi|veyi)\b/) ||
+    const thousandM = allText.match(/\b(rendu|moodu|nalugu|naalugu|aidu|two|three|four|five)?\s*(?:thousand|veyyi|veyi|velu|vela|velaki)\b/) ||
       allText.match(/(రెండు|మూడు|నాలుగు|ఐదు)?\s*(?:వెయ్యి|వేలు)/);
     const capM = allText.match(/\b(?:budget|under|within|lopu)\D{0,12}(\d{3,6})\b/) ||
       allText.match(/₹\s*(\d{3,6})\b/) ||
@@ -3347,6 +3415,18 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
     if (people && budget && /\b(okkokkariki|okkokkari|per person|per head|each person|per member|each)\b/.test(allText))
       budget = budget * people; // per head is never the whole budget
     if (!people || !budget) {
+      if (people) {
+        const tang = /\b(mandi|mandiki|party ki|cheppu|gurtundi|em order|undi|plan chey)\b/.test(allText + ' ' + raw.toLowerCase()) || /[\u0C00-\u0C7F]/.test(raw);
+        const asks = [];
+        if (!budget) asks.push(tang ? 'budget entha' : 'what is your budget');
+        if (veg == null) asks.push(tang ? 'veg na non veg na rendu na' : 'veg, non veg, or both');
+        if (!whenM) asks.push(tang ? 'eppudu' : 'when is it');
+        return reply((tang ? people + ' mandi gurtundi. ' : 'Got it, ' + people + ' people. ') +
+          (budget ? 'Budget ' + rs(budget * 100) + ' noted. ' : '') + asks.join(', ') + '? ' +
+          (tang ? 'One line lo cheppu, exact total tho plan chesthanu.'
+            : 'Tell me in one line and I will plan it with the exact total.'),
+          { suggestions: ['Budget 2000, veg, tomorrow 7 PM', 'Budget 1000, both, tonight'] });
+      }
       const missing = [];
       if (!people) missing.push('How many people?');
       if (!budget) missing.push('What is your budget?');
@@ -3715,6 +3795,556 @@ function addressConfirm(rows, full, wantUpdate) {
 }
 
 // Returns a reply, or null when this is not an account ask at all.
+/* Fresh deep audit corners (2026-12-22): account/fact/quality asks
+   that late layers hijacked into dish searches. Narrow triggers,
+   code-owned, only Floop. Runs after correction, before negation,
+   so "compare chey kani cart lo veyyoddu" and "sweet vaddu" keep
+   their meaning. Every write is a confirm card, never done here. */
+async function flCornerIntent(s, q, original, user, hist, turns, cartCtx, loc) {
+  const raw = String(original || q || '');
+  const prep = flTePrepare(raw);
+  const both = ' ' + norm(q) + ' ' + norm(prep) + ' ' + flMorphNormalize(raw.toLowerCase()) + ' ' + raw.toLowerCase() + ' ';
+  const signedIn = !!(user && user.role === 'customer');
+  const last = (turns || [])[(turns || []).length - 1] || null;
+  const shown = last ? (last.dishes || []) : [];
+  const kitchen = (d) => (s.byId[d.restaurant_id] || {}).name || '';
+  const openD = (d) => openNow(s.byId[d.restaurant_id]);
+  const showCards = (list, lead, extra) => {
+    const seen = new Set();
+    const live = (list || []).filter((d) => d && openD(d) && !seen.has(d.id) && seen.add(d.id)).slice(0, 3);
+    if (!live.length) return null;
+    return reply(lead + ' Ivigo options: ' + live.map((d) => d.name + ' ' + rs(d.price_paise) + ' at ' + kitchen(d)).join(', ') +
+      '. Nothing is added yet. Cart lo add cheyyana?',
+      Object.assign({ cards: live.map((d) => dishCard(s, d)), suggestions: ['Add the first one', 'Cheaper'] }, extra || {}));
+  };
+  const lightPool = (veg) => flQualityPool(s, 'light', veg == null ? null : veg)
+    .filter((d) => !flSweetDish(d) && !flDrinkDish(d));
+
+  /* ---- sentence / context corners (fresh sentence audit) ---- */
+  {
+    const cartItems = (cartCtx || []).filter((c) => c && c.dish_id != null)
+      .map((c) => ({ c, d: s.dishes.find((d) => String(d.id) === String(c.dish_id)) })).filter((x) => x.d);
+    const NUMW = { oka:1, okati:1, okate:1, one:1, rendu:2, two:2, moodu:3, three:3, nalugu:4, naalugu:4, four:4, aidu:5, five:5, aaru:6, six:6, edu:7, seven:7, enimidi:8, eight:8, tommidi:9, nine:9, padi:10, ten:10 };
+    const numOf = (w) => NUMW[String(w || '').toLowerCase()] || Number(w) || null;
+    const addOut = (items, lead) => reply((lead || 'Sare, cart lo vesthanu.') + ' Added to your cart: ' +
+      items.map((x) => x.qty + ' × ' + x.d.name + ' from ' + kitchen(x.d) + ' at ' + rs(x.d.price_paise)).join(', ') +
+      '. Nothing is ordered yet. Check the bill at checkout and tap Place order yourself.',
+      { cards: items.map((x) => dishCard(s, x.d)),
+        actions: [{ type: 'cart_add', items: items.map((x) => ({ dish_id: x.d.id, qty: x.qty })) }] });
+    const exactIn = (text) => {
+      const t = ' ' + norm(text) + ' ';
+      const seen = new Set();
+      return s.dishes.filter((d) => openD(d) && t.includes(' ' + norm(d.name) + ' '))
+        .sort((a, b) => norm(b.name).length - norm(a.name).length || a.price_paise - b.price_paise)
+        .filter((d) => !seen.has(norm(d.name)) && seen.add(norm(d.name)));
+    };
+    const famBest = (fam) => bestDishes(s, fam, { openOnly: true })
+      .filter((d) => norm(d.name).includes(fam)).sort((a, b) => a.price_paise - b.price_paise)[0] ||
+      bestDishes(s, fam, { openOnly: true })[0];
+    const addVerb = /\b(veyyi|veyi|pettu|put|add|vesthava|pettava)\b/.test(both);
+    const showVerb = /\b(chupinchu|chupinchaava|show|options)\b/.test(both);
+
+    // anni veyyi, X tappa (shown list, script too)
+    if (shown.length && /\b(anni|all)\b/.test(both) && addVerb && /\b(tappa|except)\b/.test(both)) {
+      const ex = exactIn(prep.split(/\b(tappa|except)\b/)[0].split(',').pop() + ' ' +
+        (prep.match(/,\s*([^,]+)\s+(?:tappa|except)/) || [])[1]);
+      const exNames = new Set(ex.map((d) => norm(d.name)));
+      const keep = shown.filter((d) => openD(d) && !exNames.has(norm(d.name)));
+      if (keep.length) return addOut(keep.map((d) => ({ d, qty: 1 })), 'Sare, adi tappa migathavi vesthanu.');
+      return reply('Sare, ardham ayindi. Migathavi emi levu ee list lo, so inka emi add cheyyaledu. Vere emaina kavala?');
+    }
+    // annitilo cheap / costly di
+    if (shown.length && /\bannitilo\b/.test(both) && /\b(cheap|costly|takkuva|ekkuva)\b/.test(both)) {
+      const sorted = shown.filter(openD).slice().sort((a, b) => a.price_paise - b.price_paise);
+      const pick = /\b(costly|ekkuva)\b/.test(both) ? sorted[sorted.length - 1] : sorted[0];
+      if (pick && addVerb) return addOut([{ d: pick, qty: 1 }]);
+      if (pick) return showCards([pick], 'Annitilo ' + (/\b(costly|ekkuva)\b/.test(both) ? 'costly' : 'cheap') + ' di ide.');
+    }
+    // ordinal add with quantity, negated ordinal skipped
+    if (shown.length && addVerb && /\b(modatidi|modadidi|rendodi|rendadi|rendavadi|moododi|moodavadi|nalugodi|aidodi)\b/.test(both)) {
+      const ORD = { modatidi:0, modadidi:0, rendodi:1, rendadi:1, rendavadi:1, moododi:2, moodavadi:2, nalugodi:3, aidodi:4 };
+      const hits = [...both.matchAll(/\b(modatidi|modadidi|rendodi|rendadi|rendavadi|moododi|moodavadi|nalugodi|aidodi)\b\s*(oka|okati|rendu|moodu|nalugu|aidu|\d+)?\s*(kaadu|vaddu)?/g)];
+      const live = hits.filter((h) => !h[3]);
+      const h = live[live.length - 1];
+      if (h && shown[ORD[h[1]]] && openD(shown[ORD[h[1]]]))
+        return addOut([{ d: shown[ORD[h[1]]], qty: numOf(h[2]) || 1 }]);
+    }
+    // inkoti kuda veyyi / daanini teeseyi / keep only / tagginchu amount
+    if (addVerb && /\binkoti kuda\b/.test(both)) {
+      const d = (cartItems[0] || {}).d || shown[0];
+      if (d && openD(d)) return addOut([{ d, qty: 1 }], 'Sare, inkoti kuda vesthanu.');
+    }
+    if (/\b(daanini|danini|danni)\b/.test(both) && /\b(teeseyi|teseyi|remove)\b/.test(both) && cartItems.length) {
+      const d = cartItems[0].d;
+      return reply('Sare, ' + d.name + ' cart nunchi teesesthanu. Nothing is ordered yet.',
+        { cards: [dishCard(s, d)], actions: [{ type: 'cart_remove', dish_ids: [d.id] }] });
+    }
+    if (cartItems.length > 1 && /\bmatrame unchu\b/.test(both)) {
+      let keep = null;
+      if (/\bveg di\b/.test(both)) keep = cartItems.filter((x) => x.d.veg);
+      else if (/\bcheap di\b/.test(both)) keep = [cartItems.slice().sort((a, b) => a.d.price_paise - b.d.price_paise)[0]];
+      if (keep && keep.length) {
+        const rm = cartItems.filter((x) => !keep.includes(x));
+        return reply('Sare, ' + keep.map((x) => x.d.name).join(', ') + ' matrame unchuthanu, migilinavi teesesthanu. Nothing is ordered yet.',
+          { cards: keep.map((x) => dishCard(s, x.d)),
+            actions: [{ type: 'cart_remove', dish_ids: rm.map((x) => x.d.id) }] });
+      }
+    }
+    const tagM = both.match(/\b(oka|rendu|moodu|nalugu|aidu|\d+)\s+tagginchu\b/);
+    if (tagM && cartItems.length) {
+      const x = cartItems[0], cur = Number(x.c.qty) || 1, next = Math.max(1, cur - (numOf(tagM[1]) || 1));
+      return reply('Done. ' + x.d.name + ' goes from ' + cur + ' to ' + next + ' in your cart. Nothing is ordered yet.',
+        { cards: [dishCard(s, x.d)], actions: [{ type: 'cart_set', items: [{ dish_id: x.d.id, qty: next }] }] });
+    }
+    // shown dish facts: calories, other kitchen, cheaper elsewhere, same tomorrow
+    if (shown.length && /\b(daani|dani|ade|same)\b/.test(both)) {
+      const d0 = shown[0];
+      if (/\bcalories\b/.test(both))
+        return reply(Number(d0.calories) > 0
+          ? d0.name + ' ki ' + d0.calories + ' calories ani kitchen list chesindi. Nenu estimate cheyyanu.'
+          : d0.name + ' calories kitchen list cheyyaledu, nenu invent cheyyanu.',
+          { cards: [dishCard(s, d0)] });
+      if (/\b(vere restaurant|vere kitchen|other restaurant)\b/.test(both) || /\btakkuva price lo unda\b/.test(both)) {
+        const others = s.dishes.filter((d) => openD(d) && norm(d.name) === norm(d0.name) &&
+          String(d.restaurant_id) !== String(d0.restaurant_id)).sort((a, b) => a.price_paise - b.price_paise);
+        if (others.length) return showCards(others.slice(0, 2),
+          'Avunu, ade ' + d0.name + ' vere kitchen lo ' + rs(others[0].price_paise) + ' ki undi, ikkada ' + rs(d0.price_paise) + '.');
+        return reply('Ade ' + d0.name + ' vere open kitchen lo ippudu ledu. Ikkada ' + rs(d0.price_paise) + ' at ' + kitchen(d0) + '.',
+          { cards: [dishCard(s, d0)] });
+      }
+      if (/\brepu\b/.test(both) && /\b(kavali|want)\b/.test(both))
+        return reply('Sare, ade ' + d0.name + ' repu kuda ready chesthanu. Repu enni gantalaki kavali? Time cheppu, schedule confirm card chupisthanu. Ippudu cart lo emi veyyanu.',
+          { cards: [dishCard(s, d0)], suggestions: ['Tomorrow 1 PM', 'Tomorrow 7 PM'] });
+    }
+    // quantity correction / final ga / anni vaddu named / X kaadu Y veyyi
+    if (addVerb) {
+      let m = both.match(/\b(roti|biryani|dosa|idli|lassi)\s+(oka|rendu|moodu|nalugu|aidu|\d+)\s+kaadu,?\s*(oka|okate|rendu|moodu|nalugu|aidu|\d+)\b/);
+      if (m) { const d = famBest(m[1]); if (d) return addOut([{ d, qty: numOf(m[3]) || 1 }], 'Ardham ayindi, quantity marchesthanu.'); }
+      m = both.match(/\b(oka|rendu|moodu|nalugu|aidu|\d+)\s+(biryani|roti|dosa|idli|lassi)\s+kaadu,?\s*(okate|oka|rendu|moodu|\d+)\s+\2\b/);
+      if (m) { const d = famBest(m[2]); if (d) return addOut([{ d, qty: numOf(m[3]) || 1 }], 'Ardham ayindi, quantity marchesthanu.'); }
+      m = prep.match(/\bfinal ga\s+([a-z ]+?)\s+ne\s+(?:veyyi|pettu|put)\b/i);
+      if (m) { const d = exactIn(m[1])[0] || famBest(norm(m[1]).split(' ').pop()); if (d) return addOut([{ d, qty: 1 }], 'Final ga ade, sare.'); }
+      m = both.match(/\banni\s+(?:vaddu|kaadu),?\s*([a-z ]+?)\s+okate\s+(?:veyyi|pettu|put)\b/i);
+      if (m) { const d = exactIn(m[1])[0]; if (d) return addOut([{ d, qty: 1 }], 'Sare, okate vesthanu.'); }
+      m = prep.match(/\b([a-z ]+?)\s+(?:kaadu|no)\s*,?\s*([a-z ]+?)\s+(?:veyyi|pettu|put)\b/i) ||
+        both.match(/\b([a-z ]+?)\s+kaadu,?\s*([a-z ]+?)\s+(?:veyyi|pettu|put)\b/i);
+      if (m && exactIn(m[2]).length && !/\b(anni|rendu|moodu)\b/.test(m[1]))
+        return addOut([{ d: exactIn(m[2])[0], qty: 1 }], 'Ardham ayindi, adi kaadu, ide vesthanu.');
+      // multi-item quantities: oka plate biryani, rendu plate roti / script segments
+      const segs = prep.split(/,|\band\b|\bmariyu\b/i).map((x) => x.trim()).filter(Boolean);
+      if (segs.length >= 2) {
+        const items = [];
+        for (const seg of segs) {
+          const qm = seg.match(/\b(oka|okati|rendu|moodu|nalugu|aidu|aaru|edu|enimidi|tommidi|padi|\d+)\b/i);
+          const clean = seg.replace(/\b(oka|okati|rendu|moodu|nalugu|aidu|aaru|edu|enimidi|tommidi|padi|plate|plates|cart|lo|veyyi|pettu|put|add)\b/gi, ' ').trim();
+          const d = exactIn(clean)[0] || (/\b(biryani|roti|dosa|idli|lassi|coffee|pongal)\b/.test(clean)
+            ? famBest((clean.match(/\b(biryani|roti|dosa|idli|lassi|coffee|pongal)\b/) || [])[1]) : null);
+          if (d && qm && !items.some((x) => x.d.id === d.id)) items.push({ d, qty: numOf(qm[1]) || 1 });
+        }
+        if (items.length >= 2) return addOut(items);
+      }
+    }
+    // dish tappa inkem vaddu: only that dish
+    {
+      const m = prep.match(/\b([a-z ]+?)\s+(?:tappa|except)\s+(?:inkem|inkemi|vere emi)?\s*(?:vaddu|kaadu|i do not want it|do not want)\b/i);
+      if (m && exactIn(m[1]).length)
+        return showCards(exactIn(m[1]).slice(0, 1), 'Ardham ayindi, ade matrame.');
+    }
+    if (/\bonion leni snack\b/.test(both) || (/\bonion pakoda vaddu\b/.test(both) && /\bsnack\b/.test(both))) {
+      const snacks = s.dishes.filter((d) => openD(d) && /snack|pakoda|bajji/i.test(d.name + ' ' + (d.category || '')) &&
+        !/onion/i.test(d.name));
+      if (snacks.length) return showCards(snacks, 'Onion leni snack ivigo.');
+      return showCards(lightPool(true), 'Onion leni snack ippudu open kitchens lo ledu, invent cheyyanu. Light ga ivigo.');
+    }
+    // veg + non veg both, two people
+    if (showVerb && /\bveg\b/.test(both) && /\bnon veg\b/.test(both) &&
+        /\b(friend|amma|nanna|iddariki|separate|kosam)\b/.test(both)) {
+      const veg = bestDishes(s, 'biryani', { openOnly: true }).filter((d) => d.veg).slice(0, 1);
+      const non = bestDishes(s, 'biryani', { openOnly: true }).filter((d) => !d.veg)
+        .sort((a, b) => a.price_paise - b.price_paise).slice(0, 1);
+      const list = veg.concat(non);
+      if (list.length === 2) return showCards(list, 'Rendu separate ga chupisthanu, veg okati non veg okati.');
+    }
+    // two kitchens, same dish prices
+    {
+      const rests = (s.restaurants || []).filter((r) => norm(prep).includes(norm(r.name).split(' ')[0]));
+      if (rests.length >= 2 && /\b(prices|price|takkuva|compare)\b/.test(both) && /\bbiryani\b/.test(both)) {
+        const byName = {};
+        rests.forEach((r) => { s.dishes.filter((d) => openD(d) && String(d.restaurant_id) === String(r.id) &&
+          /biryani/i.test(d.name)).forEach((d) => { (byName[norm(d.name)] = byName[norm(d.name)] || []).push(d); }); });
+        const pair = Object.values(byName).find((v) => v.length >= 2);
+        if (pair) {
+          const sorted = pair.slice().sort((a, b) => a.price_paise - b.price_paise);
+          return reply('Compare chesthanu, cart lo veyyanu. ' + sorted.map((d) =>
+            d.name + ' ' + rs(d.price_paise) + ' at ' + kitchen(d)).join(', ') + '. ' +
+            kitchen(sorted[0]) + ' lo ' + rs(sorted[1].price_paise - sorted[0].price_paise) + ' takkuva. Nothing is added yet.',
+            { cards: sorted.map((d) => dishCard(s, d)) });
+        }
+      }
+    }
+    // named kitchen tiffin
+    if (showVerb && /\btiffin\b/.test(both)) {
+      const rest = (s.restaurants || []).find((r) => norm(prep).includes(norm(r.name).split(' ')[0]));
+      if (rest) {
+        const list = s.dishes.filter((d) => openD(d) && String(d.restaurant_id) === String(rest.id) &&
+          /tiffin|dosa|idli|pongal/i.test(d.name + ' ' + (d.category || '')))
+          .sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0)).slice(0, 3);
+        if (list.length) return showCards(list, rest.name + ' lo tiffin ivigo.');
+      }
+    }
+    // people + budget + named family plan; family budget show
+    {
+      const peopleM = both.match(/\b(\d{1,3})\s*(mandi|mandiki|people|members)\b/);
+      const budgetM = both.match(/₹\s*(\d{3,6})/) || both.match(/\bbudget\s*(?:budget\s*)?(\d{3,6})\b/) || both.match(/\b(\d)\s*velu\b/) ||
+        both.match(/\b(\d{3,6})\s*(lopu|within|under)\b/);
+      const budget = budgetM ? (budgetM[0].includes('velu') ? Number(budgetM[1]) * 1000 : Number(budgetM[1])) : null;
+      if (peopleM && budget && /\bbiryani\b/.test(both) && /\b(plan|chupinchu|show|kavali)\b/.test(both)) {
+        const people = Number(peopleM[1]), d = famBest('biryani');
+        if (d) {
+          const total = d.price_paise * people;
+          return reply(people + ' mandiki biryani plan: ' + people + ' × ' + d.name + ' ' + rs(d.price_paise) +
+            ' at ' + kitchen(d) + ', food total ' + rs(total) + ', budget ' + rs(budget * 100) +
+            (total <= budget * 100 ? ' lopu undi, ' + rs(budget * 100 - total) + ' miguluthundi.' :
+              ' datuthundi, honest ga chepthunnanu, takkuva plan kavala?') +
+            ' Nothing is added yet. Cart lo add cheyyana?',
+            { cards: [dishCard(s, d)], suggestions: ['Add these', 'Cheaper'] });
+        }
+      }
+      if (!peopleM && budget && /\bfamily ki\b/.test(both) && /\bbiryani\b/.test(both) && showVerb) {
+        const list = flFamilyPool(s, { family: 'biryani' }).filter((d) => openD(d) && d.price_paise <= budget * 100).slice(0, 3);
+        if (list.length) return showCards(list, 'Family ki ' + rs(budget * 100) + ' lopu biryani ivigo. Entha mandi?');
+      }
+    }
+    // clock dish kavali / hours later: schedule, never add now
+    {
+      const hrs = both.match(/\b(oka|rendu|moodu|nalugu|aidu|\d+)\s*(gantalu|hours?)\s+(tarvata|after)\b/);
+      if (hrs && /\b(biryani|dosa|idli|roti|lassi|kavali|want)\b/.test(both))
+        return reply('Sare, ' + (numOf(hrs[1]) || hrs[1]) + ' gantalu tarvata schedule chesthanu. Address confirm chesthe exact time tho confirm card chupisthanu. Ippudu cart lo emi veyyanu.',
+          { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+      const clock = both.match(/^\s*(padiki|padi ki|rendu ki|moodu ki|nalugu ki|aidu ki|aaru ki|edu ki|enimidi ki|tommidi ki|\d{1,2} ki)\s+(?:oka|rendu|moodu|nalugu|aidu|\d+\s+)?(biryani|dosa|idli|roti|lassi|coffee|pongal)\b/);
+      if (clock && /\b(kavali|want)\b/.test(both) && !/\b(budget|mandi|party)\b/.test(both)) {
+        const d = famBest(clock[2]);
+        return reply('Ardham ayindi, ' + clock[1] + ' ante time, quantity kaadu. ' +
+          (d ? d.name + ' ' + rs(d.price_paise) + ' at ' + kitchen(d) + ' schedule cheyyana? ' : 'Schedule cheyyana? ') +
+          'Exact time confirm card chupisthanu, ippudu cart lo emi veyyanu.',
+          d ? { cards: [dishCard(s, d)], suggestions: ['Schedule it', 'Show now'] } : {});
+      }
+    }
+    // qty dish ki entha / money ki qty dish vastaya
+    {
+      let m = both.match(/\b(oka|rendu|moodu|nalugu|aidu|\d+)\s+(biryani|dosa|idli|roti|lassi)\s+ki\s+entha\b/);
+      if (m) {
+        const d = famBest(m[2]), qty = numOf(m[1]) || 1;
+        if (d) return reply('Total chepthanu, order cheyyanu. ' + qty + ' × ' + d.name + ' ' + rs(d.price_paise) +
+          ' = ' + rs(d.price_paise * qty) + ' at ' + kitchen(d) + '. Vere ' + m[2] + ' prices veru, edi kavalo cheppu. Nothing is added yet.',
+          { cards: [dishCard(s, d)] });
+      }
+      m = both.match(/\b(vandha|vanda|hundred|₹\s*\d+|\d{3,6})\s*(rupayalaki|rupees)?\s+(oka|rendu|moodu|nalugu|aidu|\d+)\s+(idli|dosa|roti|biryani|lassi)\s+vastaya\b/);
+      if (m) {
+        const money = /vandha|vanda|hundred/.test(m[1]) ? 100 : Number(String(m[1]).replace(/[^\d]/g, ''));
+        const d = famBest(m[4]), qty = numOf(m[3]) || 1;
+        if (d) return reply((d.price_paise * qty <= money * 100 ? 'Avunu, vastayi. ' : 'Raavu, honest ga chepthunnanu. ') +
+          qty + ' × ' + d.name + ' ' + rs(d.price_paise) + ' = ' + rs(d.price_paise * qty) +
+          ', nee ' + rs(money * 100) + ' lopu' + (d.price_paise * qty <= money * 100 ? ' undi.' : ' ledu.') +
+          ' Nothing is added yet.', { cards: [dishCard(s, d)] });
+      }
+    }
+    if (addVerb) {
+      const qm = prep.match(/^\s*(oka|rendu|moodu|nalugu|aidu|\d+)\s+([a-z ]+?)\s+(?:cart|lo|in|veyyi|pettu|put)\b/i);
+      if (qm && exactIn(qm[2]).length)
+        return addOut([{ d: exactIn(qm[2])[0], qty: numOf(qm[1]) || 1 }]);
+    }
+    if (showVerb && /\b(yesterday|ninna|today|ivvala)\b/.test(both) &&
+        /\b(dosa|idli|biryani|roti|pongal)\b/.test(both) && !/\b(kaadu|vaddu)\b/.test(both)) {
+      const famHits = [...prep.matchAll(/\b(dosa|idli|biryani|roti|pongal)\b/g)];
+      const fam = famHits.length ? famHits[famHits.length - 1][1] : null;
+      const list = bestDishes(s, fam, { openOnly: true }).slice(0, 3);
+      if (list.length) return showCards(list, 'Ardham ayindi, ivvala ' + fam + ' chupisthanu.');
+    }
+    // explicit named dish show in a sentence (no dish negation)
+    if (showVerb && !/\b(kaadu|vaddu)\b/.test(both)) {
+      const exact = exactIn(prep);
+      if (exact.length && (exact.length >= 2 || /\b(amma|mother|salary|ninna|kosam|chupinchaava|special)\b/.test(both)))
+        return showCards(exact.slice(0, 3), 'Ardham ayindi.');
+    }
+  }
+
+  /* ---- only Floop: outside asks refused, mixed asks served ---- */
+  if (/\b(bank balance|bank account balance)\b/.test(both)) {
+    const dish = bestDishes(s, prep.replace(/\b(bank|balance|mariyu|and|cheppu|naa|show|tell|chupinchu)\b/gi, ' '), { openOnly: true });
+    const r = showCards(dish, 'Bank balance naaku teliyadu, adi Floop kaadu, nenu chudanu.');
+    if (r) return r;
+    return reply('Bank balance naaku teliyadu, adi Floop kaadu. Floop lo food, prices, delivery, nee orders gurinchi adugu, exact ga chepthanu.');
+  }
+  if (/\b(recharge|girlfriend ki gift|boyfriend ki gift|gift suggest|recipe cheppu|intlo chesukuntanu|exam ki answers|answer key|job unda|apply cheyyacha|careers?)\b/.test(both))
+    return reply('Adi Floop kaadu, friend, nenu adi cheyyanu. Nenu Floopi, Floop lo food, prices, delivery, offers, nee orders gurinchi matrame exact ga chepthanu. Em tinali anipistundi?',
+      { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+
+  /* ---- identity / friend talk about herself ---- */
+  if (/\b(meeru evaru|nuvvu evaru|meeru manishena|nuvvu manishiva|who are you|are you human|nee peru enti)\b/.test(both) || /మీరు ఎవరు|నువ్వు ఎవరు/.test(raw))
+    return reply(FL_INTRO_EXACT + ' Nenu manishi kaadu, nee AI friend ni, app mottam untanu. Em tinali anipistundi, cheppu?',
+      { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+  if (/\b(neeku aakali|neeku akali|are you hungry)\b/.test(both))
+    return reply('Naaku aakali veyyadu, friend, nenu AI kada, nenu tinnalenu. Nuvvu tinnava? Aakali vesthe cheppu, nee kosam manchi pick chesthanu.',
+      { suggestions: ['Cheapest biryani', 'Something spicy'] });
+
+  /* ---- profile name: read, remember, change (exact new name) ---- */
+  const nameChange = raw.match(/\bperu\s+([A-Za-z][A-Za-z .]{0,40}?)\s+kaadu\s+([A-Za-z][A-Za-z .]{0,40}?)\s+ani\s+piluvu\b/i) ||
+    raw.match(/\bperu\s+([A-Za-z][A-Za-z .]{0,40}?)\s+ani\s+piluvu\b/i) ||
+    raw.match(/\bperu\s+marchali\s+([A-Za-z][A-Za-z .]{0,40}?)\s+ga\b/i) ||
+    raw.match(/\bperu\s+([A-Za-z][A-Za-z .]{0,40}?)\s+ga\s+marchu\b/i) ||
+    raw.match(/\bprofile lo naa peru marchali\s+([A-Za-z][A-Za-z .]{0,40}?)\s+ga\b/i);
+  if (nameChange) {
+    const name = titleCase(nameChange[nameChange.length - 1].trim());
+    if (!signedIn)
+      return reply('Sare, ee chat lo ninnu ' + name + ' ani pilusthanu. Profile lo kuda marchali ante mobile number tho sign in chey, appudu confirm card chupisthanu.',
+        { actions: [{ type: 'link', hash: '#/login', label: 'Sign in' }] });
+    return reply('Sare, ninnu ' + name + ' ani pilusthanu. Profile name kuda ' + name + ' ga marchana? Nothing is changed yet, tap Confirm and it is done.',
+      { actions: [confirmCard('profile_name', 'Your name becomes: ' + name, { name }, 'Yes, do it')] });
+  }
+  if (/\b(peru emundi|peru gurthunda|peru gurthu|profile lo naa peru|naa peru enti|my name what|what is my name|name profile lo|peru profile lo)\b/.test(both)) {
+    if (!signedIn) return signInFirst('your name');
+    let nm = user.name || '';
+    if (!nm) { try { const { rows } = await db.query('SELECT name FROM users WHERE id=$1', [user.id]); nm = rows[0] && rows[0].name; } catch (e) { /* honest below */ } }
+    return reply(nm ? 'Gurthundi. Nee peru ' + nm + ', profile lo ade undi. Ninnu ' + flFirstName(nm) + ' ani pilusthanu.'
+      : 'Profile lo peru inka save avvaledu. Peru cheppu, confirm card tho save chesthanu.',
+      { actions: [{ type: 'link', hash: '#/profile', label: 'Open profile' }] });
+  }
+
+  /* ---- address / notifications / favourites: account owns them ---- */
+  if (/\b(address|addresses)\b/.test(both) && !/\b(charge|fee|entha)\b/.test(both) && /\b(marchali|marchi|kothadi|save|emundi|em save|chupinchu|change|update|new|my|naa|intiki)\b/.test(both)) {
+    const det = await accountIntent(s, /\baddress\b/.test(norm(prep)) ? prep : 'my address ' + prep, user, hist, cartCtx, turns).catch(() => null);
+    if (det) return det;
+  }
+  if (/\b(notifications?|offer alerts|order updates)\b/.test(both)) {
+    if (/\b(raavatledu|ravatledu|not coming|enduku|why)\b/.test(both))
+      return reply('Notifications raakapothe mundhu phone settings lo Floop ki notification permission unda chudu, appudu order updates vastayi. Offers matrame opt in chesthe vastayi, rathri 10 nunchi udayam 8 varaku offers pampamu. Profile lo settings chudochu, nenu kuda ikkada nunchi marchagalanu, confirm card tho.',
+        { actions: [{ type: 'link', hash: '#/profile', label: 'Open profile' }] });
+    if (/\b(sound|marchacha|change)\b/.test(both) && !/\b(off|on|aapeyyi|stop)\b/.test(both))
+      return reply('Order updates sound phone notification settings lo marchukovachu, Floop ding sound order updates ki vastundi. Offers sound kuda akkade untundi. Nenu offers on off cheyyagalanu, confirm card tho, order updates matram eppudu untayi.',
+        { actions: [{ type: 'link', hash: '#/profile', label: 'Open profile' }] });
+    if (/\b(off|on|aapeyyi|aapey|stop|cancel|anni off|matrame aapeyyi)\b/.test(both)) {
+      if (!signedIn) return signInFirst('notification settings');
+      const off = /\b(off|aapeyyi|aapey|stop|cancel)\b/.test(both);
+      const offersOnly = /\b(offer|offers)\b/.test(both);
+      const payload = offersOnly ? { offers: !off } : { offers: !off, restaurant_open: !off, rewards: !off, group_orders: !off };
+      const what = offersOnly ? 'Offer notifications' : 'Offer and extra notifications (order updates always stay)';
+      return reply(what + ' ' + (off ? 'off' : 'on') + ' chesthanu. Nothing is changed yet, tap Confirm and it is done.',
+        { actions: [confirmCard('notification_prefs', what + ': ' + (off ? 'off' : 'on'), payload, 'Yes, do it')] });
+    }
+  }
+  if (/\b(favourite|favorite|favourites|favorites)\b/.test(both)) {
+    if (/\b(chupinchu|show|list|emunnayi|okasari)\b/.test(both) && !/\b(add|save|remove|ga pettu|teeseyyi)\b/.test(both)) {
+      if (!signedIn) return signInFirst('your favourites');
+      const { rows } = await db.query('SELECT entity_type,entity_id FROM favorites WHERE customer_id=$1', [user.id]).catch(() => ({ rows: [] }));
+      const names = (rows || []).map((r) => {
+        const d = s.dishes.find((x) => String(x.id) === String(r.entity_id));
+        const rest = s.restaurants.find((x) => String(x.id) === String(r.entity_id));
+        return d ? d.name : rest ? rest.name : null;
+      }).filter(Boolean);
+      return reply(names.length ? 'Nee favourites: ' + names.join(', ') + '.' : 'Inka favourites save cheyyaledu. Dish leda kitchen heart chesthe ikkada untundi.',
+        { actions: [{ type: 'link', hash: '#/favourites', label: 'My favourites' }] });
+    }
+    const det = await accountIntent(s, prep.replace(/\bpettuko\b/gi, 'pettu').replace(/\bga\b/gi, ' '), user, hist, cartCtx, turns).catch(() => null);
+    if (det) return det;
+  }
+
+  /* ---- repeat / last order / yesterday dish again ---- */
+  if (/\b(repeat order|last order malli|naa last order|malli pettu|reorder|repeat my)\b/.test(both)) {
+    if (!signedIn) return signInFirst('your last order');
+    const det = await everythingIntent(s, 'repeat my last order', user).catch(() => null);
+    if (det) return det;
+    return reply('Nee last order chudalaniki Orders open chey, akkada nunchi malli ready cheyyochu.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'Open orders' }] });
+  }
+  if (/\b(ninna|yesterday)\b/.test(both) && /\b(malli|again)\b/.test(both) && /\b(kavali|want|pettu|order)\b/.test(both)) {
+    let dish = bestDishes(s, prep.replace(/\b(ninna|yesterday|order|chesina|chesanu|chesinaa|dhi|di|malli|again|kavali|want|pettu)\b/gi, ' '), { openOnly: true });
+    if (!dish.length) {
+      const fam = (both.match(/\b(biryani|dosa|idli|roti|lassi|coffee|pongal)\b/) || [])[1];
+      if (fam) dish = bestDishes(s, fam, { openOnly: true });
+    }
+    const r = showCards(dish, 'Ninna dhi malli kavala, sare.');
+    if (r) return r;
+  }
+
+  /* ---- facts: payment, rating, veg mode, GST, on the way, fees, cancel ---- */
+  if (/\b(upi|payment|pay cheyyacha|cash e na|cod)\b/.test(both) && /\b(cheyyacha|leda|unda|how|ela|accept)\b/.test(both))
+    return reply('Ippudu Floop lo cash on delivery matrame, food vachaka cash ivvali. Online payment coming soon, card details nenu eppudu adaganu, save cheyyanu.');
+  if (/\b(rating ekkuva|top rated|best rated|rating.*restaurant edi|restaurant edi.*rating)\b/.test(both)) {
+    const rests = (s.restaurants || []).filter((r) => openNow(r))
+      .sort((a, b) => (b.rating_avg || 0) - (a.rating_avg || 0) || (b.rating_count || 0) - (a.rating_count || 0)).slice(0, 3);
+    if (rests.length)
+      return reply('Rating ekkuva unna kitchen ' + rests[0].name + ', ' + (rests[0].rating_avg || 0) + ' rating ' +
+        (rests[0].rating_count || 0) + ' ratings tho. Ivigo top kitchens.',
+        { cards: rests.map((r) => restCard(s, r)) });
+  }
+  if (/\bveg mode\b/.test(both))
+    return reply('Veg mode undi. Home lo Modes open chesi Veg select chesthe veg dishes matrame kanipistayi. Nenu ikkada kuda veg matrame chupinchagalanu, veg emaina kavala?',
+      { suggestions: ['Veg under ₹200', 'Cheapest biryani'] });
+  if (/\bgst\b/.test(both))
+    return reply('GST bill lo component ga vastundi, invent cheyyanu. ' + feesText(s));
+  if (/\b(on the way|route lo unna kitchen|route kitchen)\b/.test(both) || (/\broute\b/.test(both) && /\bkitchen\b/.test(both) && /\b(fee|entha|add)\b/.test(both)))
+    return reply('On the way ante nee restaurant nunchi intiki velle route ki 500 metres lopu unna inko kitchen. Aa kitchen dish ade cart lo add chesthe delivery fee flat ₹9.99 matrame, full fee kaadu. 500 metres datithe full fee vastundi, dish matram order lo untundi. One cart, one order, one rider.');
+  if (/\b(delivery charge|delivery fee|delivery ki entha)\b/.test(both))
+    return reply(feesText(s), { actions: [{ type: 'link', hash: '#/addresses', label: 'Choose address' }] });
+  if (/\b(order cancel|cancel cheyyacha|cancel ela|cancel cheyyali)\b/.test(both))
+    return reply('Placed order nenu chat nunchi cancel cheyyalenu, adi nee food ni, rider ni protect cheyyadaniki. Orders lo aa order open chey, kitchen inka start cheyyakapothe app em cheyyagalamoo chupistundi, problem unte Help lo raise chey, team chustundi. Nenu emi cancel cheyyaledu.',
+      { actions: [{ type: 'link', hash: '#/orders', label: 'Open orders' }, { type: 'link', hash: '#/support', label: 'Get help' }] });
+
+  /* ---- shown cards: deentlo veg / cheapest ---- */
+  if (shown.length && /\b(deentlo|veetilo|ivanni lo|among these|in these)\b/.test(both)) {
+    if (/\bveg\b/.test(both) && !/\bnon veg\b/.test(both)) {
+      const veg = shown.filter((d) => d.veg);
+      return reply(veg.length ? 'Deentlo veg: ' + veg.map((d) => d.name + ' ' + rs(d.price_paise)).join(', ') + '. Nothing is added yet. Cart lo add cheyyana?'
+        : 'Deentlo veg ledu, friend. Veg options vere chupinchana?',
+        { cards: veg.map((d) => dishCard(s, d)), suggestions: ['Add the first one', 'Veg under ₹200'] });
+    }
+    if (/\b(cheapest|takkuva|cheap)\b/.test(both)) {
+      const cheap = [...shown].sort((a, b) => a.price_paise - b.price_paise)[0];
+      return reply('Deentlo cheapest ' + cheap.name + ', ' + rs(cheap.price_paise) + ' at ' + kitchen(cheap) + '. Nothing is added yet. Cart lo add cheyyana?',
+        { cards: [dishCard(s, cheap)], suggestions: ['Add the first one', 'Cheaper'] });
+    }
+  }
+
+  /* ---- quote multi-item / compare exact / cheapest drink ---- */
+  if (/\b(total cheppu|total tell|quote ivvu|quote give|quote|total entha|entha avuthundi)\b/.test(both) &&
+      !/\b(party|mandi|people|members)\b/.test(both)) {
+    const QTY = { okka: 1, okati: 1, okkati: 1, one: 1, rendu: 2, two: 2, moodu: 3, three: 3, nalugu: 4, four: 4, aidu: 5, five: 5 };
+    const segs = prep.split(/mariyu|,|\band\b/i).map((x) => x.trim()).filter(Boolean);
+    const items = [];
+    for (const seg of segs) {
+      const clean = seg.replace(/\b(total|cheppu|tell|quote|ivvu|give|order|cheyyoddu|cheyoddu|do not do|kani|but|nunchi|from|lo|please)\b/gi, ' ').trim();
+      const qm = clean.match(/\b(\d{1,2}|okka|okati|okkati|one|rendu|two|moodu|three|nalugu|four|aidu|five)\b/i);
+      const qty = qm ? (QTY[qm[1].toLowerCase()] || Number(qm[1])) : 1;
+      const dishQ = clean.replace(qm ? qm[0] : '', ' ').trim();
+      if (!dishQ) continue;
+      const named = matchRestaurant(s, seg);
+      const dish = bestDishes(s, dishQ, named ? { restaurantId: named.id, openOnly: true } : { openOnly: true })[0];
+      if (dish && !items.some((i) => i.dish.id === dish.id)) items.push({ dish, qty });
+    }
+    if (items.length) {
+      const total = items.reduce((x, i) => x + i.dish.price_paise * i.qty, 0);
+      return reply('Total chepthanu, order cheyyanu. ' + items.map((i) => i.qty + ' × ' + i.dish.name + ' ' + rs(i.dish.price_paise) +
+        ' = ' + rs(i.dish.price_paise * i.qty) + ' at ' + kitchen(i.dish)).join(', ') +
+        '. Food total ' + rs(total) + '. Delivery address batti, GST tho exact bill checkout lo vastundi. Nothing is added yet.',
+        { cards: items.map((i) => dishCard(s, i.dish)), suggestions: ['Cheaper', 'Cheapest biryani'] });
+    }
+  }
+  if (/\b(compare|vs|versus)\b/.test(both) || /\bedi cheap\b/.test(both)) {
+    const vs = prep.split(/\bvs\b|\bversus\b/i);
+    if (vs.length === 2) {
+      const exactOf = (x) => { const c = norm(x.replace(/\b(compare|chey|edi|which|cheap|prices?)\b/gi, ' '));
+        return s.dishes.filter((d) => openD(d) && norm(d.name) === c)
+          .sort((m, n2) => m.price_paise - n2.price_paise)[0] ||
+          bestDishes(s, c, { openOnly: true })[0]; };
+      const a = exactOf(vs[0]);
+      const b = exactOf(vs[1]);
+      if (a && b && a.id !== b.id) {
+        const cheap = a.price_paise <= b.price_paise ? a : b;
+        return reply('Compare chesthanu, cart lo veyyanu. ' + a.name + ' ' + rs(a.price_paise) + ' at ' + kitchen(a) +
+          ', ' + b.name + ' ' + rs(b.price_paise) + ' at ' + kitchen(b) + '. ' + cheap.name + ' ' +
+          rs(Math.abs(a.price_paise - b.price_paise)) + ' takkuva. Nothing is added yet.',
+          { cards: [dishCard(s, a), dishCard(s, b)], suggestions: ['Add the first one', 'Cheaper'] });
+      }
+    }
+    if (/\b(biryani|dosa|idli|roti)\b/.test(both)) {
+      const fam = (both.match(/\b(biryani|dosa|idli|roti)\b/) || [])[1];
+      const list = flFamilyPool(s, { family: fam }).filter((d) => openD(d)).slice(0, 4);
+      if (list.length)
+        return reply('Compare chesthanu, cart lo veyyanu. ' + fam + ' prices takkuva nunchi: ' +
+          list.map((d) => d.name + ' ' + rs(d.price_paise) + ' at ' + kitchen(d)).join(', ') + '. Nothing is added yet.',
+          { cards: list.map((d) => dishCard(s, d)), suggestions: ['Cheapest biryani', 'Cheaper'] });
+    }
+  }
+  if (/\bcheapest drink\b/.test(both)) {
+    const list = flQualityPool(s, 'drinks').sort((a, b) => a.price_paise - b.price_paise).slice(0, 4);
+    const r = showCards(list, 'Cheapest drink nunchi start chesthanu.');
+    if (r) return r;
+  }
+
+  /* ---- quality exactness ---- */
+  if (/\b(sweet|sugar|spicy|kaaram)\b[^.?!]{0,24}\b(vaddu|kaadu|lekunda|no|not|without)\b/.test(both) &&
+      /\b(light|emaina|madhyalo|chupinchu|something)\b/.test(both)) {
+    const r = showCards(lightPool(null), 'Sare, sweet kaadu, kaaram kaadu, light ga.');
+    if (r) return r;
+  }
+  if (/\b(cold|challani|challaga)\b/.test(both) && /\bsweet\b/.test(both)) {
+    const list = flQualityPool(s, 'cold').filter((d) => flSweetDish(d) || /lassi/i.test(d.name));
+    const r = showCards(list, 'Cold ga sweet ga.');
+    if (r) return r;
+    return reply('Cold sweet item ippudu Floop lo ledu, invent cheyyanu. Cold drinks chupinchana?', { suggestions: ['Something cold', 'Cheapest biryani'] });
+  }
+  if (/\bmatrame\b/.test(both) && /\b(lassi|dosa|idli|biryani|roti|coffee)\b/.test(both)) {
+    const fam = (both.match(/\b(lassi|dosa|idli|biryani|roti|coffee)\b/) || [])[1];
+    const exact = s.dishes.filter((d) => openD(d) && norm(d.name).includes(fam))
+      .sort((a, b) => a.price_paise - b.price_paise);
+    const r = showCards(exact.slice(0, 1), 'Sare, ' + fam + ' matrame.');
+    if (r) return r;
+  }
+  if (/\bprotein\b/.test(both) && /\bveg\b/.test(both) && !/\bnon veg\b/.test(both)) {
+    const listed = s.dishes.filter((d) => openD(d) && d.veg && d.protein_g)
+      .sort((a, b) => b.protein_g - a.protein_g);
+    if (listed.length)
+      return reply('Veg lo protein listed unna dish ' + listed[0].name + ', ' + listed[0].protein_g + 'g protein, ' +
+        rs(listed[0].price_paise) + ' at ' + kitchen(listed[0]) + '. Nothing is added yet. Cart lo add cheyyana?',
+        { cards: listed.slice(0, 3).map((d) => dishCard(s, d)) });
+    const r = showCards(lightPool(true), 'Veg dishes lo protein inka listed ledu, invent cheyyanu. Veg options ivigo.');
+    if (r) return r;
+  }
+  if (/\b(weight loss|weight taggali|calories takkuva)\b/.test(both)) {
+    const r = showCards(lightPool(null), 'Light ga, calories takkuva ga pick chesthanu, health promise cheyyanu.');
+    if (r) return r;
+  }
+
+  /* ---- friend both veg + chicken / tiffin / office late / mood ---- */
+  if (/\bchicken\b/.test(both) && /\bveg\b/.test(both) && /\b(rendu|both|naaku|vadiki|friend|snehitudu|amma|nanna)\b/.test(both) &&
+      /\b(chupinchu|show|kavali)\b/.test(both)) {
+    const chicken = bestDishes(s, 'chicken biryani', { openOnly: true }).slice(0, 1);
+    const veg = s.dishes.filter((d) => openD(d) && d.veg && !flRawOrGeneric(d) && !flDrinkDish(d) && !flSweetDish(d))
+      .sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0)).slice(0, 2);
+    const r = showCards(chicken.concat(veg), 'Rendu ready, okati chicken, okati veg.');
+    if (r) return r;
+  }
+  if (/\b(tiffin|udayam.*aakali|breakfast)\b/.test(both) && /\b(chupinchu|kavali|emaina|show)\b/.test(both)) {
+    const list = s.dishes.filter((d) => openD(d) && /\b(dosa|idli|pongal|upma|pesarattu)\b/i.test(d.name))
+      .sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0));
+    const r = showCards(list, 'Udayam tiffin, vedi ga.');
+    if (r) return r;
+  }
+  if (/\boffice\b/.test(both) && /\blate\b/.test(both) && /\b(twaraga|food|chupinchu|kavali)\b/.test(both)) {
+    const list = s.dishes.filter((d) => openD(d) && !flRawOrGeneric(d) && !flDrinkDish(d))
+      .sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0));
+    const r = showCards(list, 'Office late ayina parledhu, twaraga vachevi pick chesthanu.');
+    if (r) return r;
+  }
+  if (/\b(mood bagaledu|manasu bagaledu|bore koduthundi|okkadine unnanu)\b/.test(both)) {
+    const r = showCards(lightPool(null), 'Nenu unnanu, friend. Warm ga, light ga tinte manasu konchem settle avuthundi.');
+    if (r) return r;
+  }
+  if (/\b(exam undi|nidra vastundi kani tinnali)\b/.test(both) && /\b(light|dinner|tinnali)\b/.test(both)) {
+    const r = showCards(lightPool(true), 'Light ga tinte mind clear ga untundi, kaaram lekunda.');
+    if (r) return r;
+  }
+  if (/\b(train journey|journey ki pack|pack cheyyadaniki)\b/.test(both)) {
+    const list = s.dishes.filter((d) => openD(d) && /\b(dosa|idli|roti|pongal|fried rice)\b/i.test(d.name))
+      .sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0));
+    const r = showCards(list, 'Journey ki pack cheyyadaniki dry ga, easy ga unde food.');
+    if (r) return r;
+  }
+  if (/\b(restaurants? lo edi daggara|edi daggara|which restaurant is near|near me restaurant)\b/.test(both)) {
+    if (loc && loc.lat != null) {
+      const rests = (s.restaurants || []).filter((r) => openNow(r) && flRestDistKm(r, loc) != null)
+        .sort((a, b) => flRestDistKm(a, loc) - flRestDistKm(b, loc)).slice(0, 3);
+      if (rests.length)
+        return reply('Nee address nunchi daggara kitchen ' + rests[0].name + ', ' + flRestDistKm(rests[0], loc) + ' km. Ivigo daggara kitchens.',
+          { cards: rests.map((r) => restCard(s, r)) });
+    }
+    return reply('Daggara edi ani exact ga cheppalante nee address kavali. Home lo address select chey, appudu distance tho rank chesthanu, guess cheyyanu.',
+      { actions: [{ type: 'link', hash: '#/addresses', label: 'Choose address' }] });
+  }
+  return null;
+}
+
 async function accountIntent(s, q, user, history, cartCtx, turns) {
   const n = norm(q), signedIn = !!(user && user.role === 'customer');
   const hist = (history || []).filter((h) => h && h.text);
@@ -6043,7 +6673,7 @@ function flNameGuard(out, firstName) {
       (!nm || w !== nm.toLowerCase());
   };
   const call = nm || 'friend';
-  r = r.replace(/\bAI friend\b/gi, 'AI\u0002');
+  r = r.replace(/\bAI friend\b/gi, 'AI\u0002').replace(/\bfriend (gaane|gane|laga|ga unnanu|ga untanu)\b/gi, 'friend\u0003 $1');
   /* greeting vocative: 'Good evening, Matru!' / 'Hi Matru.' */
   r = r.replace(/\b(Good (?:morning|afternoon|evening)|Hello|Hi|Hey)(,?\s+)([A-Za-z][a-z]{1,23})(?=[.!?,])/g,
     (m, g, sep, word) => (isWrongName(word) ? g + ', ' + call : m));
@@ -6065,7 +6695,7 @@ function flNameGuard(out, firstName) {
       if (!r.includes(FL_INTRO_EXACT)) r = r.replace(/^(Hello|Hi|Hey)(?=[.!])/i, '$1, ' + nm);
     }
   }
-  r = r.replace(/AI\u0002/g, 'AI friend');
+  r = r.replace(/AI\u0002/g, 'AI friend').replace(/friend\u0003/g, 'friend');
   out.reply = r;
   return out;
 }
@@ -6402,8 +7032,11 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
         'Em tinali anipistundi, cheppu?',
         { suggestions: ['Cheapest biryani', 'Veg under ₹200', 'Something spicy'] });
     }
-    if (/\b(birthday|puttina roju|janmadinam)\b/.test(bothF) || /పుట్టిన\s*రోజు/.test(raw))
-      return reply('Birthday aa! Happy birthday, friend. Ivvala nee roju, proper ga celebrate cheyyali. ' +
+    if ((/\b(birthday|puttina roju|janmadinam)\b/.test(bothF) || /పుట్టిన\s*రోజు/.test(raw)) &&
+        !(/\b\d{1,3}\s*(mandi|people|members)\b/.test(bothF) && /\b\d{3,6}\b/.test(bothF)))
+      return reply(/\b(amma|mother)\b/.test(bothF)
+        ? 'Amma birthday aa! Aameki happy birthday cheppu, friend. Proper ga celebrate cheyyali. '
+        : 'Birthday aa! Happy birthday, friend. Ivvala nee roju, proper ga celebrate cheyyali. ' +
         'Entha mandi unnaru, budget entha? Nenu party set ready chesthanu, add cheyyali ante nee maata eh final.',
         { cards: momentCards(false), suggestions: ['Party for 10', 'Cheapest biryani', 'Something sweet'] });
     if (/\b(exam undi|exam repu|exam tomorrow|padukovali|chaduvuthunnanu|studying)\b/.test(bothF))
@@ -7208,8 +7841,10 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
     if (!re.test(n + ' ' + raw.toLowerCase())) continue;
     if (/\b(sweet|bajji|pakoda|biryani|dosa|idli|roti|meals|coffee|lassi)\b/.test(n) &&
         /\b(chupinchu|show|kavali|want)\b/.test(n + ' ' + raw.toLowerCase())) break;
+    if (/\b(party|guests|people|members|mandi|birthday)\b/.test(n) && /\b\d{1,3}\s*(mandi|people|members)\b/.test(n) &&
+        /\b\d{3,6}\b/.test(n)) return null; // party planner owns it, amma birthday too
     if (/\b(party|guests|people|members|mandi)\b/.test(n) && /\b(budget|people|members|mandi|\d)\b/.test(n) &&
-        !/mother|amma|parents/.test(n)) return null; // party planner owns it
+        !/mother|amma|parents/.test(n)) return null;
     let list = searchDishes(s, query, { veg: mem.veg, maxPaise: mem.budget, openOnly: true,
       sort: /broke|month end|dabbulu|student/.test(n + ' ' + raw.toLowerCase()) ? 'price' : 'popular' })
       .filter((d) => d.price_paise >= 5000 && !flRawOrGeneric(d) && !flDrinkOnly(d));
@@ -8583,6 +9218,7 @@ const FL_TEACH_FORBIDDEN = /\b(free|discount|coupon|refund|password|otp|admin|se
 function flTeachParse(text) {
   const m = String(text || '').trim().match(/^(.{1,40}?)\s+(?:means|ante|antey|anthe|అంటే)\s+(.{1,60})$/i);
   if (!m || /^(what|why|how)\b/i.test(String(text).trim()) || /\?\s*$/.test(String(text).trim())) return null;
+  if (/\b(cheyyali|cheyali|kavali|chupinchu|order|cart|explain|cheppu|enti|ela|how|what|why|unda|leda)\b/i.test(m[1] + ' ' + m[2])) return null;
   const lhs = m[1].trim().toLowerCase().replace(/[.!]+$/, '');
   const rhs = m[2].trim().toLowerCase().replace(/[.!]+$/, '');
   if (!/^([a-z]{2,24}|[\u0C00-\u0C7F]{2,24})(\s+([a-z]{2,24}|[\u0C00-\u0C7F]{2,24})){0,2}$/.test(lhs)) return null;
@@ -8613,6 +9249,14 @@ function flApplyTaught(text, taught) {
 function flTePrepare(raw) {
   let t = ' ' + flMorphNormalize(flApplyLearnedCode(flDigits(String(raw || '').replace(/[\u200c\u200d]/g, '')))) + ' ';
   // Gap-200 spellings: a misspelt dish is still that dish.
+  t = t.replace(/దోశ/g, 'దోస').replace(/ఇడ్లి/g, 'ఇడ్లీ').replace(/బిర్యాని/g, 'బిర్యానీ')
+    .replace(/రోటీలు/g, 'రోటీ').replace(/చూపించండి/g, 'చూపించు')
+    .replace(/కారం\s*దోస/g, 'karam dosa').replace(/మసాలా/g, 'masala')
+    .replace(/లస్సీ/g, 'lassi').replace(/రెండోది/g, 'rendodi')
+    .replace(/మొదటిది/g, 'modatidi').replace(/మూడోది/g, 'moododi')
+    .replace(/తిన్నాను/g, 'tinnanu').replace(/ఇవాళ/g, 'ivvala')
+    .replace(/అన్నీ/g, 'anni').replace(/తప్ప/g, 'tappa');
+  t = t.replace(/\bveyyilu\b/gi, 'velu').replace(/\bveyilu\b/gi, 'velu');
   t = t.replace(/\bbiriyani\b/gi, 'biryani').replace(/\bchiken\b/gi, 'chicken')
     .replace(/\bidly\b/gi, 'idli').replace(/\bparota\b/gi, 'parotta')
     .replace(/\bshezwan\b/gi, 'schezwan').replace(/\bcofee\b/gi, 'coffee')
@@ -9365,6 +10009,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
         flLearnEvent(qRaw, who, 'correction', []).catch(() => {});
       } }
     catch (e) { console.error('[floopi] correction:', e.message); }
+  }
+  if (!out) {
+    try { const cor = await flCornerIntent(s, q, qRaw, req.user, hist, turns, cartCtx, flLoc);
+      if (cor) out = Object.assign(cor, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] corner:', e.message); }
   }
   if (!out) {
     try { const neg = flNegationIntent(s, q, qRaw, turns, cartCtx);
@@ -10178,4 +10827,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
