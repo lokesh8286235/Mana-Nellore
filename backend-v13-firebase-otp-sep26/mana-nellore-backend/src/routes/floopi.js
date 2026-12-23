@@ -14254,9 +14254,9 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
      ask, add only on explicit add/cart/order words. */
   flCartGuard(s, out, qRaw, q, turns);
   flNegationGuard(s, out, qRaw, q);
-  flSpicyGuard(s, out, qRaw, q);
-  flQualityGuard(s, out, qRaw, q);
-  flCheapestGuard(s, out, qRaw, q);
+  if(!flModelFirst) flSpicyGuard(s, out, qRaw, q);
+  if(!flModelFirst) flQualityGuard(s, out, qRaw, q);
+  if(!flModelFirst) flCheapestGuard(s, out, qRaw, q);
   flBudgetGuard(s, out, qRaw, q);
   flRetractGuard(s, out, qRaw, q);
   flBatch1Guard(s, out, qRaw, q, cartCtx);
@@ -14296,9 +14296,9 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   }
   flCartGuard(s, out, qRaw, q, turns, hist); // a fallback answer obeys the same rule
   flNegationGuard(s, out, qRaw, q);
-  flSpicyGuard(s, out, qRaw, q);
-  flQualityGuard(s, out, qRaw, q);
-  flCheapestGuard(s, out, qRaw, q);
+  if(!flModelFirst) flSpicyGuard(s, out, qRaw, q);
+  if(!flModelFirst) flQualityGuard(s, out, qRaw, q);
+  if(!flModelFirst) flCheapestGuard(s, out, qRaw, q);
   flBudgetGuard(s, out, qRaw, q);
   flRetractGuard(s, out, qRaw, q);
   flBatch1Guard(s, out, qRaw, q, cartCtx);
