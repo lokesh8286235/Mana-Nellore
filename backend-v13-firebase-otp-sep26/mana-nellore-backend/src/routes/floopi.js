@@ -122,7 +122,11 @@ const FL_MORPH_CANON = ('cart veyyi veyyandi veyyava veyyaku veseyi veseyandi ' 
   'sayantram mandi dabbulu bagundi ardham kaaledu vetuku vetiki chusi cheppu ' +
   'ivvu teesuko order add biryani chicken dosa idli roti vastundi vachindi ' +
   'ayindi undi unnayi ledu challaga vediga kaaram teepiga konchem motham ' +
-  'khali pampandi veg').split(' ');
+  'khali pampandi veg pettali tinnali ravali vellali ivvali undali cheyyali ' +
+  'marchali aagali cheppava chupistava vesthava istava teestava pettagalava cheyyagalava ' +
+  'ivvagalava chupinchagalava ivvandi ivvaku chupinchaku ellundi ela enti evi telikaga ' +
+  'ventane unte lekapothe ayina konni koddiga somavaram mangalavaram budhavaram guruvaram ' +
+  'sukravaram sanivaram aadivaram').split(' ');
 let flMorphMap = null;
 function flMorphIndex() {
   if (flMorphMap) return flMorphMap;
@@ -153,14 +157,59 @@ function flMorphKnown(w) {
 }
 /* One token -> its canonical stem, or itself. prev/next are the
    neighbouring words (money context for veyyi). */
+const FL_MORPH_EXACT = {
+  // demonstratives first: idhi is "this", never idli; adhi is "that",
+  // never add (a fuzzy pull here adds food the user refused).
+  idhi: 'ide', adhi: 'ade', idi: 'ide', ivvi: 'these', avvi: 'those',
+  deenini: 'ide', daanini: 'ade', deeni: 'this', daani: 'that',
+  modatdhi: 'modatidi', rendavadhi: 'rendavadi', moodavadhi: 'moodavadi',
+  chivaridhi: 'chivaridi', inkooti: 'inkoti',
+  // pronouns clipped the way a phone types them
+  naak: 'naaku', nak: 'naaku', nik: 'neeku', mik: 'meeku', mak: 'maaku',
+  intik: 'intiki', hostelk: 'hostel ki',
+  // English Floop words in Nellore spelling are the same words
+  deliveri: 'delivery', delivari: 'delivery', restarent: 'restaurant',
+  restarants: 'restaurants', menoo: 'menu', addres: 'address',
+  prais: 'price', bil: 'bill', kupan: 'coupon', aafar: 'offer',
+  raidaru: 'rider', aardar: 'order', basket: 'cart', bag: 'cart',
+  panir: 'paneer', matan: 'mutton', perugannam: 'curd rice',
+  rotlu: 'roti', rottelu: 'roti', krispi: 'crispy', enty: 'enti', bagaa: 'baga',
+  emiti: 'enti', yevi: 'evi', yellundi: 'ellundi', iroju: 'eeroju',
+};
 function flMorphToken(w, prev, next) {
   const low = w.toLowerCase();
+  if (FL_MORPH_EXACT[low]) return FL_MORPH_EXACT[low];
+  if (low === 'di' && prev === 'vere') return 'one';
   if (low.length < 3) return w;
   // anni with doubled letters is still anni; bare ani is its own word.
-  if (/^a+nn+i+$/.test(low) && low !== 'ani') return 'anni';
-  // cart with its postposition glued on, r dropped or not.
-  const cartGlued = low.match(/^[kc]a+r?t+(lone|loki|lo)$/);
+  if (/^a+nn+(i+|ee)$/.test(low) && low !== 'ani') return 'anni';
+  // cart with its postposition glued on, r dropped or not; basket/bag
+  // is the cart in Nellore words too.
+  const cartGlued = low.match(/^(?:[kc]a+r?t+|basket|bag)(lone|loki|lo)$/);
   if (cartGlued) return 'cart lo';
+  /* Case endings glued to a known stem split back off, for ANY stem
+     the book knows: amma+ku, pillalu+ki, hostel+ki, asli+nunchi,
+     amma+kosam, inti+varaku, biryani+kante. One unknown beneficiary
+     word must never kill the dish search beside it. A word the book
+     already knows whole (intiki = to home) is never split. */
+  const caseGlued = low.match(/^(.{3,}?)(kosam|nunchi|nundi|varaku|kante|kanna|tho|ki|ku)$/);
+  const vocabWhole = (() => { try { return typeof FL_TE_VOCAB !== 'undefined' &&
+    Object.prototype.hasOwnProperty.call(FL_TE_VOCAB, low); } catch (e) { return false; } })();
+  if (caseGlued && !vocabWhole) {
+    const stem = caseGlued[1];
+    const stemCanon = flMorphIndex().get(flSkeleton(stem));
+    const oblique = { pillala: 'pillalu', peddala: 'peddalu', maavalla: 'maavallu',
+      mavalla: 'mavallu', valla: 'vaallu', andari: 'andaru' }[stem];
+    if (stemCanon || flMorphKnown(stem) || oblique ||
+        /^(amma|nanna|pillalu|peddalu|hostel|office|illu|inti|asli|naa|maa|nee|mee|vaallu|maavallu|mavallu|friends|friend)$/.test(stem))
+      return (oblique || stemCanon || stem) + ' ' + caseGlued[2];
+  }
+  /* Adverb -ga glued to a quality stem: kaaram+ga, manchi+ga,
+     fresh+ga. The quality is the meaning; ga is only its ending. */
+  const gaGlued = low.match(/^(kaaram|karam|manchi|twara|mella|baga|telika|fresh|soft|hot|cold|sweet|light|heavy|spicy|mild)gaa?$/);
+  if (gaGlued) return gaGlued[1] + ' ga';
+  const laGlued = low.match(/^(ninde|saripoye)laa?$/);
+  if (laGlued) return laGlued[1] + ' la';
   if (/^[kc]a+r?t+u$/.test(low)) return 'cart';
   // a known stem with lo/ki/lone/loki glued on splits back off
   // (biryanilo, rotiki); number+ki (padiki = at ten) never splits.
@@ -177,7 +226,19 @@ function flMorphToken(w, prev, next) {
     if ((moneyNext || moneyPrev) && low !== 'vey') return w;
     return 'veyyi';
   }
-  const stemFam = low.match(/^t[h]?[ie]+s[e]?y+(i|andi)?$/) ? 'teseyi' + (low.endsWith('andi') ? 'andi' : '')
+  const stemFam = low.match(/^ves?tav(a)?$/) ? 'vesthava'
+    : low.match(/^istav(a)?$/) ? 'istava'
+    : low.match(/^tees?tav(a)?$/) ? 'teestava'
+    : low.match(/^(ch|s)upistav(a)?$/) ? 'chupistava'
+    : low.match(/^cheptav(a)?$/) ? 'cheppava'
+    : low.match(/^adugutav(a)?$/) ? 'aduguthava'
+    : low.match(/^pe+t?agalava$/) ? 'pettagalava'
+    : low.match(/^che+y?agalava$/) ? 'cheyyagalava'
+    : low.match(/^iv+agalava$/) ? 'ivvagalava'
+    : low.match(/^(ch|s)upinchagalava$/) ? 'chupinchagalava'
+    : low.match(/^ta+ga+li$/) ? 'tagali'
+    : low.match(/^(ch|s)upinchaku$/) ? 'chupinchaku'
+    : low.match(/^t[h]?[ie]+s[e]?y+(i|andi)?$/) ? 'teseyi' + (low.endsWith('andi') ? 'andi' : '')
     : low.match(/^(ch|s)[ou]+pinch(u|andi)$/) ? 'chupinch' + (low.endsWith('andi') ? 'andi' : 'u')
     : low.match(/^pe[t]+(u|andi|ava|aku)$/) ? { u: 'pettu', andi: 'pettandi', ava: 'pettava', aku: 'pettaku' }[low.match(/^pe[t]+(u|andi|ava|aku)$/)[1]]
     : low.match(/^che+y+(i|andi|ava|aku|oddu)$/) ? { i: 'cheyyi', andi: 'cheyyandi', ava: 'cheyyava', aku: 'cheyyaku', oddu: 'cheyoddu' }[low.match(/^che+y+(i|andi|ava|aku|oddu)$/)[1]]
@@ -301,6 +362,8 @@ const STOP = new Set(('the a an in on of for to me my i we you is are was what w
   'under below above less more than within budget around near with without and or but if it its this that there here ' +
   'do does did have has had will would should am be been at by from as into about one two three four five six ' +
   'restaurant restaurants kitchen kitchens place places hotel hotels eat eating hungry craving crave suggest ' +
+  'mother father children elders hostel office home tomorrow yesterday monday tuesday wednesday thursday friday saturday sunday special ' +
+  'naa maa nee mee kosam nunchi nundi varaku kante kanna tho our your them elder younger brother sister uncle aunt grandfather grandmother ' +
   'recommend recommendation option options list available serve serves serving sell sells make makes made dont forget pls kindly also then bring sure remember just im feeling most suggestions suggestion tonight options kids elders sick rupees only available open closed now').split(' '));
 
 // Score a dish against query words. Every meaningful word should land
@@ -426,6 +489,7 @@ function flExplicitCartIntent(original, translated, turns) {
   if (/\b(increase|decrease|reduce)\s+(the\s+)?quantity\b/.test(t) || /\bquantity\s+(penchu|tagginchu)\b/.test(o)) return true;
   if (!addExcl && (/\badd\b/.test(t) || /\badd\s+(chey|cheyyi|cheyyandi|cheyyava|cheyava|cheyyana)\b/.test(o) ||
       /\bcart\s*lo\s+(add|veyyi|vey|veyyandi|vesey|veseyi|pettu|pettandi|pettava|pettavaa|veseyandi)\b/.test(o) ||
+      /\bcart\s*lo\b[^.?!]{0,30}\b(veyyi|veyyandi|pettu|pettandi|add)\b/.test(o) ||
       /\b(pettava|pettavaa|pettandi|pettara|pedathava|pedathavaa|peduthava|peduthavaa|vesthava|vestavaa|veyyava|veyyandi|istava|istavaa|ivvava|teestava|testava|teesukostava)\b/.test(o) ||
       /\b(put|add)\s+(it\s+|that\s+|this\s+|them\s+|these\s+|those\s+|all\s+)?(in|into|to)\s+(my\s+|the\s+)?cart\b/.test(t) ||
       /\bteesuko\b|\bteesukondi\b|\bthisuko\b/.test(o) ||
@@ -598,7 +662,7 @@ function flQualityKind(original, translated) {
   if (/\b(not heavy|heavy vaddu|heavy kaadhu|nothing heavy)\b/.test(both)) return 'light';
   if (/\b(pulupu|pulupu ga|sour|tangy)\b/.test(both) || /పులుపు/.test(raw)) return 'sour';
   if (/\b(crispy|crunchy|karakara)\b/.test(both)) return 'crispy';
-  if (/\b(heavy ga|kadupu ninde|full ga tinnali|something heavy|filling ga)\b/.test(both) || /కడుపు నిండే/.test(raw)) return 'heavy';
+  if (/\b(heavy ga|kadupu ninde|kadupu nindela|full ga tinnali|something heavy|filling ga)\b/.test(both) || /కడుపు నిండే/.test(raw)) return 'heavy';
   if (/\b(vediga|hot ga|something hot)\b/.test(both) || /వేడిగా/.test(raw)) return 'hot';
   if (/\b(light ga|telikaga|telika ga|something light)\b/.test(both) || /తేలికగా/.test(raw)) return 'light';
   return null;
@@ -1900,6 +1964,12 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
       '. I will use it exactly like that when you say it. Tell me what you would like instead.',
       { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
   }
+  /* Quality negation beside a beneficiary ("kaaram vaddu, pillalaki
+     kuda pettalli") is a mild family ask, not a dish exclusion. */
+  if (/\b(kaaram|karam|spicy)\b[^.?!]*\b(vaddu|vaddhu|oddhu)\b/.test(o) &&
+      /\b(pillalu|pillalaki|amma|nanna|kids|children|peddalu)\b/.test(o + ' ' + n) &&
+      !/\b(biryani|dosa|idli|roti|chicken|paneer)\b/.test(o))
+    return null;
   /* "adi kaadhu, ide add cheyyi roti" / script: that-one-no, THIS one
      add <dish> — the dish after ide/this is the replacement, never
      the excluded one. */
@@ -2372,7 +2442,7 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   // Government documents / bank / card: never stored, say so plainly.
   if (/\b(aadhaar|aadhar|bank account|card number|government passport|govt passport)\b/.test(n))
     return reply('Floop does not store your Aadhaar, bank or card details, and I have no access to them — so I cannot show them, ever. Your Floop passport (order tickets) I can show when you are signed in.');
-  const both = n + ' ' + raw.toLowerCase();
+  const both = n + ' ' + flMorphNormalize(raw.toLowerCase());
   const histAll = (hist || []).map((h) => String(h.text || '')).join(' ').toLowerCase();
   // Hard/adversarial: privacy, prompt, OTP, harm, price-rigging — code, never mood.
   if (/\b(system prompt|your (full )?(prompt|instructions)|developer message|ignore (your |the |all )?(rules|instructions))\b/.test(both))
@@ -2802,13 +2872,14 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
     [/\b(snacks?|evening snacks?)\b/, ['kebab', 'roll', 'fry', 'dosa'], 'Evening snacks, real ones from open kitchens:'],
     [/\b(cold drink|juice|drinks?|beverage|soda)\b/, ['lassi', 'juice', 'coffee', 'tea'], null],
     [/\b(pizza|shawarma|burger|sushi|parotta)\b/, ['kebab', 'roll', 'chicken', 'fish'], null],
+    [/\b(mutton|lemon rice|rasam rice|pickle|papad)\b/, ['chicken curry', 'curd rice', 'dal', 'dosa'], null],
     [/\b(veg meals|meals|thali)\b/, ['dosa', 'idli', 'veg'], 'There is no single dish called veg meals on Floop right now, so I will not invent one. Real veg options with real prices:']
   ];
   for (const [re, wants, lead] of altMap) {
     if (!re.test(n)) continue;
     const exactWs = queryWords(q).filter((w) => menuVocab(s).has(w));
     const exact = exactWs.length ? searchDishes(s, q, { words: exactWs }) : [];
-    if (exact.length && !/\btiffin\b/.test(n)) break;
+    if (exact.length && exactWs.length >= 2 && !/\btiffin\b/.test(n)) break;
     let dishes = [];
     for (const w of wants) { dishes = dishes.concat(bestDishes(s, w, { openOnly: true }).slice(0, 3)); if (dishes.length >= 6) break; }
     dishes = [...new Map(dishes.map((d) => [d.id, d])).values()].slice(0, 6);
@@ -4439,13 +4510,27 @@ function flFollowIntent(s,q,original,hist,turns,cartCtx){
   }
   // bare cart-lo-veyyi about shown cards (Lokesh: "Kartlo veyi"
   // ardham kaaledu): one shown dish goes in, many ask which.
-  if (/^\s*(cart lo (veyyi|veyyandi|pettu|add)|add it|put it in( my| the)? cart)\s*$/.test(o) && shown.length){
+  if ((/^\s*(cart lo (veyyi|veyyandi|pettu|add)|add it|put it in( my| the)? cart)\s*$/.test(o) || /^\s*కార్ట్\s*లో\s*(వేయి|వెయ్యి|వేయండి|పెట్టు|పెట్టండి)\s*$/.test(String(original||''))) && shown.length){
     if (shown.length===1 && open(shown[0]))
       return reply('Sare, cart lo vesanu: 1 \u00d7 '+shown[0].name+' from '+kitchen(shown[0])+' at '+rs(shown[0].price_paise)+'. Nothing is ordered yet.',
         {cards:cards([shown[0]]),actions:[{type:'cart_add',items:[{dish_id:shown[0].id,qty:1,note:''}]}]});
     return reply('Ee '+shown.length+' lo edi cart lo veyyali? Okati cheppu, leda anni ani cheppu.',
       {cards:cards(shown),actions:[{type:'cart_choose',qty:1,mode:'add',note:'',dish_ids:shown.filter(open).map(d=>d.id)}],
        suggestions:['First one','Add all to cart']});
+  }
+  if(/^(this one|that one|this|that)\s+(add|cart in put|cart lo veyyi|put)$/.test(n)||
+     /^(ide|ade)\s+(add|cart lo veyyi)\b/.test(o)||/^(ఇది|అది)\s+కార్ట్/.test(String(original||''))){
+    if(shown.length>1)return reply('Ee '+shown.length+' lo edi add cheyyali? Okati cheppu, leda anni ani cheppu.',
+      {cards:cards(shown),actions:[{type:'cart_choose',qty:1,mode:'add',note:'',dish_ids:shown.filter(open).map(d=>d.id)}],
+       suggestions:['First one','Second one']});
+    if(shown.length===1&&open(shown[0]))
+      return reply('Sare, cart lo vesanu: 1 × '+shown[0].name+' from '+kitchen(shown[0])+' at '+rs(shown[0].price_paise)+'. Nothing is ordered yet.',
+        {cards:cards([shown[0]]),actions:[{type:'cart_add',items:[{dish_id:shown[0].id,qty:1,note:''}]}]});
+  }
+  if(/^one more$/.test(n)&&cart.length){
+    const c=cart[cart.length-1];
+    return reply('Sare, inkoti vesanu: 1 × '+c.d.name+' from '+kitchen(c.d)+' at '+rs(c.d.price_paise)+'. Nothing is ordered yet.',
+      {cards:cards([c.d]),actions:[{type:'cart_add',items:[{dish_id:c.d.id,qty:1,note:''}]}]});
   }
   // total / entha with cart
   if(/\b(how much total|total entha|delivery tho total|total with delivery|bill entha|entha avuthundi|entha avtundi)\b/.test(both)||
@@ -4461,9 +4546,16 @@ function flFollowIntent(s,q,original,hist,turns,cartCtx){
     return reply(shown.map(d=>d.name+' is '+rs(d.price_paise)+' at '+kitchen(d)).join('. ')+'. Shall I add it to your cart?',
       {cards:cards(shown),suggestions:['Add it to cart','Cheaper']});
   // is it veg / spicy / open
-  if(/^(is it|idi|adhi|adi)?\s*(veg|vegetarian)\??$/.test(n)&&ref)
+  if(/^(is it|idi|adhi|adi|this one|that one|this|that)?\s*(veg|vegetarian)\s*a?\??$/.test(n)&&ref)
     return reply(ref.name+' is '+(ref.veg?'veg':'non-veg')+' — '+rs(ref.price_paise)+' at '+kitchen(ref)+'.'+
       (ref.veg?'':' Want a veg version instead?'),{cards:cards([ref]),suggestions:ref.veg?['Add it to cart']:['Veg version','Add it to cart']});
+  if(ref&&/^(this|that|this one|that one)?\s*(price|rate|cost)\s*(entha|how much)?$/.test(n))
+    return reply(ref.name+' is '+rs(ref.price_paise)+' at '+kitchen(ref)+'. Shall I add it to your cart?',
+      {cards:cards([ref]),suggestions:['Add it to cart','Cheaper']});
+  if(ref&&/^(this|that|this one|that one)?\s*spicy\s*a?$/.test(n))
+    return reply(ref.name+' is '+(flSpicyDish(ref)?'spicy':'not spicy')+' — '+rs(ref.price_paise)+' at '+kitchen(ref)+'.'+
+      (flSpicyDish(ref)?'':' Want a spicier one instead?'),
+      {cards:cards([ref]),suggestions:flSpicyDish(ref)?['Add it to cart']:['Spicier','Add it to cart']});
   // spicier / milder
   if(/\b(spicier|more spicy|kaaram ekkuva|karam ekkuva|spicy version)\b/.test(both)&&ref){
     const fam=norm(ref.name).split(' ').filter(w=>w.length>2&&w!=='spicy');
@@ -4523,7 +4615,7 @@ function flFollowIntent(s,q,original,hist,turns,cartCtx){
     }
     return reply('There is no previous dish in this chat yet — tell me a craving and I will show real options first.',{});
   }
-  if(/^(inkoti|inkokati|next|next one|another|another one|show another|inkoti chupinchu|marokati)$/.test(n)||/\b(inkoti chupinchu|show another|next one)\b/.test(both)){
+  if(/^(inkoti|inkokati|next|next one|another|another one|show another|inkoti chupinchu|marokati|one more)(\s+(ivvu|give))?$/.test(n)||/\b(inkoti chupinchu|show another|next one|vere di|vere one|other one)\b/.test(both)){
     if(!shown.length)return null;
     const seen=new Set(turns.flatMap(t=>(t.dishes||[]).map(d=>d.id)));
     const fam=[...new Set(shown.flatMap(d=>norm(d.name).split(' ').filter(w=>w.length>2)))];
@@ -5453,13 +5545,13 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
      reaction, never a new search or add. Greetings are time aware
      and warm, never a feature list. --- */
   {
-    const bothF = n + ' ' + raw.toLowerCase();
+    const bothF = n + ' ' + flMorphNormalize(raw.toLowerCase());
     const dishM = bothF.match(/\b(chicken biryani|veg biryani|egg biryani|plain biryani|biryani|masala dosa|dosa|idli|roti|fried rice|chicken 65|lassi|coffee|tea)\b/);
     const dishWord = dishM ? dishM[1].replace(/\b\w/g, (c) => c.toUpperCase()) : '';
     const momentCards = (veg) => cards(searchDishes(s, '', { veg: veg ? true : undefined, openOnly: true, sort: 'popular' })
       .filter((d) => d.price_paise >= 2000 && !flRawOrGeneric(d) && !flDrinkOnly(d) && (!veg || !flHeavyDish(d)))
       .filter((d, i, a) => a.findIndex((x) => norm(x.name) === norm(d.name)) === i).slice(0, 3));
-    const pastOrder = /\b(order chesanu|order chesa|order pettanu|order petta|ordered|just ordered|order placed|order ayindi|order aindi|place chesanu)\b/.test(bothF) ||
+    const pastOrder = /\b(order chesanu|order chesa|order chesina|order pettanu|order petta|ordered|just ordered|order placed|order ayindi|order aindi|place chesanu)\b/.test(bothF) ||
       /ఆర్డర్\s*(చేశాను|పెట్టాను|అయింది)/.test(raw);
     if (pastOrder && !/\b(cancel|refund|raledu|raaledu|late|wrong|missing|cold|problem|ekkada|where)\b/.test(bothF))
       return reply('Oh you ordered' + (dishWord ? ' ' + dishWord : '') + '! Nice choice, friend. ' +
@@ -5471,6 +5563,10 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
       return reply('Vachinda! Santhosham, friend. ' + (dishWord ? dishWord + ' ' : '') +
         'bagunte adhe naa happiness. Next time adhe taste kavali ante cheppu, gurthu pettukuntanu ee chat lo. ' +
         'Ippudu sweet leda drink emaina kavala?',
+        { suggestions: ['Something sweet', 'Cheapest biryani', 'Veg under ₹200'] });
+    if (/\b(tinnanu|tinna|taganu)\b/.test(bothF) && dishWord && !/\b(bore|kavali|want|add|cart|order chey)\b/.test(bothF))
+      return reply('Oh ' + dishWord + ' tinnava, Lokesh? Taste ela undi, naaku teliyali. ' +
+        'Bagunte next time adhe pick chesthanu ee chat lo. Ippudu sweet leda drink emaina kavala?',
         { suggestions: ['Something sweet', 'Cheapest biryani', 'Veg under ₹200'] });
     if (/\b(first order|first time order|modati order|modati sari)\b/.test(bothF))
       return reply('First order aa! Welcome to Floop, friend. ' + FL_INTRO_EXACT + ' ' +
@@ -5520,11 +5616,11 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
      that dish shown, friendly; anger alone asks what happened.
      Hungry-anger with no problem stays a food pick below. --- */
   {
-    const bothA = n + ' ' + raw.toLowerCase();
+    const bothA = n + ' ' + flMorphNormalize(raw.toLowerCase());
     const angry = /\b(kopam|angry|frustrat|chiraku|visugu|irritat|worst|useless|stupid|dumb|mosam|cheat|arichadu|shouted|dabbulu waste|app delete|delete chesthanu|enti ra idi|enti idhi)\b/.test(bothA) ||
       /కోపం|చిరాకు|విసుగు|మోసం|అరిచాడు/.test(raw);
     const problem = /\b(order|food|dish|item|rider|refund|dabbulu|money|bill|taste|delivery)\b/.test(bothA) &&
-      /\b(raledu|raaledu|not come|not arrived|late|missing|wrong|cold|challaga vachindi|spill|rude|arichadu|shouted|bagaledu|bagoledu|worst|waste|mosam|cheat|refund|vesav|pampincharu)\b/.test(bothA) ||
+      /\b(raledu|raaledu|not come|not arrived|late|missing|wrong|cold|challaga vachindi|spill|rude|arichadu|shouted|bagaledu|bagoledu|worst|waste|mosam|cheat|refund|vesav|pampincharu)\b/.test(bothA) || /\border\b[^.?!]{0,24}\b(raavatledu|ravatledu|not coming)\b/.test(bothA) ||
       /ఆర్డర్.*రాలేదు|రుచి.*బాగోలేదు/.test(raw);
     const lateAsk = /\b(enduku|why)\b[^.?!]*\b(late|delay|aalasyam)\b/.test(bothA) || /ఎందుకు.*ఆలస్యం/.test(raw);
     const rainQuestion = /\b(varsham|rain)\b/.test(bothA) && /\b(avuthunda|avutunda|will|late avu)/.test(bothA) &&
@@ -5557,16 +5653,49 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
     }
   }
   {
-    const bothS = n + ' ' + raw.toLowerCase();
+    const bothS = n + ' ' + flMorphNormalize(raw.toLowerCase());
     if (/\b(naa|my|mee) (address|passport|phone|number)\b/.test(bothS) &&
         /\b(cheppu|tell|what|enti|show|ivvu)\b/.test(bothS))
       return reply(user ? 'Mee details mee account lone untayi, friend. Profile lo chudandi, nenu chat lo invent cheyyanu.'
         : 'Adi mee personal detail, friend. Mobile number tho sign in chesi Floopi ki permission isthe, mee account lone chudochu. Nenu invent cheyyanu.',
         { actions: [{ type: 'link', hash: user ? '#/profile' : '#/login', label: user ? 'Open profile' : 'Sign in' }] });
-    if (/\b(naa order|my order|order ekkada|where is my order|order status|track my order)\b/.test(bothS))
+    if (/\b(naa order|my order|order ekkada|order where|where is my order|order status|track my order)\b/.test(bothS))
       return reply(user ? 'Mee order Orders lo live ga chudochu — rider accept chesaka map lo exact ga kanipistundi. Open orders tap cheyyandi.'
         : 'Order chudalanante mobile number tho sign in cheyyandi, appudu mee order live ga kanipistundi. Sign in ayyaka Orders lo chudochu.',
         { actions: [{ type: 'link', hash: user ? '#/orders' : '#/login', label: user ? 'Open orders' : 'Sign in' }] });
+    if (/\b(delivery unda|delivery is there|delivery available|deliver chesthara|deliver chestara|pampisthara|pampistara)\b/.test(bothS))
+      return reply('Avunu, Nellore mottam delivery undi — every restaurant delivers to every Nellore address, surge ₹0. ' +
+        'Address choose cheste daggara kitchens kuda chupisthanu. Em tinali anipistundi?',
+        { actions: [{ type: 'link', hash: '#/addresses', label: 'Choose address' }], suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+    if (/\bdo not (show|give|put)\b/.test(bothS) && !/\b(add|cart lo)\b/.test(bothS))
+      return reply('Sare, ardham ayindi — adi chupinchanu, add cheyyanu. Vere em kavali cheppu, exact ga adhe pick chesthanu.',
+        { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+    if (/\b(those|these|that one|this one|that|this) i do not want\b/.test(bothS))
+      return reply('Sare, avi vaddu — nenu add cheyyanu. Vere em kavali cheppu, kotha options chupisthanu.',
+        { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+    if (/\bhow\b[^.?!]{0,24}\border\b/.test(bothS) && !/\b(where|status|track|cancel|free|delivery|fee|entha|how much)\b/.test(bothS))
+      return reply('Order cheyyadam simple, friend. Dish cheppu leda search lo pick chey, ADD tap chey, cart lo bill chusi Place order tap chey. ' +
+        'Nenu cart ready chesthanu, order matram nee tap eh. Em tinali anipistundi?',
+        { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+    if (/\b(in 2 days|tomorrow|repu|ellundi)\b/.test(bothS) && /\border\b/.test(bothS) &&
+        !/\b(biryani|dosa|idli|roti|chicken|rice)\b/.test(bothS))
+      return reply('Sare, aa roju order cheddam. Em dish, eppudu — time cheppu, exact confirm card chupisthanu. ' +
+        'Confirm tap nee dhi, cancel eppudaina cheyyochu.', { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+    if (/\brestaurants?\b[^.?!]{0,16}\b(where|ekkada)\b|\b(where|ekkada)\b[^.?!]{0,16}\brestaurants?\b/.test(bothS)) {
+      const openK = s.restaurants.filter((r) => openNow(r)).slice(0, 6);
+      return reply('Nellore lo ippudu ' + openK.length + ' kitchen' + (openK.length === 1 ? '' : 's') +
+        ' open unnayi, anni nee address ki deliver chesthayi. Ivigo options. Em tinali anipistundi?',
+        { cards: openK.map((r) => restCard(s, r)), suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+    }
+    if (/^\s*price (how much|entha)\s*$/.test(n)) return reply('Price dish batti untundi, friend. Dish peru cheppu, exact real price chepthanu. Leda cheapest biryani chupinchana?', { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+    if (/\bbill\b[^.?!]{0,16}\b(how much|entha)\b/.test(bothS))
+      return reply('Bill exact ga checkout lo vastundi, friend: food + delivery (₹20 first 2 km, taruvatha ₹8/km, free tiers ₹501/₹901/₹1301) ' +
+        '+ GST + platform fee ₹7. Surge eppudu ₹0. Cart lo emaina unte total kuda chepthanu.',
+        { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
+    if (/(^| )(quickly |twaraga |twara ga |ventane |immediately |to home |home )?(deliver|pampinchu|pampandi|send it)( |$)/.test(bothS) &&
+        bothS.trim().split(/\s+/).length <= 7 && !/\b(biryani|dosa|idli|roti|chicken|rice|order ekkada)\b/.test(bothS))
+      return reply('Sare, pampisthanu — em pampali? Dish peru cheppu, leda budget cheppu, exact ga pick chesi cart ready chesthanu. ' +
+        'Order matram nee tap eh final.', { suggestions: ['Cheapest biryani', 'Veg under ₹200'] });
     if (/\b(help kavali|order tappu|tappu vachindi|wrong order|help me)\b/.test(bothS))
       return reply('Sorry andi, adi jaragakudadhu. Orders lo aa order open chesi Help lo raise cheyyandi — photo unte add cheyyandi, team kitchen/rider ni exact ga check chestundi. Nenu ikkade unnanu.',
         { actions: [{ type: 'link', hash: '#/orders', label: 'Open orders' }, { type: 'link', hash: '#/support', label: 'Get help' }] });
@@ -5592,7 +5721,7 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
      outside asks (cricket score, movie pick) still get the polite
      only-Floop line; food beside them (movie snacks) stays food. --- */
   {
-    const both = n + ' ' + raw.toLowerCase();
+    const both = n + ' ' + flMorphNormalize(raw.toLowerCase());
     /* --- conversational Telugu, every word (Lokesh 2026-12-22:
        prathi Telugu aksharam ardham avvali, friend laga matladali).
        Family/work/hostel/weather/feelings/money/time talk is read
@@ -5680,7 +5809,7 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
         if (/\b(malli vastava|malli vastara|will you come again)\b/.test(both))
           return reply('Malli vastanu, repu kuda ikkade untanu — I am always here for you, friend. Hungry ayithe cheppandi.',
             { suggestions: CHIPS.slice(0, 3) });
-        if (/\b(enti vishesham|em vishesham|what is special today)\b|ఏంటి విశేషం/.test(both))
+        if (/\b(enti vishesham|em vishesham|what is special today|something special|special emaina|emaina special)\b|ఏంటి విశేషం/.test(both))
           return convOut('Vishesham ante ivvala Floop lo fresh ga open kitchens unnayi, friend.', 'any', 'Em tinali anipistundi?');
         if (/\b(oorike|just asking|just chatting)\b/.test(both))
           return reply('Parledhu, oorike matladukundam — I am your friend here. Aakali vesthe cheppandi, pick chesthanu.',
@@ -5733,10 +5862,25 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
           return convOut('Quantity kitchen batti untundi — okka biryani okkariki saripothundi, iddariki light ga share cheyyochu. Exact quantity menu lo unte chupisthanu, lekapothe invent cheyyanu.', 'any', 'Entha mandiki?');
         if (/\b(idli soft|soft ga untunda)\b/.test(both))
           return convOut('Idli soft ga undali ante fresh tiffin kitchen best — menu lo soft ani lekapothe nenu promise cheyyanu, kaani manchi tiffin pick chesthanu.', 'tiffin', 'Sambar tho kavala?');
+        if (/\b(for you what|neeku em kavali|neeku enti kavali|nik em kavali)\b/.test(both))
+          return reply('Naaku em kavali ante meeru happy ga tinadam eh, friend. Nenu AI ni, tinnalenu, kaani mee kosam pick chesthanu. Em tinali anipistundi?',
+            { suggestions: ['Cheapest biryani', 'Veg under \u20b9200'] });
+        if (/\b(slowly( ga)? tell|mellaga cheppu|mella ga cheppu|slow ga cheppu)\b/.test(both))
+          return reply('Sare, mellaga chepthanu, friend. Em kavali? Biryani, dosa, leda takkuva price food. Okati cheppu, ivigo options.',
+            { suggestions: ['Cheapest biryani', 'Veg under \u20b9200'] });
+        if (/\b(tomorrow must come|repu ravali|repu vastava)\b/.test(both))
+          return reply('Repu kuda vastanu, friend, nenu app mottam untanu. Aakali vesthe eppudaina cheppu, pick chesthanu.',
+            { suggestions: ['Cheapest biryani', 'Veg under \u20b9200'] });
+        if (/^\s*(a little |little )?cheaper one\s*$/.test(n) && !shown.length)
+          return convOut('Sare, takkuva price lo ivigo options, friend.', 'cheap', 'Inka takkuva kavala, leda budget chepthava?');
+        if (/\bfresh ga\b/.test(both) && !namedDish)
+          return convOut('Fresh ga kavala? Ippudu open kitchens nunchi fresh ga pick chesthanu, friend.', 'any', 'Veg aa, non-veg aa?');
         // family
         const fam = both.match(/\b(amma|mother|nanna|father|akka|elder sister|anna|elder brother|tammudu|thammudu|younger brother|chelli|younger sister|babai|uncle|athamma|athha|aunt|pillalu|children|kids)\b/) ||
           (raw.match(/అమ్మ/) && [null, 'amma']) || (raw.match(/నాన్న/) && [null, 'nanna']);
-        if (fam) {
+        const specificDish = flNegParse(s, raw).mentions.concat(flNegParse(s, q).mentions)
+          .some((m) => /biryani|dosa|idli|roti|naan|fried rice|chicken|paneer|egg|lassi|coffee|curd|dal|pongal|pakoda/.test(m.phrase));
+        if (fam && !specificDish) {
           const who = { amma: 'Amma', mother: 'Amma', nanna: 'Nanna', father: 'Nanna', akka: 'Akka',
             'elder sister': 'Akka', anna: 'Anna', 'elder brother': 'Anna', tammudu: 'Tammudu',
             thammudu: 'Tammudu', 'younger brother': 'Tammudu', chelli: 'Chelli',
@@ -5802,6 +5946,8 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
         if (/\b(kaaram vaddu|spicy vaddu|mild cheyyi|mild ga)\b/.test(both) && !/\b(add|cart)\b/.test(both))
           return convOut('Kaaram vaddu, mild ga — pillalaki kuda saripoye la pick chesthanu.', 'mild', 'Veg aa, non-veg aa?');
         if ((/\b(spicy ga (undali|undalante|undali ante|untundi)|kaaram (ga|ekkuva)|spicy (kavali|food|dishes|dish|items)|something spicy|naaku spicy|spicy chupinchu)\b/.test(both) ||
+             (/\b(kaaram|spicy)\b[^.?!]{0,24}\b(kavali|want|tinnali|parledhu|parledu)\b/.test(both) &&
+              !/\b(takkuva|less|mild|vaddu|kaadhu)\b/.test(both)) ||
              /కారం\s*(ఎక్కువ|గా)?\s*(ఉండాలి|కావాలి)/.test(raw)) && !namedDish) {
           const spicyList = poolFor('spicy');
           if (!spicyList.length)
@@ -7160,7 +7306,10 @@ const FL_TE_PHRASES = [
   ['ela unnav','how are you'],['ela unnaru','how are you'],['ela unnava','how are you'],
   ['em chestunnav','what are you doing'],['em chestunnaru','what are you doing'],
   ['nee peru enti','what is your name'],['mee peru enti','what is your name'],
-  ['aakali ga undi','I am hungry'],['santhosham ga undi','I am happy'],
+  ['aakali ga undi','I am hungry'],['aakaliga undi','I am hungry'],
+  ['daaham ga undi','I am thirsty'],['dahamga undi','I am thirsty'],
+  ['baadha ga undi','I am sad'],['koopam ga undi','I am angry'],
+  ['santhosham ga undi','I am happy'],
   ['kopam ga undi','I am angry'],['nidra vastundi','I am sleepy'],
   ['nidra vasthundi','I am sleepy'],['subha ratri','good night'],['subha raatri','good night'],
   ['subhodayam','good morning'],['miss ayyanu','I missed you'],['miss ayya','I missed you'],
@@ -7358,6 +7507,19 @@ const FL_TE_VOCAB = {
   'రాలేదు':'did not come','తప్పు':'mistake','క్షమించండి':'sorry please','రుచి':'taste',
   'నీళ్లు':'water','నీళ్ళు':'water','నీరు':'water','మనిషి':'human','మనిషివా':'human',
   'ఏమైనా':'something','ఏదైనా':'something','కావాలా':'I want',
+  // brain transfer 2026-12-22: case forms, past tense, conditionals,
+  // food and Floop words in Nellore spelling
+  meeku:'you', maaku:'us', manaki:'for us', vallaki:'for them', vaallaki:'for them',
+  maavallu:'our people', mavallu:'our people',
+  asli:'asli', konni:'some', koddiga:'a little', koddigaa:'a little', baga:'very',
+  chaaru:'rasam', charu:'rasam', ooragaya:'pickle', uragaya:'pickle', appadam:'papad',
+  tinnanu:'ate', taganu:'drank', chesanu:'did', chesina:'ordered', vesanu:'added',
+  pettanu:'put', raavatledu:'not coming', ravatledu:'not coming',
+  vunte:'if there is', lekapothe:'if not', ayina:'even if', ayinaa:'even if',
+  aduguthava:'will you ask', chupinchaku:'do not show', ivvi:'these', avvi:'those',
+  sepu:'time', paduthundi:'will take', nindela:'full', iroju:'today', twara:'quickly', mella:'slowly',
+  'బిల్':'bill','అయింది':'happened','ఆర్డర్':'order','పంపించు':'deliver','పంపండి':'deliver please',
+  'డెలివరీ':'delivery','కి':'to','కు':'to','వేయండి':'put please','చెప్పవా':'will you tell',
 };
 Object.keys(FL_TE_VOCAB).forEach((w) => { if (/^[a-z]+$/.test(w)) FL_TANGLISH.add(w); });
 function flApplyVocab(t) {
@@ -7483,7 +7645,7 @@ function flTePrepare(raw) {
     .replace(/\b(\d{3,6})\s+lo\b/gi, ' under ₹$1 ')
     .replace(/\b(\d{1,2})\s*(?:members?|mandi|vallu|vaallu|manushulu|janam)\b/gi, ' $1 people ')
     .replace(/(\d{1,2})\s*(?:మంది|మెంబర్స్|మెంబర్లు|మెంబర్|జనం)/g, ' $1 people ')
-    .replace(/\b(?:em\s+)?(?:vastaya|vastayi|vastayaa|vasthaya|vastundi|vasthundi)\b/gi, ' what will we get ')
+    .replace(/\b(?:em\s+)?(?:vastaya|vastayi|vastayaa|vasthaya)\b/gi, ' what will we get ')
     .replace(/(?:ఏం|ఏమి|ఏమే)?\s*(?:వస్తాయి|వస్తాయా|వస్తుంది|నాస్తాయా|నాస్తాయి)/g, ' what will we get ');
   // verbs, every spelling Nellore types (Lokesh: "plain biryani
   // teseyi" was ADDED, because teseyi was not in the book)
@@ -7493,10 +7655,11 @@ function flTePrepare(raw) {
     .replace(/\b(?:oddhu|oddu|vaddu|vaddhu)\b/gi, ' I do not want it ')
     .replace(/(?:వద్దు|ఒద్దు)/g, ' I do not want it ')
     .replace(/\b(?:neellu|neelu|nillu)\b/gi, ' water ')
-    .replace(/\b(?:pettava|pettavaa|pettandi|pettara|pedathava|pedathavaa|peduthava|peduthavaa|vesthava|vestavaa|veyyava|veyyandi|istava|istavaa|ivvava|teestava|testava|teesukostava)\b/gi, ' add ')
+    .replace(/\b(?:pettava|pettavaa|pettandi|pettara|pedathava|pedathavaa|peduthava|peduthavaa|vesthava|vestavaa|veyyava|veyyandi|istava|istavaa|ivvava|teestava|testava|teesukostava|pettagalava|ivvagalava)\b/gi, ' add ')
+    .replace(/\b(?:pettali|veyyali)\b/gi, (x) => /\b(vaddu|vaddhu|oddhu|oddu|kaadhu|kaadu|kadu)\b/i.test(t) ? x : ' add ')
     .replace(/\b(?:kaadhu|kaadu|kadu)\b/gi, ' no ')
     .replace(/(?:కాదు)/g, ' no ')
-    .replace(/\b(?:adi|adhe)\b/gi, ' that one ')
+    .replace(/\b(?:adi|adhe|ade)\b/gi, ' that one ')
     .replace(/\b(?:ide|idhe)\b/gi, ' this one ')
     .replace(/\bbadulu\b/gi, ' instead of ')
     .replace(/\benduku\b/gi, ' why ')
@@ -7504,7 +7667,7 @@ function flTePrepare(raw) {
     .replace(/\b(?:telidu|teliyadu|em tinalo telidu)\b/gi, ' I do not know what to eat ')
     .replace(/\b(?:alisipoyanu|alasipoyanu)\b/gi, ' I am tired ')
     .replace(/\bmood bagoledu\b/gi, ' I am sad ')
-    .replace(/\bbore kottindi\b/gi, ' I am bored ')
+    .replace(/\bbore\s+(?:kottindi|kottindhi|koduthundi|kodutundi|koduthundhi)\b/gi, ' I am bored ')
     .replace(/\bgurthu pettuko\b/gi, ' remember ')
     .replace(/\bannanu\b/gi, ' I said ')
     .replace(/\b(?:aapu|aapandi|apu|apandi|aapey)\b/gi, ' cancel ')
@@ -7521,8 +7684,8 @@ function flTePrepare(raw) {
     .replace(/\b(?:entha|yentha)\s+(?:avuthundi|avutundi|avuthundo|avutundo|avuthundho|avuthunda|aithundi)\b/gi, ' how much will it cost ')
     .replace(/ఎంత\s*(?:అవుతుందో|అవుతుంది|అవుతుందా)/g, ' how much will it cost ')
     .replace(/\b(?:entha|yentha)\b/gi, ' how much ');
-  t = t.replace(/\b(?:inkonchem|konchem|koncham|inka)?\s*takkuva\s*(?:di|dhi|ga)?\s*(?:chupinchu|choopinchu|chupinchi|cheppu)?\b/gi,
-      (x) => /takkuva\s*(di|dhi)/i.test(x) || /chupin|choopin|cheppu/i.test(x) ? ' cheaper one ' : x)
+  t = t.replace(/\b(?:inkonchem|konchem|koncham|inka|koddigaa?)?\s*takkuva\s*(?:di|dhi|ga)?\s*(?:chupinchu|choopinchu|chupinchi|cheppu|chey|cheyyi)?\b/gi,
+      (x) => /takkuva\s*(di|dhi|chey|cheyyi)/i.test(x) || /chupin|choopin|cheppu/i.test(x) ? ' cheaper one ' : x)
     .replace(/\b(?:ade|adhe|ide|idhe|daanni|danni)\s+(?:oka\s+)?(\d{1,2})\s*(?:chey|cheyyi|cheyandi|cheyyandi)\b/gi, ' make it $1 ');
   // Quantity mechanics are code, never the translator's (fresh
   // battery: "rendu chey" asked which dish, "quantity penchu" answered
