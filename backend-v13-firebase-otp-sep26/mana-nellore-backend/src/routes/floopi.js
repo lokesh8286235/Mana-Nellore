@@ -11691,7 +11691,7 @@ function flTierFor(prov, route) {
 }
 /* Batch 3 whole-language rebuild: code guardrails only.
    Hard constraints filter before ranking; unknown allergen tag = cannot confirm. */
-function flDishText(d){return norm([d.name,d.category,d.description,(d.allergens||[]).join(' ')].join(' '));}
+function flDishText(d){return norm([d.name,d.category,d.description,Array.isArray(d.allergens)?d.allergens.join(' '):String(d.allergens||'')].join(' '));}
 function flHardFilter(list,a){
  a=a||{}; const ex=[].concat(a.excluded_ingredients||[],a.allergens||[]).map(x=>norm(x)).filter(Boolean);
  if(a.egg_free) ex.push('egg');
