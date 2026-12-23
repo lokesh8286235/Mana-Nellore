@@ -4610,7 +4610,7 @@ function flSlots(hist,current){
 async function flSlotIntent(s,q,raw,user,hist,turns,cartCtx){
   const sl=flSlots(hist,raw);
   const cur=sl.curText, words=cur.trim().split(/\s+/).filter(Boolean);
-  const bare=words.length<=7;
+  const bare=words.length<=7||(words.length<=11&&sl.histDish&&/\b(change|marchu|spicy|kaaram|mild|best|order|yes|avunu)\b/.test(cur));
   if(!bare&&!(sl.event&&words.length<=14)) return null;
   if(!(hist||[]).length&&!/\b(naa peru|my name is)\b/i.test(String(raw))) return null;
   const signedIn=!!(user&&user.role==='customer');
