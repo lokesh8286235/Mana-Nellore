@@ -4630,8 +4630,8 @@ async function flSlotIntent(s,q,raw,user,hist,turns,cartCtx){
       const sc=await scheduleIntent(s,merged,user,turns).catch(()=>null); if(sc) return sc;}
   }
   // time correction, dish same: 7 kaadhu 7:30 marchu dish ade
-  if(sl.histDish&&/\b(marchu|change)\b/.test(cur)&&/\b\d{1,2}[:.]\d{2}\b/.test(cur)){
-    const tm=cur.match(/\b(\d{1,2})[:.](\d{2})\b/);
+  if(sl.histDish&&/\b(marchu|change)\b/.test(cur)&&/\b\d{1,2}[:. ]\d{2}\b/.test(cur)){
+    const tm=cur.match(/\b(\d{1,2})[:. ](\d{2})\b/);
     const day=/\b(repu|tomorrow)\b/.test(sl.histText)?'tomorrow':/\b(raatri|night|tonight)\b/.test(sl.histText)?'tonight':'today';
     const dishName=(s.dishes.find(d=>norm(d.name).includes(sl.histDish))||{}).name||sl.histDish;
     const merged='schedule '+dishName+' '+day+' at '+tm[1]+':'+tm[2]+' PM';
