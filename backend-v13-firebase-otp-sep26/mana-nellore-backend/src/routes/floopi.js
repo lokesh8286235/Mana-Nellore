@@ -15037,7 +15037,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       const exact = adds.map((id) => s.dishes.find((d) => String(d.id) === id)).filter(Boolean);
       if (exact.length) out.cards = exact.map((d) => dishCard(s, d));
     } }
-  if (out.reply) { const seenS = new Set();
+  if (out.reply && !flStruct) { const seenS = new Set();
     out.reply = String(out.reply).split(/(?<=[.!?])\s+/).filter((x) => { const k = norm(x); if (!k || seenS.has(k)) return false; seenS.add(k); return true; }).join(' '); }
   if (out.reply) out.reply = String(out.reply).replace(/\*\*/g, '').replace(/^\s*[-•]\s+/gm, '').replace(/\n{3,}/g, '\n\n').trim();
   if (!flLang) { try { await flEnsureEnglish(out); } catch (e) { /* her words stand */ } }
