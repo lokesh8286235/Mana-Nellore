@@ -12588,7 +12588,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21d_policy_norm', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21e_planner_first', spec: 'final_v2.1' }; }
   return out;
 }
 
@@ -14971,11 +14971,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
   let flStruct = false;
-  if (!out || out.permission === 'needed' || (out.actions || []).some((a) => a && a.type === 'confirm' && a.kind === 'address_add')) {
+  { // Structured planner first (v2.1): deterministic layers are fallback/code-owned only.
     try {
       const shownS = flStructShown(s, (req.body || {}).context, turns);
       const so = await flStructuredChat(s, { qRaw, hist, turns, rawContext: (req.body || {}).context, shown: shownS, cartCtx, user: req.user, loc: flLoc });
-      if (so && (!out || so._intent === 'safety_refuse' || so._intent === 'refuse_outside' || (out.actions || []).some((a) => a && a.type === 'confirm' && a.kind === 'address_add' && so._struct_safety && so._struct_safety !== 'none' || /vere customer|vere valla|address lekunda|road meeda/.test(norm(qRaw))))) { out = so; flStruct = true; flLayer = 'structured:' + (so._intent || ''); }
+      if (so && (!out || out.permission === 'needed' || so._intent !== 'clarify')) { out = so; flStruct = true; flLayer = 'structured:' + (so._intent || ''); }
     } catch (e) { console.error('[floopi] structured:', e.message); if (/provider (401|403)/.test(String(e.message))) aiDead = true; }
   }
   if (!out && !gated && !flModelFirst) {
@@ -15193,7 +15193,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     } }
   { const favAsk = /\b(favourite|favorite|favourites|favorites|heart)\b/.test(norm(q)) &&
       /\b(add|save|remove|delete|make|put|chey|cheyyi|pettu|veyyi|teseyi)\b/.test(norm(q) + ' ' + qRaw.toLowerCase());
-    if (favAsk || !(out.actions || []).some((a) => a && a.type === 'confirm')) {
+    if (!flStruct && (favAsk || !(out.actions || []).some((a) => a && a.type === 'confirm'))) {
       try { const det = await accountIntent(s, q, req.user, hist, cartCtx, turns);
         if (det && (favAsk || (det.actions || []).some((a) => a && a.type === 'confirm')))
           out = Object.assign(det, { brain: out.brain || 'deterministic' });
