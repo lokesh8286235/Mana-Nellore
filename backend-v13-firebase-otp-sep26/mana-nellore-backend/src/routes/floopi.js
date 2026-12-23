@@ -13901,7 +13901,7 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
       return !s.dishes.some((d) => {
         const dn = norm(d.name);
         return dn.length > 5 && ns.includes(' ' + dn + ' ') &&
-          !cardNames.has(dn) && !cartNames.has(dn) &&
+          !cardNames.has(dn) && ![...cardNames].some(cn=>cn.includes(dn)||dn.includes(cn)) && !cartNames.has(dn) &&
           !(free && dn.split(' ').includes(free[1]) && /\b(leni|vaddu|chupinchaledu|add cheyyanu)\b/.test(norm(sent)));
       });
     });
