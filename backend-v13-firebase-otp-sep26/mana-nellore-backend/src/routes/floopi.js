@@ -4736,6 +4736,10 @@ async function flSlotIntent(s,q,raw,user,hist,turns,cartCtx){
   }
   // event slots complete across turns: plan, never re-ask filled
   if(sl.event&&sl.people&&sl.budget&&!sl.curDish){
+    /* Solver first: servings feed people, qty per dish, total in
+       budget. Old show-many planner never plans a party again. */
+    const solved=flPeopleBudgetIntent(s,sl.people+' people under '+sl.budget+(sl.both?' veg non veg mix plan':sl.veg===true?' veg plan':sl.veg===false?' non veg plan':' plan'),raw,false);
+    if(solved) return solved;
     const plan=flShowManyIntent(s,sl.people+' people under '+sl.budget+' show '+Math.min(10,Math.max(3,sl.people))+' dishes from one restaurant'+(sl.veg===true&&!sl.both?' veg':sl.both?' veg non-veg mix':sl.veg===false?' non veg':''),
       raw,false);
     if(plan){plan.reply=sl.people+' mandi, budget '+rs(sl.budget*100)+' gurtundi. '+plan.reply;return plan;}
@@ -14035,7 +14039,8 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
       const tiffin=/\btiffin\b/.test(o);
       const famM=o.match(/\b(biryani|dosa|idli|roti|rice|curry|fried rice)\b/);
       const TIFFIN=/uthappam|pongal|upma|vada|poori|puri|bonda|bajji|chapathi|parota|appam|pesarattu|idli|dosa/i;
-      let pool=s.dishes.filter(d=>openNow(s.byId[d.restaurant_id])&&!dishBad(d)&&
+      const variantBad=(d)=>excluded.some(ph=>({idli:/\bidl[iy]\b/,dosa:/\b(dosa|dosai|dhosa)\b/,biryani:/\b(biryani|biriyani)\b/,roti:/\b(roti|rotti)\b/}[ph]||new RegExp('\\b'+ph+'\\b')).test(norm(d.name)));
+      let pool=s.dishes.filter(d=>openNow(s.byId[d.restaurant_id])&&!dishBad(d)&&!variantBad(d)&&
         (!cap||d.price_paise<=cap)&&d.available!==false);
       if(tiffin) pool=pool.filter(d=>TIFFIN.test(d.name)||/tiffin|breakfast/i.test(d.category||''));
       else if(famM) pool=pool.filter(d=>norm(d.name).includes(famM[1]));
