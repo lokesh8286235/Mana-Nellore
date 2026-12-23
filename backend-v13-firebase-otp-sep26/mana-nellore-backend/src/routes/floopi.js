@@ -9853,6 +9853,7 @@ function flOrganizeReply(out) {
     .replace(/ ?\n ?/g, '\n')
     .replace(/\s+([.,!?;:])/g, '$1')
     .replace(/,\s*([.!?])/g, '$1')
+    .replace(/Cart lo add cheyyandi\?/g, 'Cart lo add cheyyana?')
     .replace(/([.!?])\s*\.\s*/g, '$1 ')
     .replace(/:\s*\./g, ':')
     .replace(/([.!?]\s+)([a-z])/g, (m, a, b) => a + b.toUpperCase())
@@ -11666,6 +11667,7 @@ function flRouteBrain(q, raw, history, turns) {
   const words = norm(q).split(/\s+/).filter(Boolean).length;
   const hardWhy = [];
   if (/[\u0C00-\u0C7F]/.test(String(raw || ''))) hardWhy.push('telugu-script');
+  try { if (flDetectLang(String(raw || q)) === 'tanglish') hardWhy.push('tanglish-whole-language'); } catch (e) {}
   if (/\b(vaddu|kaadhu|kadu|not|no|instead|replace|change|correct|means|ante|bore|tired|sad|sick|why|compare|better|versus|difference|what if|decide|surprise|recommend|suggest|party|function|birthday|guests|friends|members|people|family|kids|children|budget|schedule|tomorrow|repu|anni|inkoti|ade|ide|previous|cheaper|spicier|same kitchen|amma|nanna|akka|anna|tammudu|chelli|hostel|office|varsham|manasu|tension|kopam|nidra|aakali|dabbulu|taruvatha|oorike|vishesham|nachaledu|bagundi|ishtam|kaaram|mild|homely|salary|weather|chiraku|visugu|mosam|worst|useless|angry|frustrated|raledu|arichadu)\b/.test(text)) hardWhy.push('meaning');
   if ((history || []).length && words <= 9) hardWhy.push('follow-up');
   if ((turns || []).some((t) => (t.dishes || []).length) && words <= 9) hardWhy.push('shown-cards');
@@ -13724,7 +13726,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
               VALUES ($1,$2,'tanglish',1,1,0) ON CONFLICT (word) DO NOTHING`,
       [teachingNow.word, teachingNow.meaning]).catch(() => {});
   }
-  if (!teachingNow && taught.size) q = flApplyTaught(q, taught);
+  /* matcher removal: self-learned one-chat word rules no longer rewrite meaning */
   const flLang = flDetectLang(qRaw) || flDetectLang(q);
   let flTranslated = false;
   if (flLang) {
@@ -14079,7 +14081,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     out.reply = String(out.reply).split(/(?<=[.!?])\s+/).filter((x) => { const k = norm(x); if (!k || seenS.has(k)) return false; seenS.add(k); return true; }).join(' '); }
   if (out.reply) out.reply = String(out.reply).replace(/\*\*/g, '').replace(/^\s*[-•]\s+/gm, '').replace(/\n{3,}/g, '\n\n').trim();
   if (!flLang) { try { await flEnsureEnglish(out); } catch (e) { /* her words stand */ } }
-  flObserveLearning(s, qRaw, who, hist, out, gated).catch(() => {}); // she notices, never blocks the answer
+  /* matcher removal: self-learning word rules disabled */
   if (flLang && flTranslated) {
     try { await flTranslateOut(out, flLang); } catch (e) { /* fallback below */ }
   }
