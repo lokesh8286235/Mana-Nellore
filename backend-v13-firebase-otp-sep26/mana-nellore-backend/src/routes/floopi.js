@@ -1280,6 +1280,7 @@ function flQualityPool(s, kind, veg) {
    never a cold item and a roti is never a drink. Wrong cards are
    replaced by the real quality pool, or none is said honestly. */
 function flQualityGuard(s, out, original, translated) {
+  if (out && out._spiceNote) return out;
   if (out && (out.actions||[]).some((a)=>a&&(a.type==='cart_set'||a.type==='cart_remove'||a.type==='cart_clear'))) return out; /* cart state action stands, no substitute add */
   if (!out) return out;
   if (/^Ardham ayindi, (challaga|vediga|kaaram|sweet)/.test(String(out.reply || ''))) return out;
@@ -1440,6 +1441,7 @@ function flFamilyPool(s, ask) {
     a.name.localeCompare(b.name));
 }
 function flCheapestGuard(s, out, original, translated) {
+  if (out && out._spiceNote) return out;
   if (out && (out.actions||[]).some((a)=>a&&(a.type==='cart_set'||a.type==='cart_remove'||a.type==='cart_clear'))) return out; /* cart state action stands, no substitute add */
   if (/\bperiginda\b/.test(String(original || '').toLowerCase())) return out;
   if (!out) return out;
@@ -5144,6 +5146,7 @@ function flRetractIntent(s, q, raw, user, hist, turns, cartCtx) {
   return null;
 }
 function flRetractGuard(s, out, raw, q) {
+  if (out && out._spiceNote) return out;
   if (!out) return out;
   const parse = flRetractParse(s, raw);
   if (!parse) return out;
@@ -10046,6 +10049,7 @@ function flOrganizeReply(out) {
    it. People plans and quote totals keep their own maths, because
    there the cap is for everyone or for every portion together. */
 function flBudgetGuard(s, out, original, translated) {
+  if (out && out._spiceNote) return out;
   if (!out || !(out.cards || []).some((c) => c && c.type === 'dish')) return out;
   const both = String(original || '') + ' ' + String(translated || '');
   if (/\b(people|members|friends|guests|mandi|mandiki|party|family)\b/i.test(both)) return out;
@@ -13812,6 +13816,7 @@ function flBatch1Intent(s, q, original, turns, cartCtx) {
 /* Last word over every layer: a negated clear never clears, a
    negated add never adds, excluded dishes never ride as cards. */
 function flBatch1Guard(s, out, original, q, cartCtx) {
+  if (out && out._spiceNote) return out;
   if (!out) return out;
   const raw = String(original || q || '');
   const o = ' ' + norm(flMorphNormalize(raw.toLowerCase())) + ' ';
