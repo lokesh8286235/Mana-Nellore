@@ -14325,7 +14325,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   try { flFinalValidator(s, out, qRaw, q, cartCtx, flLang); } catch (e) { console.error('[floopi] final validator:', e.message); }
   if (flLang) out.language = flLang;
   out.reaction = flReaction(qRaw, out, hist);
-  out.meta = { layer: flLayer==='model-first' ? (out.brain||flLayer) : flLayer, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, reply_language: flLang ? 'tanglish' : 'english' };
+  out.meta = { layer: flLayer==='model-first' ? (out.brain||flLayer) : flLayer, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, provider_note: String(lastAi||'').slice(0,80), reply_language: flLang ? 'tanglish' : 'english' };
   console.log('[floopi-meta]', JSON.stringify(out.meta));
   delete out.toolCalls;
   await flSaveTurn(req.user, qRaw, out);
