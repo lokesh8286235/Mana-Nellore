@@ -13959,7 +13959,8 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   /* matcher removal: self-learned one-chat word rules no longer rewrite meaning */
   const flLang = flDetectLang(qRaw) || flDetectLang(q);
   let flTranslated = false;
-  const flModelFirst = process.env.FLOOPI_MODEL_FIRST !== 'off' && !!flLang;
+  /* Repair after Lokesh phone verdict 'It became worst' (batch3 27/66 < batch2 28/66): model-first flip skipped matcher guards and lost 17,27,45,55,60,66. Default OFF restores batch2 path; safe wins stay (hard constraints, validator, reaction, compare_cost, backoff, instrumentation). Re-enable only FLOOPI_MODEL_FIRST=on after bake-off counts beat batch2. */
+  const flModelFirst = process.env.FLOOPI_MODEL_FIRST === 'on' && !!flLang;
   if (flLang && !flModelFirst) {
     try { const en = await flTranslateIn(q); if (en) { q = en; flTranslated = true; } }
     catch (e) { /* her brain still reads Telugu directly below */ }
