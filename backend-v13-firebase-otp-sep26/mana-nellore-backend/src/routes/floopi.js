@@ -4131,7 +4131,9 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
         { suggestions: ['10 people, 2000 budget', '20 people, 5000 budget, veg', '5 people, 1000 budget'] });
     }
     const count = Math.min(10, Math.max(3, people));
-    const plan = flShowManyIntent(s, people + ' people under ' + budget + ' show ' + count + ' dishes from one restaurant' + (veg === true ? ' veg' : /\bveg\b/.test(allText) && /\bnon[ -]?veg\b/.test(allText) ? ' veg non-veg mix' : ''),
+    const plan = flPeopleBudgetIntent(s, people + ' people under ' + budget + (veg === true ? ' veg plan' : /\bveg\b/.test(allText) && /\bnon[ -]?veg\b/.test(allText) ? ' veg non veg mix plan' : veg === false ? ' non veg plan' : ' plan'),
+      original, flExplicitCartIntent(original, q, turns)) ||
+      flShowManyIntent(s, people + ' people under ' + budget + ' show ' + count + ' dishes from one restaurant' + (veg === true ? ' veg' : /\bveg\b/.test(allText) && /\bnon[ -]?veg\b/.test(allText) ? ' veg non-veg mix' : ''),
       original, flExplicitCartIntent(original, q, turns));
     if (plan) {
       if (whenM) plan.reply = 'For ' + whenM[0].trim() + ': ' + plan.reply;
@@ -4598,7 +4600,7 @@ function flSlots(hist,current){
     qty:qtyM?(FL_NUMW[qtyM[1]]||Number(qtyM[1])||null):null,
     histQty:(()=>{const m=[...histUser.matchAll(/\b(oka|okati|rendu|moodu|nalugu|aidu|aaru|edu|enimidi|tommidi|padi|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\s+(?:x\s+)?(?:chicken|mutton|egg|fish|veg|paneer)?\s*(?:biryani|dosa|idli|roti|rice|curry|meals|tiffin)\b/g)];
       if(!m.length)return null;const v=m[m.length-1][1];return FL_NUMW[v]||Number(v)||null;})(),
-    spice:/\b(kaaram takkuva\w*|mild|less spicy|spicy less|kaaram vaddu|less)\b/.test(n)?'mild':(/\b(spicy|kaaram|karam)\b/.test(n)?'spicy':null),
+    spice:/\b(kaaram takkuva\w*|mild|less spicy|spicy less|kaaram vaddu|less)\b/.test(n)?'mild':(/\bnormal\b/.test(n)&&!/\b(spicy|kaaram|karam)\s+(undali|kavali)\b/.test(n)?'normal':(/\b(spicy|kaaram|karam)\b/.test(n)?'spicy':null)),
     address:flAddressSlots(hist,current),
     ask:{people:/entha mandi|how many people/.test(askText),budget:/budget entha|what is your budget|budget\?/.test(askText),
       veg:/veg na|veg, non|veg aa/.test(askText),when:/eppudu|when|enni gantalaki/.test(askText),
@@ -4778,19 +4780,19 @@ async function flSlotIntent(s,q,raw,user,hist,turns,cartCtx){
   // dish + spice slot -> family kept, spice applied. No spice tag
   // listed is NOT "dish ledu": show real family, kitchen-note honesty,
   // quantity held across turns, best open pick first.
-  if(sl.spice&&/\b(kaaram|mild|spicy|takkuva|less|best)\b/.test(cur)){
+  if(sl.spice&&/\b(kaaram|mild|spicy|normal|takkuva|less|best)\b/.test(cur)){
     let fam=s.dishes.filter(d=>openD(d)&&norm(d.name).includes(dish)&&!flRawOrGeneric(d));
     if(/\bchicken\b/.test(sl.histText)&&fam.some(d=>/chicken/i.test(d.name)))fam=fam.filter(d=>/chicken/i.test(d.name));
     if(/\bveg\b/.test(sl.histText)&&!/non veg/.test(sl.histText)&&fam.some(d=>d.veg))fam=fam.filter(d=>d.veg||/^veg\b/i.test(d.name));
-    let list=sl.spice==='mild'?fam.filter(d=>!flSpicyDish(d)):fam.filter(d=>flSpicyDish(d));
+    let list=sl.spice==='spicy'?fam.filter(d=>flSpicyDish(d)):fam.filter(d=>!flSpicyDish(d));
     const tagged=list.length>0;
     if(!tagged) list=fam;
     list.sort((a,b)=>(b.ordered_count||0)-(a.ordered_count||0)||a.price_paise-b.price_paise);
     const qty=sl.histQty||sl.qty||1;
     if(list.length){
       const d=list[0];
-      const note=tagged?'':(sl.spice==='mild'?' Kitchen ki kaaram takkuva note pedathanu, note matrame, promise kaadu.':' Menu lo spice level list cheyyaledu, kitchen ki extra spicy note pedathanu, note matrame, promise kaadu.');
-      return reply('Sare bro, '+qty+' '+(sl.spice==='mild'?'kaaram takkuva ':'spicy ')+dish+' gurtundi.\nNaa best pick: '+d.name+' at '+kitchenOf(d)+', '+rs(d.price_paise)+' okati, '+qty+' ki food total '+rs(d.price_paise*qty)+'.'+note+'\nCart lo add cheyyana? Inka emi add cheyyaledu.',
+      const note=tagged?'':(sl.spice==='mild'?' Kitchen ki kaaram takkuva note pedathanu, note matrame, promise kaadu.':sl.spice==='normal'?' Menu lo spice level list cheyyaledu, kitchen ki normal note pedathanu, note matrame, promise kaadu.':' Menu lo spice level list cheyyaledu, kitchen ki extra spicy note pedathanu, note matrame, promise kaadu.');
+      return reply('Sare bro, '+qty+' '+(sl.spice==='mild'?'kaaram takkuva ':sl.spice==='normal'?'normal ':'spicy ')+dish+' gurtundi.\nNaa best pick: '+d.name+' at '+kitchenOf(d)+', '+rs(d.price_paise)+' okati, '+qty+' ki food total '+rs(d.price_paise*qty)+'.'+note+'\nCart lo add cheyyana? Inka emi add cheyyaledu.',
         {cards:list.slice(0,3).map(x=>dishCard(s,x)),suggestions:['Yes, order chey','Cheaper','Vere restaurant'],_spiceNote:true});
     }
     return reply('Sare, '+dish+' open kitchen lo ippudu ledu. Vere dish chupinchana?');
@@ -4803,7 +4805,7 @@ async function flSlotIntent(s,q,raw,user,hist,turns,cartCtx){
     if(!d){const pool=s.dishes.filter(x=>openD(x)&&norm(x.name).includes(sl.histDish)&&!flRawOrGeneric(x))
       .sort((a,b)=>(b.ordered_count||0)-(a.ordered_count||0)||a.price_paise-b.price_paise);d=pool[0];}
     if(d) return reply('Sare bro, '+qty+' × '+d.name+' cart lo ready chesanu, food total '+rs(d.price_paise*qty)+'.\nPlace order meeru checkout lo tap cheyyandi, nenu order place cheyyaledu.',
-      {cards:[dishCard(s,d)],actions:[{type:'cart_add',items:[{dish_id:d.id,qty,note:sl.spice==='spicy'?'extra spicy':sl.spice==='mild'?'less spicy':''}]}]});
+      {cards:[dishCard(s,d)],actions:[{type:'cart_add',items:[{dish_id:d.id,qty,note:sl.spice==='spicy'?'extra spicy':sl.spice==='mild'?'less spicy':sl.spice==='normal'?'normal spicy':''}]}]});
   }
   // dish + veg slot
   if(/\bveg\b/.test(cur)&&words.length<=4){
@@ -10105,7 +10107,7 @@ function flBudgetGuard(s, out, original, translated) {
   return out;
 }
 function flDialogueShape(out, q, original, turns) {
-  if (!out || !out.reply) return out;
+  if (!out || !out.reply || out._spiceNote) return out;
   const n = norm(q), raw = String(original || '').toLowerCase();
   const actions = out.actions || [];
   if (actions.some((a) => a && /^(confirm|cart_|link)/.test(String(a.type || '')))) return out;
@@ -14055,7 +14057,8 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
         const total=pool.filter((d,i,a)=>a.findIndex(x=>norm(x.name)===norm(d.name))===i).length;
         out.total_count=Math.max(total,out.cards.filter(c=>c.type==='dish').length);
         out.shown_count=out.cards.filter(c=>c.type==='dish').length;
-        if(out.total_count>out.shown_count) out.see_all=flSeeAll(s,q||raw,raw,out.total_count);
+        out.query=label; delete out.filters; delete out.query_label;
+        if(out.total_count>out.shown_count){out.see_all=flSeeAll(s,label,label,out.total_count);out.see_all.query=label;}
         else {delete out.see_all;}
         const label=tiffin?'tiffin':(famM?famM[1]:'options');
         out.reply='Sare, '+out.shown_count+' '+label+' chupistunna. Idigo best '+out.shown_count+'.\nCart lo add cheyyana? Inka emi add cheyyaledu.';
