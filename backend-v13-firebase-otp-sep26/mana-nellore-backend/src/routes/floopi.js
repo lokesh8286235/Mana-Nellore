@@ -686,13 +686,14 @@ function flExplicitCartIntent(original, translated, turns) {
     return true;
   return false;
 }
-function flCartGuard(s, out, original, translated, turns) {
+function flCartGuard(s, out, original, translated, turns, hist) {
   if (!out) return out;
   const CART_ADD = ['cart_add', 'cart_set', 'cart_offer', 'cart_choose'];
   const actions = out.actions || [];
   const adds = actions.filter((a) => a && CART_ADD.includes(a.type));
   const dishCards = (out.cards || []).filter((c) => c && c.type === 'dish');
-  const explicit = flExplicitCartIntent(original, translated, turns);
+  const explicit = flExplicitCartIntent(original, translated, turns) ||
+    (!!hist && /\b(cart|veyyi|pettu|add|quantity|marchali)\b/.test(norm((hist||[]).filter(h=>h&&h.role==='user').map(h=>flTePrepare(String(h.text||''))).join(' '))) && String(original||'').trim().split(/\s+/).length<=7);
   const quoteAsk = flQuoteAsk(original, translated);
   // A clock ask is a schedule, never a cart add now (Lokesh: "Asli
   // nunchi Biryani 10 PM ki kavali" landed in the cart). Code last word
@@ -3818,7 +3819,7 @@ function addressConfirm(rows, full, wantUpdate) {
    own last reply on the phone is Tanglish. Slots are read from
    every turn, both languages, Telugu script included; a repeat
    of a filled slot is confirmation, not a new question. */
-const flLocality = (x) => /\b(nagar|colony|layout|peta|pet|palem|puram|veedhi|veedhilo|street|road|lane|centre|center|junction|gate|nagarilo|colonylo|layoutlo)\b/i.test(x) ||
+const flLocality = (x) => /\b(nagar|colony|layout|peta|pet|palem|puram|veedhi|veedhilo|street|road|lane|centre|center|junction|gate|nagarilo|colonylo|layoutlo)\b/i.test(x) || /(mitta|palem|puram|peta|pet|nagar|colony|layout)$/i.test(String(x).trim().split(/\s+/).pop()||'') ||
   /(నగర్|కాలనీ|లేఅవుట్|పేట|పాలెం|పురం|వీధి)/.test(x);
 const flGenericPlace = (x) => /^\s*(hostel|intlo|inti|home|house|room|office|nellore|naa intlo|ma intlo)\s*$/i.test(x);
 function flAddressSlots(history, current) {
@@ -3864,6 +3865,247 @@ function flAddressSlots(history, current) {
    code-owned, only Floop. Runs after correction, before negation,
    so "compare chey kani cart lo veyyoddu" and "sweet vaddu" keep
    their meaning. Every write is a confirm card, never done here. */
+
+/* ---- general slot engine (2026-12-22, Lokesh) ----
+   AI, not a bot, not per-answer fixes: every flow reads the same
+   filled slots from the whole chat (people, budget, veg, when,
+   dish, quantity, kitchen, spice, name, address). A bare answer
+   fills the open slot and the flow continues with everything
+   already told; a filled slot is never asked again (guard below
+   strips any re-ask from any layer or brain). */
+const FL_NUMW={oka:1,okati:1,okate:1,one:1,rendu:2,two:2,moodu:3,three:3,nalugu:4,naalugu:4,four:4,aidu:5,five:5,aaru:6,six:6,edu:7,seven:7,enimidi:8,eight:8,tommidi:9,nine:9,padi:10,ten:10};
+const FL_FAMS=['biryani','dosa','idli','roti','lassi','coffee','pongal','meals','rice','curry','kebab','roll','noodles','pizza','burger','sweet','juice','tea','water','chicken','paneer','egg','fish','mutton'];
+function flSlots(hist,current){
+  const turns=[...(hist||[]),...(current?[{role:'user',text:current}]:[])].filter(h=>h&&h.text);
+  const userText=turns.filter(h=>h.role==='user').map(h=>flTePrepare(String(h.text))).join(' ');
+  const allText=turns.map(h=>flTePrepare(String(h.text))).join(' ');
+  const n=' '+norm(userText)+' ', cur=' '+norm(flTePrepare(String(current||'')))+' ';
+  const histUser=' '+norm(turns.filter(h=>h.role==='user').slice(0,-1).map(h=>flTePrepare(String(h.text))).join(' '))+' ';
+  const lastA=[...turns].reverse().find(h=>h.role!=='user');
+  const askText=lastA?norm(flTePrepare(String(lastA.text))):'';
+  const peopleM=n.match(/\b(\d{1,3})\s*(people|persons|members|mandiki|mandi|friends|guests)\b/)||n.match(/\b(oka|rendu|moodu|nalugu|aidu|aaru|edu|enimidi|tommidi|padi|one|two|three|four|five|six|seven|eight|nine|ten)\s*(people|persons|members|mandi)\b/)||n.match(/\b(aiduguru|mugguru|naluguru|iddaru)\b/);
+  const budgetM=n.match(/\b(?:budget|under|within|lopu)\D{0,12}(\d{3,6})\b/)||n.match(/₹\s*(\d{3,6})\b/)||n.match(/\b(\d{3,6})\s*(?:budget|lopu|rupees|rupayalu)\b/)||n.match(/\b(?:oka|around|about)\s+(\d{3,6})\b/);
+  const thousandM=n.match(/\b(rendu|moodu|nalugu|aidu|two|three|four|five)?\s*(?:thousand|veyyi|velu|vela|veyyilu)\b/);
+  const famIn=(t)=>FL_FAMS.find(f=>new RegExp('\\b'+f+'\\b').test(t))||null;
+  const qtyM=cur.match(/\b(oka|okati|rendu|moodu|nalugu|aidu|aaru|edu|enimidi|tommidi|padi|\d{1,2})\b/);
+  return {
+    people:peopleM?(Number(peopleM[1])||FL_NUMW[peopleM[1]]||{aiduguru:5,mugguru:3,naluguru:4,iddaru:2}[peopleM[1]]||null):null,
+    budget:budgetM?Number(budgetM[1]):(thousandM?({rendu:2,moodu:3,nalugu:4,aidu:5,two:2,three:3,four:4,five:5}[thousandM[1]]||1)*1000:null),
+    veg:/\bnon veg\b/.test(n)?false:(/\bveg\b/.test(n)?true:null),
+    both:/\bveg\b/.test(n)&&/\bnon veg\b/.test(n),
+    when:(n.match(/\b(tomorrow|today|tonight|repu|ivvala|raatri|udayam|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/)||[])[1]||null,
+    clock:(cur.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|ki)?\b/)||[])[0]||null,
+    event:/\b(party|function|birthday|celebration|guests coming|family dinner|family lunch|office lunch)\b/.test(n),
+    dish:famIn(n), histDish:famIn(histUser), curDish:famIn(cur),
+    qty:qtyM?(FL_NUMW[qtyM[1]]||Number(qtyM[1])||null):null,
+    spice:/\b(kaaram takkuva|mild|less spicy|spicy less|kaaram vaddu|less)\b/.test(n)?'mild':(/\b(spicy|kaaram|karam)\b/.test(n)?'spicy':null),
+    address:flAddressSlots(hist,current),
+    ask:{people:/entha mandi|how many people/.test(askText),budget:/budget entha|what is your budget|budget\?/.test(askText),
+      veg:/veg na|veg, non|veg aa/.test(askText),when:/eppudu|when|enni gantalaki/.test(askText),
+      dish:/which dish|em kavali|what food/.test(askText),qty:/enni|how many/.test(askText),
+      name:/em peru|what name|peru pettali/.test(askText),kitchen:/ekkada nunchi|which restaurant|which kitchen/.test(askText),
+      spice:/kaaram ela|spicy/.test(askText),address:/address cheppu|house|landmark/.test(askText)},
+    curText:cur, histText:histUser, allText
+  };
+}
+async function flSlotIntent(s,q,raw,user,hist,turns,cartCtx){
+  const sl=flSlots(hist,raw);
+  const cur=sl.curText, words=cur.trim().split(/\s+/).filter(Boolean);
+  const bare=words.length<=7;
+  if(!bare) return null;
+  if(!(hist||[]).length&&!/\b(naa peru|my name is)\b/i.test(String(raw))) return null;
+  const signedIn=!!(user&&user.role==='customer');
+  const kitchenOf=(d)=>(s.byId[d.restaurant_id]||{}).name||'';
+  const openD=(d)=>openNow(s.byId[d.restaurant_id]);
+  const show=(list,lead)=>{const live=list.filter(d=>d&&openD(d)).slice(0,3);if(!live.length)return null;
+    return reply(lead+' Ivigo options: '+live.map(d=>d.name+' '+rs(d.price_paise)+' at '+kitchenOf(d)).join(', ')+'. Nothing is added yet. Cart lo add cheyyana?',
+      {cards:live.map(d=>dishCard(s,d)),suggestions:['Add the first one','Cheaper']});};
+
+  const histAll=sl.histText+' '+norm((hist||[]).map(h=>flTePrepare(String(h.text||''))).join(' '));
+  const exactDish=(text)=>{const t=' '+norm(text)+' ';return s.dishes.filter(d=>openD(d)&&t.includes(' '+norm(d.name)+' '))
+    .sort((a,b)=>norm(b.name).length-norm(a.name).length||a.price_paise-b.price_paise)[0]||null;};
+  const restNamed=(text)=>(s.restaurants||[]).find(r=>{const f=norm(r.name).split(' ')[0];return f.length>2&&(' '+norm(text)+' ').includes(' '+f+' ');})||null;
+  // schedule reverse: time first, dish answer fills it
+  if(sl.curDish&&/\b(schedule|order pettu|repu|tomorrow|tonight|raatri|\d{1,2}\s*(am|pm|ki))\b/.test(sl.histText)){
+    const hm=sl.histText.match(/\b(tomorrow|repu|tonight|raatri|today|ivvala)\b[^.]*?\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|ki)?\b/)||sl.histText.match(/\b(\d{1,2})\s*(am|pm)\b/);
+    if(hm){const day=/tomorrow|repu/.test(hm[0])?'tomorrow':/tonight|raatri/.test(hm[0])?'tonight':'today';
+      const hr=hm[2]||hm[1];const merged=String(raw).replace(/\b(schedule|chey|order)\b/gi,' ')+' '+day+' at '+hr+' order schedule';
+      const sc=await scheduleIntent(s,merged,user,turns).catch(()=>null); if(sc) return sc;}
+  }
+  // cart which-one answer by dish/kitchen, qty remembered
+  if(/\b(which one|edi veyyali|which dish)\b/.test(histAll)&&!/remove|teeseyi/.test(histAll)&&(sl.curDish||restNamed(raw))){
+    const qtyH=(sl.histText.match(/\b(rendu|moodu|nalugu|aidu|\d{1,2})\b/)||[])[1];
+    const qty=qtyH?(FL_NUMW[qtyH]||Number(qtyH)||1):1;
+    let d=exactDish(raw);
+    if(!d&&sl.curDish){const r=restNamed(raw);const pool=s.dishes.filter(x=>openD(x)&&norm(x.name).includes(sl.curDish)&&(!r||String(x.restaurant_id)===String(r.id)));
+      d=pool.sort((a,b)=>a.price_paise-b.price_paise)[0];}
+    if(d) return reply('Sare, '+qty+' '+d.name+' cart lo vesthanu. Added to your cart: '+qty+' × '+d.name+' from '+kitchenOf(d)+' at '+rs(d.price_paise)+'. Nothing is ordered yet.',
+      {cards:[dishCard(s,d)],actions:[{type:'cart_add',items:[{dish_id:d.id,qty}]}]});
+  }
+  // remove which-one answer
+  if(/\b(which one should i remove|edi teeseyyali|which one.*remove)\b/.test(histAll)&&(cartCtx||[]).length){
+    const items=(cartCtx||[]).map(c=>s.dishes.find(d=>String(d.id)===String(c.dish_id))).filter(Boolean);
+    const d=items.find(x=>norm(raw).includes(norm(x.name)))||items.find(x=>sl.curDish&&norm(x.name).includes(sl.curDish))||
+      (/\b(modatidi|first)\b/.test(cur)?items[0]:/\b(rendodi|second)\b/.test(cur)?items[1]:null);
+    if(d) return reply('Sare, '+d.name+' cart nunchi teesesthanu. Nothing is ordered yet.',
+      {cards:[dishCard(s,d)],actions:[{type:'cart_remove',dish_ids:[d.id]}]});
+  }
+  // quantity set answer: number after quantity marchali = set, not add
+  if(/\b(quantity|enni)\b/.test(sl.histText)&&/\b(marchali|change|set)\b/.test(sl.histText)&&sl.qty&&(cartCtx||[]).length){
+    const c=(cartCtx||[])[0];const d=s.dishes.find(x=>String(x.id)===String(c.dish_id));
+    if(d) return reply('Done. '+d.name+' quantity '+sl.qty+' ga set chesthanu. Nothing is ordered yet.',
+      {cards:[dishCard(s,d)],actions:[{type:'cart_set',items:[{dish_id:d.id,qty:sl.qty}]}]});
+  }
+  // notifications on/off answer
+  if(/\bnotifications?\b/.test(sl.histText)&&/\b(off|on|aapu|start)\b/.test(cur)){
+    const off=/\b(off|aapu)\b/.test(cur);const offers=/\boffers?\b/.test(sl.histText);
+    if(!signedIn) return reply('Sare, notifications '+(off?'off':'on')+' gurtundi. Save cheyyalante sign in chey, confirm card chupisthanu.',
+      {actions:[{type:'link',hash:'#/login',label:'Sign in'}]});
+    const payload=offers?{offers:!off}:{offers:!off,restaurant_open:!off,rewards:!off,group_orders:!off};
+    return reply('Sare, '+(offers?'offer notifications':'notifications')+' '+(off?'off':'on')+' chesthanu. Confirm chesthe save avuthundi.',
+      {actions:[confirmCard('notification_prefs',(offers?'Offer notifications':'Notifications')+': '+(off?'off':'on'),payload,'Yes, do it')]});
+  }
+  // favourite answer: dish/kitchen after favourite ask
+  if(/\b(favourite|favorite)\b/.test(sl.histText)&&(exactDish(raw)||restNamed(raw))){
+    const d=exactDish(raw);const r=!d?restNamed(raw):null;
+    if(d) return reply('Sare, '+d.name+' favourite ga save cheyyana? Tap Confirm and it is done.',
+      {cards:[dishCard(s,d)],actions:[confirmCard('favourite_add','Save to favourites: '+d.name,{entity_type:'dish',entity_id:d.id},'Yes, save it')]});
+    if(r) return reply('Sare, '+r.name+' favourite ga save cheyyana? Tap Confirm and it is done.',
+      {cards:[restCard(s,r)],actions:[confirmCard('favourite_add','Save to favourites: '+r.name,{entity_type:'restaurant',entity_id:r.id},'Yes, save it')]});
+  }
+  // group kitchen answer
+  if(/\bgroup order\b/.test(sl.histText)&&restNamed(raw)){
+    const r=restNamed(raw);
+    return reply('Sare, group order '+r.name+' lo start chesthanu'+(sl.people?', '+sl.people+' mandi gurtundi':'')+'. Tap Confirm and Floop makes the real 6-character code. Friends add their own dishes, you close it into one checkout.',
+      {cards:[restCard(s,r)],actions:[confirmCard('group_start','Start a group order at '+r.name,{restaurant_id:r.id},'Yes, start it')]});
+  }
+  // name stated first: offer save, never search it
+  {
+    const nm=String(raw).match(/\bnaa peru\s+([A-Z][a-z]{2,20})\b/)||String(raw).match(/\bmy name is\s+([A-Z][a-z]{2,20})\b/i);
+    if(nm&&words.length<=5){
+      if(!signedIn) return reply('Sare, '+nm[1]+' ani pilusthanu. Peru save cheyyalante sign in chey, confirm card chupisthanu.',
+        {actions:[{type:'link',hash:'#/login',label:'Sign in'}]});
+      return reply('Sare, '+nm[1]+' ani pilusthanu. Confirm chesthe peru save avuthundi.',
+        {actions:[confirmCard('profile_name','Your name becomes: '+nm[1],{name:nm[1]},'Yes, do it')]});
+    }
+  }
+  // meta talk: loop complaint / repeat / did not understand her
+  if(/\b(malli adugutunnav|ade cheppanu|cheppanu kada|ardham kaaledu nuvvu|nuvvu cheppindi ardham|malli cheppu|slow ga cheppu|repeat chey)\b/.test(cur+' '+String(raw).toLowerCase())){
+    const lastA=[...(hist||[])].reverse().find(h=>h&&h.role!=='user'&&h.text);
+    if(/\bmalli cheppu|slow ga|repeat\b/.test(cur+' '+String(raw).toLowerCase())&&lastA)
+      return reply('Sare, slow ga malli chepthanu. '+String(lastA.text).replace(/\s+/g,' ').slice(0,280));
+    return reply('Sorry, naa tappu. Malli adaganu. Nuvvu cheppindi gurtundi, akkada nunchi continue chesthanu. Ippudu em cheyyali, okka maata lo cheppu?');
+  }
+  // party partial fill: only missing slots asked, filled acknowledged
+  if(sl.event&&(!sl.people||!sl.budget)&&words.length<=8&&/\b(veg|budget|mandi|repu|tomorrow|tonight|ratri|raatri)\b/.test(cur)){
+    const got=[]; if(sl.people)got.push(sl.people+' mandi'); if(sl.budget)got.push('budget '+rs(sl.budget*100));
+    if(sl.veg!=null)got.push(sl.both?'veg non veg rendu':sl.veg?'veg':'non veg'); if(sl.when)got.push(sl.when);
+    const miss=[]; if(!sl.people)miss.push('entha mandi'); if(!sl.budget)miss.push('budget entha');
+    if(sl.veg==null)miss.push('veg na non veg na'); if(!sl.when)miss.push('eppudu');
+    if(got.length&&miss.length) return reply(got.join(', ')+' gurtundi. '+miss.join(', ')+'? One line lo cheppu, plan chesthanu.');
+  }
+  // name slot: "Priya ani piluvu" after peru ask, or bare name answer
+  const nameM=String(raw).match(/\b([A-Z][a-z]{2,20})\s+ani\s+(?:piluvu|pilavandi)\b/)||
+    (sl.ask.name?String(raw).match(/^\s*([A-Z][a-z]{2,20})\s*$/)||String(raw).match(/\bperu\s+([A-Z][a-z]{2,20})\b/):null);
+  if(nameM&&(/\b(peru|name)\b/.test(sl.histText)||sl.ask.name)){
+    if(!signedIn) return reply('Sare, '+nameM[1]+' ani pilusthanu. Peru save cheyyalante sign in chey, confirm card chupisthanu. Malli peru adaganu.',
+      {actions:[{type:'link',hash:'#/login',label:'Sign in'}]});
+    return reply('Sare, '+nameM[1]+' ani pilusthanu. Confirm chesthe peru save avuthundi.',
+      {actions:[confirmCard('profile_name','Your name becomes: '+nameM[1],{name:nameM[1]},'Yes, do it')]});
+  }
+  // event slots complete across turns: plan, never re-ask filled
+  if(sl.event&&sl.people&&sl.budget&&!sl.curDish){
+    const plan=flShowManyIntent(s,sl.people+' people under '+sl.budget+' show '+Math.min(10,Math.max(3,sl.people))+' dishes from one restaurant'+(sl.veg===true&&!sl.both?' veg':sl.both?' veg non-veg mix':''),
+      raw,false);
+    if(plan){plan.reply=sl.people+' mandi, budget '+rs(sl.budget*100)+' gurtundi. '+plan.reply;return plan;}
+  }
+  if(sl.event&&sl.people&&!sl.budget&&/\b(budget|veg|repu|tomorrow|tonight)\b/.test(cur)){
+    // partial fill acknowledged, only missing asked (train layer also does)
+    return null;
+  }
+  const dish=sl.histDish;
+  if(!dish||sl.curDish) return null;
+  // dish + time slot -> schedule with remembered dish
+  if(/\b(repu|tomorrow|today|tonight|ivvala|raatri)\b/.test(cur)&&/\b\d{1,2}\b/.test(cur)){
+    const merged=dish+' '+(/\b(repu|tomorrow)\b/.test(cur)?'tomorrow':/\b(tonight|raatri|night)\b/.test(cur)?'tonight':'today')+' at '+(cur.match(/\b(\d{1,2})(?::(\d{2}))?\b/)||[])[0]+' order schedule';
+    const sc=await scheduleIntent(s,merged,user,turns).catch(()=>null);
+    if(sc) return sc;
+  }
+  // dish + quantity/add slot -> exact add
+  if(/\b(veyyi|veyi|pettu|add|put)\b/.test(cur)&&sl.qty){
+    const d=bestDishes(s,dish,{openOnly:true}).filter(x=>norm(x.name).includes(dish)).sort((a,b)=>a.price_paise-b.price_paise)[0]||bestDishes(s,dish,{openOnly:true})[0];
+    if(d) return reply('Sare, '+sl.qty+' '+d.name+' cart lo vesthanu. Added to your cart: '+sl.qty+' × '+d.name+' from '+kitchenOf(d)+' at '+rs(d.price_paise)+'. Nothing is ordered yet.',
+      {cards:[dishCard(s,d)],actions:[{type:'cart_add',items:[{dish_id:d.id,qty:sl.qty}]}]});
+  }
+  // dish + kitchen slot -> that kitchen's dish only
+  const rest=(s.restaurants||[]).find(r=>{const first=norm(r.name).split(' ')[0];return first.length>2&&cur.includes(' '+first+' ');});
+  if(rest&&/\b(nunchi|from)\b/.test(cur)){
+    const list=s.dishes.filter(d=>String(d.restaurant_id)===String(rest.id)&&norm(d.name).includes(dish)).sort((a,b)=>a.price_paise-b.price_paise);
+    const out=show(list,'Sare, '+rest.name+' nunchi '+dish+'.'); if(out) return out;
+    return reply(rest.name+' lo '+dish+' ippudu ledu. Vere kitchen lo chupinchana?');
+  }
+  // dish + spice slot -> family kept, spice applied
+  if(sl.spice&&/\b(kaaram|mild|spicy|takkuva|less)\b/.test(cur)){
+    let list=s.dishes.filter(d=>openD(d)&&norm(d.name).includes(dish));
+    if(sl.spice==='mild') list=list.filter(d=>!flSpicyDish(d));
+    else list=list.filter(d=>flSpicyDish(d));
+    list.sort((a,b)=>a.price_paise-b.price_paise);
+    const out=show(list,'Sare, '+(sl.spice==='mild'?'kaaram takkuva ':'spicy ')+dish+'.'); if(out) return out;
+    return reply('Sare, '+(sl.spice==='mild'?'kaaram takkuva ':'spicy ')+dish+' open kitchen lo ippudu ledu. Vere '+dish+' chupinchana?');
+  }
+  // dish + veg slot
+  if(/\bveg\b/.test(cur)&&words.length<=4){
+    const list=s.dishes.filter(d=>openD(d)&&norm(d.name).includes(dish)&&d.veg).sort((a,b)=>a.price_paise-b.price_paise);
+    const out=show(list,'Sare, veg '+dish+'.'); if(out) return out;
+  }
+  return null;
+}
+/* Guard: any layer or brain re-asking a filled slot loses that
+   question. The slot value stands, conversation moves forward. */
+function flSlotGuard(s,out,hist,raw){
+  if(!out||!out.reply) return out;
+  const sl=flSlots(hist,raw);
+  // negated quality is a hard constraint, any layer: kaaram vaddu
+  // never serves spicy, sweet vaddu never sweet, onion vaddu never onion
+  {
+    const both=' '+norm(flTePrepare(String(raw||'')))+' '+String(raw||'').toLowerCase()+' ';
+    const noSpicy=/\b(kaaram|karam|spicy)\b[^.?!]{0,28}\b(vaddu|vaddhu|oddhu|kaadu|lekunda|takkuva|do not want|not want)\b/.test(both)||/\b(mild|less spicy|spicy less)\b/.test(both);
+    const noSweet=/\b(sweet|teepi)\b[^.?!]{0,20}\b(vaddu|kaadu|lekunda|do not want)\b/.test(both);
+    const noOnion=/\bonion\b[^.?!]{0,20}\b(vaddu|kaadu|lekunda|padadu|do not want)\b/.test(both);
+    if((noSpicy||noSweet||noOnion)&&(out.cards||[]).some(c=>c&&c.type==='dish')){
+      const dishOf=(c)=>(s.dishes||[]).find(d=>String(d.id)===String(c.id))||{name:c.name||'',category:c.category||''};
+      const bad=(d)=>(noSpicy&&flSpicyDish(d))||(noSweet&&flSweetDish(d))||(noOnion&&/onion/i.test(d.name||''));
+      const before=out.cards.filter(c=>c&&c.type==='dish');
+      let kept=before.filter(c=>!bad(dishOf(c)));
+      (out.actions||[]).forEach(a=>{if(a&&Array.isArray(a.items))a.items=a.items.filter(i=>{const d=(s.dishes||[]).find(x=>String(x.id)===String(i.dish_id));return d&&!bad(d);});});
+      out.actions=(out.actions||[]).filter(a=>!(a&&['cart_add','cart_set','cart_offer'].includes(a.type)&&!(a.items||[]).length));
+      if(kept.length<before.length){
+        if(kept.length<3){
+          const have=new Set(kept.map(c=>String(c.id)));
+          const pool=(s.dishes||[]).filter(d=>openNow(s.byId[d.restaurant_id])&&!bad(d)&&!flDrinkDish(d)&&!have.has(String(d.id)))
+            .sort((a,b)=>(b.ordered_count||0)-(a.ordered_count||0)).slice(0,3-kept.length);
+          kept=kept.concat(pool.map(d=>dishCard(s,d)));
+        }
+        out.cards=(out.cards||[]).filter(c=>!c||c.type!=='dish').concat(kept);
+        out.reply='Ardham ayindi, '+(noSpicy?'kaaram vaddu':'')+(noSweet?(noSpicy?', ':'')+'sweet vaddu':'')+(noOnion?', onion vaddu':'')+'. Ivigo saripoye options: '+
+          kept.map(c=>c.name+' '+rs(c.price_paise)+(c.restaurant_name?' at '+c.restaurant_name:'')).join(', ')+'. Nothing is added yet. Cart lo add cheyyana?';
+        out.suggestions=['Add the first one','Cheaper'];
+      }
+    }
+  }
+  const filled=[];
+  if(sl.people) filled.push([/\b(entha mandi|how many people|how many guests)\b[^.?\n]*[?.]?/gi,sl.people+' mandi gurtundi.']);
+  if(sl.budget) filled.push([/\b(budget entha|what is your budget|budget entha cheppu)\b[^.?\n]*[?.]?/gi,'Budget '+rs(sl.budget*100)+' gurtundi.']);
+  if(sl.address&&sl.address.full) filled.push([/\b(address cheppu|inti number[^.?\n]*cheppu|house or flat number[^.?\n]*)\b[^.?\n]*[?.]?/gi,'Address gurtundi, malli adaganu.']);
+  if(sl.when) filled.push([/\b(eppudu kavali|when is it|enni gantalaki)\b[^.?\n]*[?.]?/gi,'']);
+  for(const [re,rep] of filled){
+    if(re.test(out.reply)&&!out.reply.includes(rep.replace(/\.$/,'')))
+      out.reply=out.reply.replace(re,rep).replace(/\s{2,}/g,' ').replace(/\n{3,}/g,'\n\n').trim();
+  }
+  return out;
+}
+const flSlotEngine=true;
+
 async function flCornerIntent(s, q, original, user, hist, turns, cartCtx, loc) {
   const raw = String(original || q || '');
   const prep = flTePrepare(raw);
@@ -10094,6 +10336,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       } }
     catch (e) { console.error('[floopi] correction:', e.message); }
   }
+  if (!out && !gated) {
+    try { const sl = await flSlotIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
+      if (sl) out = Object.assign(sl, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] slot engine:', e.message); }
+  }
   if (!out) {
     try { const cor = await flCornerIntent(s, q, qRaw, req.user, hist, turns, cartCtx, flLoc);
       if (cor) out = Object.assign(cor, { brain: 'deterministic' }); }
@@ -10326,7 +10573,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     out = det ? Object.assign(det, { brain: 'deterministic' })
       : Object.assign(reply('I have not changed your cart. Tell me a dish, a budget, or say “cheaper” and I will show real options.'), { brain: 'deterministic' });
   }
-  flCartGuard(s, out, qRaw, q, turns); // a fallback answer obeys the same rule
+  flCartGuard(s, out, qRaw, q, turns, hist); // a fallback answer obeys the same rule
   flNegationGuard(s, out, qRaw, q);
   flSpicyGuard(s, out, qRaw, q);
   flQualityGuard(s, out, qRaw, q);
@@ -10348,6 +10595,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   }
   if (flLang) { flTanglishFallback(out); flNelloreWords(out); }
   flNoSearchingWords(out); // loading words never in final answer
+  flSlotGuard(s, out, hist, qRaw); // filled slot never re-asked, any layer
   flSuggestGuard(out, q, qRaw); // proactive chips on every answer
   flNameGuard(out, req.user && req.user.name); // login name, not friend
   flOrganizeReply(out); // organized short lines, no dashes, last word
@@ -10911,4 +11159,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flAddressSlots, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
