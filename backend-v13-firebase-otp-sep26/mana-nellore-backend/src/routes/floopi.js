@@ -13776,8 +13776,12 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
   const included = parsed.included.map((x) => x.phrase);
   const excluded = parsed.excluded.map((x) => x.phrase)
     .filter((ph) => !included.some((inc) => inc === ph));
+  const nonvegRefused = /\bnonveg\s+(vaddu|kaadhu|kaadu)\b|\bnon veg\s+(vaddu|kaadhu)\b/.test(o);
+  const vegRefused = /\bveg\s+(vaddu|kaadhu|kaadu)\b/.test(o) && !/\bnonveg\b/.test(o);
   const dishBad = (d) => {
     if (!d) return false;
+    if (nonvegRefused && !d.veg) return true;
+    if (vegRefused && d.veg) return true;
     if (free) {
       const hay = norm(d.name + ' ' + (d.description || '') + ' ' +
         (Array.isArray(d.allergens) ? d.allergens.join(' ') : (d.allergens || '')));
@@ -13787,7 +13791,7 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
     return excluded.some((ph) => flB1Match(ph, d) &&
       !included.some((inc) => flB1Match(inc, d) && inc.split(' ').length > ph.split(' ').length));
   };
-  if (free || excluded.length) {
+  if (free || excluded.length || nonvegRefused || vegRefused) {
     const beforeCards = (out.cards || []).length;
     out.cards = (out.cards || []).filter((c) => {
       if (!c || c.type !== 'dish') return true;
@@ -13804,6 +13808,17 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
       if (names.length && s.dishes.some((d) => dishBad(d) && norm(out.reply).includes(norm(d.name))))
         out.reply = 'Sare, ' + (free ? free[1] + ' unnavi chupinchaledu' : 'adi chupinchaledu') +
           '. Idigo options: ' + names.join(', ') + '.\nCart lo add cheyyana? Inka emi add cheyyaledu.';
+    }
+    if (beforeCards && !out.cards.length && (nonvegRefused || vegRefused)) {
+      const list = searchDishes(s, nonvegRefused ? 'curry' : 'biryani', {})
+        .filter((d) => (nonvegRefused ? d.veg : !d.veg) && d.name.length > 3).slice(0, 10);
+      out.cards = list.map((d) => dishCard(s, d));
+      out.reply = nonvegRefused
+        ? 'Sare, nonveg vaddu. Veg options idigo.\nCart lo add cheyyana? Inka emi add cheyyaledu.'
+        : 'Sare, veg vaddu. Nonveg options idigo.\nCart lo add cheyyana? Inka emi add cheyyaledu.';
+      out.actions = (out.actions || []).filter((a) => a &&
+        !['cart_add', 'cart_set', 'cart_offer', 'cart_choose'].includes(a.type));
+      return out;
     }
     if (beforeCards && !out.cards.length && /\b(chupinchu|show|kavali)\b/.test(o)) {
       out.reply = 'Sare, ' + (free ? free[1] + ' leni dish' : excluded[0]) +
