@@ -14057,10 +14057,10 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
         const total=pool.filter((d,i,a)=>a.findIndex(x=>norm(x.name)===norm(d.name))===i).length;
         out.total_count=Math.max(total,out.cards.filter(c=>c.type==='dish').length);
         out.shown_count=out.cards.filter(c=>c.type==='dish').length;
+        const label=tiffin?'tiffin':(famM?famM[1]:'options');
         out.query=label; delete out.filters; delete out.query_label;
         if(out.total_count>out.shown_count){out.see_all=flSeeAll(s,label,label,out.total_count);out.see_all.query=label;}
         else {delete out.see_all;}
-        const label=tiffin?'tiffin':(famM?famM[1]:'options');
         out.reply='Sare, '+out.shown_count+' '+label+' chupistunna. Idigo best '+out.shown_count+'.\nCart lo add cheyyana? Inka emi add cheyyaledu.';
       }
     }
