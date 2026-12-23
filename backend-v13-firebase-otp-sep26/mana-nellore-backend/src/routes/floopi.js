@@ -14033,7 +14033,7 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
     const dishCards0=(out.cards||[]).filter(c=>c&&c.type==='dish');
     const showAsk=/\b(chupinchu|chupinchandi|show|kavali|emunnayi|emunnayo|options)\b/.test(o);
     const noAdd=!(out.actions||[]).some(a=>a&&['cart_add','cart_set','cart_offer','cart_choose'].includes(a.type));
-    if(showAsk&&noAdd&&dishCards0.length<3&&!/\b(mandi|people|schedule|repu|tomorrow|cart lo emundi)\b/.test(o)){
+    if(showAsk&&noAdd&&dishCards0.length>=1&&dishCards0.length<3&&!/\b(mandi|people|schedule|repu|tomorrow|cart lo emundi)\b/.test(o)){
       const capM=o.match(/\b(\d{2,6})\s*(lopu|lope|under|within)\b/)||o.match(/\b(?:under|below|within)\s+(\d{2,6})\b/);
       const cap=capM?Number(capM[1])*100:null;
       const tiffin=/\btiffin\b/.test(o);
