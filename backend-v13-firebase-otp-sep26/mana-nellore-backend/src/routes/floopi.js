@@ -4625,7 +4625,11 @@ function flSlots(hist,current){
   const askText=lastA?norm(flTePrepare(String(lastA.text))):'';
   const lastM=(re)=>{const a=[...n.matchAll(re)];return a.length?a[a.length-1]:null;};
   const peopleM=lastM(/\b(\d{1,3})\s*(people|persons|members|mandiki|mandi|friends|guests)\b/g)||lastM(/\b(oka|rendu|moodu|nalugu|aidu|aaru|edu|enimidi|tommidi|padi|one|two|three|four|five|six|seven|eight|nine|ten)\s*(people|persons|members|mandi)\b/g)||lastM(/\b(aiduguru|mugguru|naluguru|iddaru)\b/g);
-  const budgetM=lastM(/\b(?:budget|under|within|lopu)\D{0,12}(\d{3,6})\b/g)||lastM(/₹\s*(\d{3,6})\b/g)||lastM(/\b(\d{3,6})\s*(?:budget|lopu|rupees|rupayalu)\b/g)||lastM(/\b(?:oka|around|about)\s+(\d{3,6})\b/g);
+  const budgetM=lastM(/\b(?:budget|under|within|lopu)\D{0,12}(\d{3,6})\b/g)||lastM(/₹\s*(\d{3,6})\b/g)||lastM(/\b(\d{3,6})\s*(?:budget|lopu|rupees|rupayalu)\b/g)||lastM(/\b(?:oka|around|about)\s+(\d{3,6})\b/g)||
+    // Bare money beside a headcount: "party 10 mandi 2000 veg repu".
+    (peopleM&&/\b(party|function|birthday|plan|veg|non veg|rendu|dinner|lunch)\b/.test(n)
+      ? (()=>{const nums=[...n.matchAll(/\b(\d{3,6})\b/g)].map(x=>Number(x[1])).filter(x=>x>=100);
+          return nums.length?[String(nums[0]),String(nums[0])]:null;})() : null);
   const thousandM=n.match(/\b(rendu|moodu|nalugu|aidu|two|three|four|five)?\s*(?:thousand|veyyi|velu|vela|veyyilu)\b/);
   const famIn=(t)=>FL_FAMS.find(f=>new RegExp('\\b'+f+'\\b').test(t))||null;
   const qtyM=cur.match(/\b(oka|okati|rendu|moodu|nalugu|aidu|aaru|edu|enimidi|tommidi|padi|\d{1,2})\b/);
@@ -13647,8 +13651,12 @@ function flBatch1Intent(s, q, original, turns, cartCtx) {
      reading is refused, so it must not open a party plan. */
   const mandiNeg = /\bmandi\s+(kaadhu|kaadu|vaddu)\b|\bmandiki\s+(kaadhu|kaadu|vaddu)\b/.test(o);
   if (!mandiNeg && (/\b(padi|10|ten)\s+mandi(ki)?\b/.test(o) || /\bmandiki\s+plan\b/.test(o))) {
-    return reply('Sare, 10 mandiki plan cheddham. Budget entha, veg aa nonveg aa, eppudu kavali? ' +
-      'Ee moodu cheppu, saraina plan chupisthanu. Inka emi add cheyyaledu.');
+    // Slots already given in the same line are never re-asked:
+    // "party 10 mandi 2000 veg repu" plans, it does not interrogate.
+    const slB = flSlots([], raw);
+    if (!(slB.people && slB.budget))
+      return reply('Sare, 10 mandiki plan cheddham. Budget entha, veg aa nonveg aa, eppudu kavali? ' +
+        'Ee moodu cheppu, saraina plan chupisthanu. Inka emi add cheyyaledu.');
   }
   const dishQtyWant = o.match(/\b(padi|rendu|moodu|nalugu|aidu|\d{1,2})\s+(roti|idli|dosa|biryani)\b[^.?!]*\b(kavali|chupinchu)\b/);
   if (dishQtyWant && (!/\bmandi\b/.test(o) || mandiNeg)) {
@@ -14084,7 +14092,8 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
         !['cart_add', 'cart_set', 'cart_offer', 'cart_choose'].includes(a.type));
       return out;
     }
-    if (beforeCards && !out.cards.length && /\b(chupinchu|show|kavali)\b/.test(o)) {
+    if (beforeCards && !out.cards.length && /\b(chupinchu|show|kavali)\b/.test(o) &&
+        !(/\b(antundi|antunnadu|antunnaru|antondi)\b/.test(o) && /\bvaddu\b/.test(o))) {
       out.reply = 'Sare, ' + (free ? free[1] + ' leni dish' : excluded[0]) +
         ' Floop lo ippudu ledu. Vere dish substitute cheyyaledu. Inkemaina chupinchana?';
       out.actions = (out.actions || []).filter((a) => a &&
@@ -14100,7 +14109,10 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
     const dishCards0=(out.cards||[]).filter(c=>c&&c.type==='dish');
     const showAsk=/\b(chupinchu|chupinchandi|show|kavali|emunnayi|emunnayo|options)\b/.test(o);
     const noAdd=!(out.actions||[]).some(a=>a&&['cart_add','cart_set','cart_offer','cart_choose'].includes(a.type));
-    if(showAsk&&noAdd&&dishCards0.length>=1&&dishCards0.length<3&&!/\b(mandi|people|schedule|repu|tomorrow|cart lo emundi)\b/.test(o)){
+    // Third-person conflict is dialogue, never a show dump: the
+    // acknowledgement reply stands, refill must not overwrite it.
+    const thirdPerson=/\b(antundi|antunnadu|antunnaru|antondi)\b/.test(o)&&/\bvaddu\b/.test(o)&&/\bkavali\b/.test(o);
+    if(showAsk&&noAdd&&!thirdPerson&&dishCards0.length>=1&&dishCards0.length<3&&!/\b(mandi|people|schedule|repu|tomorrow|cart lo emundi)\b/.test(o)){
       const capM=o.match(/\b(\d{2,6})\s*(lopu|lope|under|within)\b/)||o.match(/\b(?:under|below|within)\s+(\d{2,6})\b/);
       const cap=capM?Number(capM[1])*100:null;
       const tiffin=/\btiffin\b/.test(o);
