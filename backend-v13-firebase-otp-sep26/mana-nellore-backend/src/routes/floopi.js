@@ -11890,7 +11890,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
         const mains = list.filter((d) => /biryani|dosa|meals?|fried rice|curry|paneer|thali|combo|chicken|mutton|fish|egg|noodles|pizza|burger/i.test(String(d.name)));
         if (mains.length) list = mains;
       }
-      list = flHardFilter(list, a);
+      const _preHard=list; list = flHardFilter(list, a); if(!list.length && a.spicy==='spicy') list=flHardFilter(_preHard,Object.assign({},a,{spicy:'any'}));
       if (a.budget_per_person_rupees && a.people) list = list.filter((d) => d.price_paise * Math.max(1,a.people) <= a.budget_per_person_rupees*100);
       if (a.sort === 'protein') list = list.filter((d) => Number(d.protein_g) > 0 || d.calories > 0)
         .sort((x, y) => (Number(y.protein_g) || 0) - (Number(x.protein_g) || 0));
@@ -14248,7 +14248,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       out.actions = (out.actions || []).filter((a) => a.type === 'confirm' || a.type === 'link');
     } }
   /* E design: many matches = best 10 + see all, never a flooded chat. */
-  try { flTop10(s, out, q, qRaw, turns, flLoc); } catch (e) { /* cards stand */ }
+  try { if(!flModelFirst || /\b(all|anni|list|options|menu|best 10|top 10)\b/i.test(qRaw)) flTop10(s, out, q, qRaw, turns, flLoc); else if((out.cards||[]).length>3 && !(out.actions||[]).length) out.cards=out.cards.slice(0,3); } catch (e) { /* cards stand */ }
   try { flDialogueShape(out, q, qRaw, turns); } catch (e) { /* words stand */ }
   /* Lokesh's cart rule, code-enforced over both brains: show first,
      ask, add only on explicit add/cart/order words. */
