@@ -5381,16 +5381,55 @@ function flFirstName(name) {
   return first.charAt(0).toUpperCase() + first.slice(1);
 }
 function flNameGuard(out, firstName) {
+  if (!out || !out.reply) return out;
   const nm = flFirstName(firstName);
-  if (!out || !nm || !out.reply) return out;
   let r = String(out.reply);
-  if (r.includes(nm)) { out.reply = r; return out; }
-  r = r.replace(/\bAI friend\b/gi, 'AI\u0002')
-       .replace(/, friend(?=[.!?,\s—–-]|$)/gi, ', ' + nm)
-       .replace(/\bfriend(?=,)/gi, nm)
-       .replace(/\bfriend(?=[.!?])/gi, nm)
-       .replace(/^(Good (?:morning|afternoon|evening))(?=[.!])/i, '$1, ' + nm)
-  if (!r.includes(FL_INTRO_EXACT)) r = r.replace(/^(Hello|Hi|Hey)(?=[.!])/i, '$1, ' + nm);
+  /* Login name ONLY (Lokesh, 2026-12-22: 'Why it's calling Matru').
+     A wrong invented vocative name from either brain, translate-out
+     or a poisoned saved chat is replaced by the login first name;
+     a guest gets 'friend', never an invented name. Words that are
+     really food, kitchens or plain talk are never touched. */
+  const keep = new Set(('floopi floop nellore india friend hi hello hey good morning afternoon evening ivigo idigo sare avunu ' +
+    'kaadhu vaddu matrame kuda inka ippudu meeru neeku naaku cheppu cheppandi ' +
+    'chudu chudandi tinu tinava tinnava bagundi bagunnava ela unnav undi ledu vachinda santhosham super wow congrats ' +
+    'kavali entha eppudu ekkada ikkada akkada nunchi lopu paina kindha ' +
+    'pongal upma pesarattu bajji bonda samosa kebab tikka paneer lassi falooda ' +
+    'majjiga perugannam thali meals karam kaaram schezwan guntur plain masala').split(' '));
+  (out.cards || []).forEach((c) => {
+    [c && c.name, c && c.restaurant_name].forEach((x) =>
+      String(x || '').toLowerCase().split(/[^a-z]+/).forEach((w) => { if (w) keep.add(w); }));
+  });
+  const isWrongName = (word) => {
+    const w = String(word || '').toLowerCase();
+    /* Tanglish verb endings (bagunnanu, vachindi, chestha) are talk,
+       never a name being called. */
+    if (/(nanu|nava|naru|ndi|stha|thanu|yindi|kunda|gane)$/.test(w)) return false;
+    return !!w && !keep.has(w) && !(typeof FL_COMMON !== 'undefined' && FL_COMMON.has(w)) &&
+      (!nm || w !== nm.toLowerCase());
+  };
+  const call = nm || 'friend';
+  r = r.replace(/\bAI friend\b/gi, 'AI\u0002');
+  /* greeting vocative: 'Good evening, Matru!' / 'Hi Matru.' */
+  r = r.replace(/\b(Good (?:morning|afternoon|evening)|Hello|Hi|Hey)(,?\s+)([A-Za-z][a-z]{1,23})(?=[.!?,])/g,
+    (m, g, sep, word) => (isWrongName(word) ? g + ', ' + call : m));
+  /* Tanglish friend vocative: 'ela unnav matru' */
+  r = r.replace(/\b(ela unnav|bagunnava|tinnava)(,?\s+)([A-Za-z][a-z]{1,23})(?=[.!?]|$)/gi,
+    (m, g, sep, word) => (isWrongName(word) ? g + ', ' + call : m));
+  /* sentence-start vocative: 'Matru, biryani ready.' */
+  r = r.replace(/(^|[.!?]\s+)([A-Z][a-z]{1,23})(?=,)/g,
+    (m, pre, word) => (isWrongName(word) ? pre + call : m));
+  /* trailing vocative: 'Nice choice, Matru.' */
+  r = r.replace(/,\s+([A-Za-z][a-z]{1,23})(?=[.!?](?:\s|$))/g,
+    (m, word) => (isWrongName(word) ? ', ' + call : m));
+  if (nm) {
+    r = r.replace(/, friend(?=[.!?,\s\u2014\u2013-]|$)/gi, ', ' + nm)
+         .replace(/\bfriend(?=,)/gi, nm)
+         .replace(/\bfriend(?=[.!?])/gi, nm);
+    if (!r.includes(nm)) {
+      r = r.replace(/^(Good (?:morning|afternoon|evening))(?=[.!])/i, '$1, ' + nm);
+      if (!r.includes(FL_INTRO_EXACT)) r = r.replace(/^(Hello|Hi|Hey)(?=[.!])/i, '$1, ' + nm);
+    }
+  }
   r = r.replace(/AI\u0002/g, 'AI friend');
   out.reply = r;
   return out;
@@ -7100,8 +7139,8 @@ async function tasteLine(user) {
                  GROUP BY oi.name_snapshot, r.name ORDER BY qty DESC LIMIT 5`, [user.id]),
       db.query(`SELECT COUNT(*)::int AS n, COALESCE(ROUND(AVG(total_paise)),0)::int AS avg
                   FROM orders WHERE customer_id=$1 AND status NOT IN ('cancelled','rejected')`, [user.id])]);
-    const nm = prof.rows[0] && String(prof.rows[0].name || '').trim();
-    if (nm) text += ' Their name is ' + nm.slice(0, 40) + ' (call them by this first name instead of friend, naturally, not in every line).';
+    const nm = flFirstName(prof.rows[0] && prof.rows[0].name);
+    if (nm) text += ' Their name is ' + nm + ' (call them by exactly this name instead of friend, naturally, not in every line; never any other name).';
     if (tot.rows[0].n) text += ' Real taste: ' + tot.rows[0].n + ' counted orders, typical total ' + rs(tot.rows[0].avg) +
       ', most ordered: ' + top.rows.map((r) => r.name + ' from ' + r.kitchen + ' x' + r.qty).join('; ').slice(0, 400) + '.';
     else text += ' No counted orders yet: you do not know their taste yet.';
@@ -8778,6 +8817,7 @@ router.post('/confirm', authenticate, ah(async (req, res) => {
     if (!txt(a.name, 80)) return res.status(400).json({ error: 'Name is required' });
     const { rows } = await db.query('UPDATE users SET name=$1 WHERE id=$2 RETURNING name', [txt(a.name, 80), uid]);
     if (!rows[0]) return res.status(404).json({ error: 'Account not found' });
+    tasteCache.delete(uid); // call the new login name at once, not after the cache
     return res.json({ ok: true, name: rows[0].name, message: 'Done. I will call you ' + rows[0].name + '. It is on your profile already.' });
   }
   if (kind === 'favourite_add' || kind === 'favourite_remove') {
