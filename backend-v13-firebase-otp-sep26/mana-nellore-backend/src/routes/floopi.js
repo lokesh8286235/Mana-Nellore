@@ -207,6 +207,21 @@ const FL_MORPH_EXACT = {
   ethuku: 'vetuku', veduku: 'vetuku',
   ichava: 'ichava', chesava: 'chesava', techava: 'techava',
   tesesava: 'tesesava', vesava: 'vesava', tagava: 'tagava',
+  // third person + reported speech (Lokesh: "vadu biryani vaddhu
+  // antunadu"): vadu is HE, never vaddu; antunnadu/annadu/cheppadu
+  // is "says/said", never a dish; ani is the quote marker, never anni.
+  vadu: 'vaadu', vaadu: 'vaadu', aame: 'aame', aayana: 'aayana',
+  vaallu: 'vaallu', vallu: 'vaallu', vaaru: 'vaallu', thanu: 'thanu',
+  ani: 'ani', antunadu: 'antunnadu', antunnadu: 'antunnadu',
+  antundi: 'antundi', antunnaru: 'antunnaru', antunnav: 'antunnav',
+  antunnava: 'antunnav', antunnanu: 'antunnanu', antunna: 'antunnanu',
+  annadu: 'annadu', annadi: 'annadi', annaru: 'annaru',
+  cheppadu: 'cheppadu', cheppindi: 'cheppindi', chepparu: 'chepparu',
+  // negative future is refusal, never past: tinanu = will not eat
+  // (tinna = ate), taganu = will not drink, tinadu = he will not eat.
+  tinanu: 'tinanu', thinanu: 'tinanu', taganu: 'taganu', taaganu: 'taganu',
+  tinadu: 'tinadu', tinadi: 'tinadi', tinaru: 'tinaru',
+  tagadu: 'tagadu', tagadi: 'tagadi', tagaru: 'tagaru',
 };
 function flMorphToken(w, prev, next) {
   const low = w.toLowerCase();
@@ -1971,7 +1986,12 @@ function flNegParse(s, text) {
     'చెయ్యొద్దు': ' cheyoddu ', 'పెట్టొద్దు': ' pettoddu ', 'వేయొద్దు': ' veyyoddu ',
     'ఒకటి': ' okati ', 'వెజ్': ' veg ', 'ఫ్రైడ్': ' fried ', 'రైస్': ' rice ',
     'కార్ట్': ' cart ', 'లో': ' lo ', 'వేయి': ' veyyi ', 'పెట్టు': ' pettu ',
-    'లేకుండా': ' lekunda ', 'మాత్రం': ' matram ' };
+    'లేకుండా': ' lekunda ', 'మాత్రం': ' matram ', 'వాడు': ' vaadu ', 'ఆమె': ' aame ',
+    'ఆయన': ' aayana ', 'వాళ్లు': ' vaallu ', 'వాళ్ళు': ' vaallu ',
+    'అంటున్నాడు': ' antunnadu ', 'అంటుంది': ' antundi ', 'అంటున్నారు': ' antunnaru ',
+    'అన్నాడు': ' annadu ', 'అన్నది': ' annadi ', 'అన్నారు': ' annaru ',
+    'చెప్పాడు': ' cheppadu ', 'చెప్పింది': ' cheppindi ', 'తినను': ' tinanu ',
+    'తాగను': ' taganu ', 'అని': ' ani ' };
   let pre = flMorphNormalize(String(text || ''));
   Object.entries(teMap).forEach(([k, v]) => { pre = pre.split(k).join(v); });
   pre = pre.replace(/\b(neellu|neelu|nillu|neellu bottle|water bottel)\b/gi, ' water ');
@@ -1988,7 +2008,7 @@ function flNegParse(s, text) {
   const COMMON_FOOD = new Set(('water juice coffee tea lassi soda pizza burger sandwich soup salad momos shawarma falooda milkshake buttermilk sushi pasta maggi noodles kebab tikka manchuria manchurian').split(' '));
   const QUALITY = new Set(('medium mild spicy kaaram karam ekkuva takkuva homely light heavy tasty soft plain oil uppu salt masala').split(' '));
   const ADD_WORDS = new Set(('add put order buy pettu petto pettandi pettava pettavaa pettara pedathava pedathavaa peduthava peduthavaa vesthava vestavaa veyyi vey veyyava veyyandi teesuko thisuko istava istavaa ivvava teestava testava teesukostava').split(' '));
-  const SLOT_STOP = new Set(('cart order inkoti inkokati something anything emaina edaina edhaina another different vere adi ide adhe idhe first second third anni ivanni avanni please pls bro anna akka sir madam nunchi nundi lo ki ga mari kaani and the a an it that this one more same cheaper you will can could shall would from at in on to for me my dont do not never cheyyi chey cheyyandi cheyandi chupinchu kavali exactly exact only matrame comedy quantity just show please').split(' '));
+  const SLOT_STOP = new Set(('vaadu vadu aame aayana vaallu vallu thanu antunnadu antundi antunnaru annadu annadi annaru cheppadu cheppindi chepparu ani he she they says said saying tinanu taganu tinadu tinadi tinaru cart order inkoti inkokati something anything emaina edaina edhaina another different vere adi ide adhe idhe first second third anni ivanni avanni please pls bro anna akka sir madam nunchi nundi lo ki ga mari kaani and the a an it that this one more same cheaper you will can could shall would from at in on to for me my dont do not never cheyyi chey cheyyandi cheyandi chupinchu kavali exactly exact only matrame comedy quantity just show please').split(' '));
   const kitchenToks = new Set(); (s.restaurants || []).forEach((r) => norm(r.name).split(' ').forEach((w) => kitchenToks.add(w)));
   // Mentions: longest real dish-name / menu-word runs, in order.
   const mentions = [];
@@ -2019,7 +2039,9 @@ function flNegParse(s, text) {
     // "veg fried rice okati cheyoddu" (Lokesh): do-not-do / except /
     // without govern the dish before them, exactly like vaddu.
     'cheyoddu', 'cheyyoddu', 'cheyaku', 'cheyyaku', 'pettoddu', 'pettaku',
-    'veyyoddu', 'veyyaku', 'tappa', 'thappa', 'tappinchi', 'lekunda'];
+    'veyyoddu', 'veyyaku', 'tappa', 'thappa', 'tappinchi', 'lekunda',
+    // reported refusal: "biryani tinanu antunadu" = says he will not eat it
+    'tinanu', 'taganu', 'tinadu', 'tinadi', 'tinaru', 'tagadu', 'tagadi', 'tagaru'];
   const POST_REMOVE = ['teseyi', 'teeseyi', 'tesey', 'teesey', 'theesey', 'thiseyi', 'remove', 'delete'];
   const excluded = [], included = [];
   const NOTE_WORDS = ['onion', 'onions', 'garlic', 'coriander', 'chilli', 'chili', 'oil', 'spicy'];
@@ -2150,6 +2172,35 @@ function flKitchenQualifier(s, texts, included) {
     }
   }
   return null;
+}
+/* Third-person reported speech (Lokesh: "vadu biryani vaddhu
+   antunadu"). The pronoun + reporting verb frame who refuses:
+   vaadu/aame/vaallu/amma/friend + antunnadu/annadu/cheppadu (or
+   he/she/they + says/said). Scope is per person: vaadiki vaddu
+   beside naaku kavali is two people, never a contradiction. */
+function flReportedNeg(raw, q) {
+  const o = ' ' + norm(flMorphNormalize(String(raw || ''))) + ' ';
+  const n = ' ' + norm(q || '') + ' ';
+  const reporting = /\b(antunnadu|antundi|antunnaru|annadu|annadi|annaru|cheppadu|cheppindi|chepparu|says|said|saying)\b/.test(o + n) ||
+    /అంటున్నాడు|అంటుంది|అంటున్నారు|అన్నాడు|అన్నది|అన్నారు|చెప్పాడు|చెప్పింది/.test(String(raw || ''));
+  if (!reporting) return null;
+  const tanglish = /\b(vaadu|aame|aayana|vaallu|antunnadu|antundi|antunnaru|annadu|annadi|annaru|cheppadu|cheppindi|vaddu|kavali|tinanu|taganu)\b/.test(o) ||
+    /[\u0C00-\u0C7F]/.test(String(raw || ''));
+  let person = null;
+  if (/\b(vaadu|aayana)\b/.test(o) || /\b(he|him)\b/.test(n) || /వాడు|ఆయన/.test(String(raw || '')))
+    person = { ki: 'vaadiki', en: 'he' };
+  else if (/\baame\b/.test(o) || /\b(she|her)\b/.test(n) || /ఆమె/.test(String(raw || '')))
+    person = { ki: 'aameki', en: 'she' };
+  else if (/\bvaallu\b/.test(o) || /\b(they|them)\b/.test(n) || /వాళ్లు|వాళ్ళు/.test(String(raw || '')))
+    person = { ki: 'vaallaki', en: 'they' };
+  else {
+    const fam = o.match(/\b(amma|nanna|anna|akka|thammudu|tammudu|chelli|friend|friends|pillalu|bharya|bharta|koduku|koothuru)\b/);
+    if (fam) person = { ki: fam[1] + ' ki', en: fam[1] === 'friend' || fam[1] === 'friends' ? 'your friend' : fam[1] };
+  }
+  if (!person) return null;
+  const ownWant = /\b(nenu|naaku|naku|naa kosam)\b[^.?!]*\b(kavali|veyyi|pettu|add|tinnali|order)\b/.test(o) ||
+    /\bi (want|will|would like)\b/.test(n);
+  return { person, tanglish, ownWant };
 }
 function flNegationIntent(s, q, original, turns, cartCtx) {
   const raw = String(original || q || '');
@@ -2652,7 +2703,50 @@ function flNegationIntent(s, q, original, turns, cartCtx) {
       }
     }
   }
-  const clash = parsedO.clash || (parsedQ.clash && !parsedO.included.length);
+  let clash = parsedO.clash || (parsedQ.clash && !parsedO.included.length);
+  /* Reported third-person refusal: "vadu biryani vaddhu antunadu".
+     Acknowledge whose refusal it is, never add/search the refused
+     dish, offer real alternatives for that person. Per-person scope:
+     vaadiki vaddu + naaku kavali (same dish) is not a clash — show
+     it for the user, keep it away from him. Included different dish
+     falls through to the normal included branch below. */
+  const reported = flReportedNeg(raw, q);
+  if (reported && excluded.length) {
+    // included above already drops the excluded phrase, so read the
+    // user's own want from the raw parses (vaadiki vaddu, naaku kavali).
+    const ownIncluded = parsedO.included.concat(parsedQ.included).filter((inc) =>
+      excluded.some((ex) => flNegMatchesDish(ex.phrase, { name: inc.phrase })));
+    if (reported.ownWant && ownIncluded.length) {
+      clash = false;
+      const want = ownIncluded[0];
+      const pool = bestDishes(s, want.phrase, { openOnly: true }).slice(0, 4);
+      if (pool.length)
+        return reply(reported.tanglish
+          ? 'Sare, ' + reported.person.ki + ' ' + excluded.map((x) => x.phrase).join(' and ') +
+            ' vaddu, add cheyyanu. Neeku ivigo options: ' +
+            pool.map((d) => d.name + ' ' + rs(d.price_paise) + ' at ' + kitchen(d)).join(', ') +
+            '. Inka emi add cheyyaledu. Cart lo add cheyyana?'
+          : 'Okay, ' + reported.person.en + ' does not want ' + excluded.map((x) => x.phrase).join(' and ') +
+            ', so I will not add it for them. For you, here are options: ' +
+            pool.map((d) => d.name + ' ' + rs(d.price_paise) + ' at ' + kitchen(d)).join(', ') +
+            '. Nothing is added yet. Shall I add one to your cart?',
+          { cards: pool.map((d) => dishCard(s, d)), suggestions: ['Add it to cart', 'Cheaper'] });
+    }
+    if (!included.length) {
+      const alt = s.dishes.filter((d) => openNow(s.byId[d.restaurant_id]) && !flRawOrGeneric(d) &&
+          !excluded.some((ex) => flNegMatchesDish(ex.phrase, d)))
+        .sort((a, b) => (b.ordered_count || 0) - (a.ordered_count || 0) || a.price_paise - b.price_paise)
+        .filter((d, i, a) => a.findIndex((x) => norm(x.name) === norm(d.name)) === i).slice(0, 6);
+      return reply(reported.tanglish
+        ? 'Sare, ardham ayindi. ' + reported.person.ki + ' ' + excluded.map((x) => x.phrase).join(' and ') +
+          ' vaddu, add cheyyanu. ' + reported.person.ki + ' vere em kavali? Ivigo options: ' +
+          alt.map((d) => d.name + ' ' + rs(d.price_paise)).join(', ') + '. Inka emi add cheyyaledu.'
+        : 'Okay, understood. ' + reported.person.en + ' does not want ' + excluded.map((x) => x.phrase).join(' and ') +
+          ', so I will not add it. What would ' + reported.person.en + ' like instead? Here are options: ' +
+          alt.map((d) => d.name + ' ' + rs(d.price_paise)).join(', ') + '. Nothing is added yet.',
+        { cards: alt.map((d) => dishCard(s, d)), suggestions: ['Cheaper', 'Veg under ₹200'] });
+    }
+  }
   /* Pure filter correction ("veg matrame chupinchu, non veg vaddu")
      is a veg search, not a dish negotiation. */
   if (included.length && excluded.length &&
@@ -2874,6 +2968,12 @@ function flNegationGuard(s, out, original, translated) {
       });
     }
   }
+  /* Per-person scope in the guard too: vaadiki vaddu + naaku kavali
+     keeps the dish for the user; only his refusal is honoured. */
+  const reportedG = flReportedNeg(original, translated);
+  if (reportedG && reportedG.ownWant && origParse.included.length)
+    ex = ex.filter((x) => !origParse.included.some((inc) =>
+      flNegMatchesDish(x.phrase, { name: inc.phrase })));
   if (!ex.length) return out;
   const bad = (d) => d && ex.some((x) => flNegMatchesDish(x.phrase, d));
   const before = (out.cards || []).length;
@@ -9457,7 +9557,7 @@ const FL_TE_VOCAB = {
   enimiduguru:'eight people', padimandi:'ten people',
   ammamma:'grandmother', nannamma:'grandmother', bharta:'husband',
   bhartha:'husband', pilladan:'child', babu:'child', papa:'child',
-  koduku:'son', koothuru:'daughter', vaadu:'he', aame:'she', aayana:'he',
+  koduku:'son', koothuru:'daughter', vaadu:'he', vadu:'he', aame:'she', aayana:'he', vaallu:'they', vallu:'they', antunnadu:'says', antundi:'says', antunnaru:'say', antunnav:'you say', antunnanu:'I say', annadi:'said', cheppindi:'said', chepparu:'said', tinanu:'will not eat', taganu:'will not drink', tinadu:'will not eat', tinadi:'will not eat', tinaru:'will not eat',
   thanu:'they', evvaru:'who', sayankalam:'evening', ardharatri:'midnight',
   tellavarujhamu:'dawn', maree:'too much', asalu:'at all', ara:'half',
   mukkalu:'pieces', teeyani:'sweet', pulupu:'sour', pullaga:'sour',
@@ -9522,7 +9622,7 @@ const FL_TE_VOCAB = {
   tagava:'did you drink', mirchi:'mirchi',
   palletooriki:'to village', manchidi:'good one', manchivi:'good ones',
   edhi:'which', evi:'which', ayyaka:'after', sepu:'time',
-  'హాయ్':'hello','ఫ్లూపీ':'floopi','హలో':'hello',
+  'హాయ్':'hello','ఫ్లూపీ':'floopi','హలో':'hello','వాడు':'he','ఆమె':'she','ఆయన':'he','వాళ్లు':'they','వాళ్ళు':'they','అంటున్నాడు':'says','అంటుంది':'says','అంటున్నారు':'say','అన్నాడు':'said','అన్నది':'said','అన్నారు':'said','చెప్పాడు':'said','చెప్పింది':'said','తినను':'will not eat','తాగను':'will not drink','అని':'that',
   'తొమ్మిది':'9','పదహారు':'16','ఇరవై':'20','ముప్పై':'30','నలభై':'40',
   'యాభై':'50','అరవై':'60','డెబ్భై':'70','ఎనభై':'80','తొంభై':'90','నూరు':'100',
 };
@@ -11159,4 +11259,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flReportedNeg, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
