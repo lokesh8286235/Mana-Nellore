@@ -14249,7 +14249,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     } }
   /* E design: many matches = best 10 + see all, never a flooded chat. */
   try { if(!flModelFirst || /\b(all|anni|list|options|menu|best 10|top 10)\b/i.test(qRaw)) flTop10(s, out, q, qRaw, turns, flLoc); else if((out.cards||[]).length>3 && !(out.actions||[]).length) out.cards=out.cards.slice(0,3); } catch (e) { /* cards stand */ }
-  try { flDialogueShape(out, q, qRaw, turns); } catch (e) { /* words stand */ }
+  try { if(!flModelFirst) flDialogueShape(out, q, qRaw, turns); } catch (e) { /* words stand */ }
   /* Lokesh's cart rule, code-enforced over both brains: show first,
      ask, add only on explicit add/cart/order words. */
   flCartGuard(s, out, qRaw, q, turns);
