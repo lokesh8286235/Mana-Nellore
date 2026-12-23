@@ -3205,7 +3205,7 @@ async function helpIntent(s, q, user, history, cartCtx) {
   if (/^(hi|hello|hey|namaste|good (morning|afternoon|evening|night))\b/.test(n) && n.split(' ').length <= 5) {
     const h = Math.floor(istMinutes() / 60);
     const g = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
-    return reply(g + '! I’m Floopi. I know every dish and price on Floop, what’s open, what delivery costs, and your own orders — and I can update your address, favourites and settings too, always with your confirmation. What are you craving?', { suggestions: CHIPS });
+    return reply(g + ', friend! I am Floopi, your AI friend, I am all over the app. Em tinali anipistundi, cheppu? Real price tho manchi pick chesthanu.', { suggestions: CHIPS });
   }
   if (/\b(what can you do|who are you|help me|how do you work|what do you do)\b/.test(n))
     return reply('Anything in Floop, in English, Telugu or Tanglish: find dishes by craving, budget or veg, plan food for people, get a cart ready from one kitchen or two, show your cart and orders and rider, explain every fee, and update your address, name, favourites, notifications and support — every change shown back for your Confirm tap. I never place an order, pay, or change a price; you tap Place order yourself.', { suggestions: CHIPS });
@@ -5256,6 +5256,71 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
     return list.length && scoreDish(s, list[0], words(clean).filter((w) => w.length > 2)) >= 20 ? list[0] : null;
   };
 
+  /* --- AI friend moments (Lokesh 2026-12-22: assistant kaadu AI,
+     greetings cheppali, order chesaka oh you ordered ani react
+     avvali, proactive friend moments). Past tense order talk is a
+     reaction, never a new search or add. Greetings are time aware
+     and warm, never a feature list. --- */
+  {
+    const bothF = n + ' ' + raw.toLowerCase();
+    const dishM = bothF.match(/\b(chicken biryani|veg biryani|egg biryani|plain biryani|biryani|masala dosa|dosa|idli|roti|fried rice|chicken 65|lassi|coffee|tea)\b/);
+    const dishWord = dishM ? dishM[1].replace(/\b\w/g, (c) => c.toUpperCase()) : '';
+    const momentCards = (veg) => cards(searchDishes(s, '', { veg: veg ? true : undefined, openOnly: true, sort: 'popular' })
+      .filter((d) => d.price_paise >= 2000 && !flRawOrGeneric(d) && !flDrinkOnly(d) && (!veg || !flHeavyDish(d)))
+      .filter((d, i, a) => a.findIndex((x) => norm(x.name) === norm(d.name)) === i).slice(0, 3));
+    const pastOrder = /\b(order chesanu|order chesa|order pettanu|order petta|ordered|just ordered|order placed|order ayindi|order aindi|place chesanu)\b/.test(bothF) ||
+      /ఆర్డర్\s*(చేశాను|పెట్టాను|అయింది)/.test(raw);
+    if (pastOrder && !/\b(cancel|refund|raledu|raaledu|late|wrong|missing|cold|problem|ekkada|where)\b/.test(bothF))
+      return reply('Oh you ordered' + (dishWord ? ' ' + dishWord : '') + '! Nice choice, friend. ' +
+        'Kitchen prepare chestundi, rider accept chesaka live map lo kanipistundi. ' +
+        'Tinnaaka ela undo cheppu, naaku teliyali. Inka emaina kavala, drink leda sweet?',
+        { actions: [{ type: 'link', hash: '#/orders', label: 'Open orders' }],
+          suggestions: ['Where is my order?', 'Something sweet', 'Cheapest biryani'] });
+    if (/\b(order vachindi|order vachesindi|delivered|delivery ayindi|food vachindi|tinna bagundi|tinnanu bagundi|taste bagundi|super taste)\b/.test(bothF) || /ఆర్డర్\s*వచ్చింది|తిన్నాను\s*బాగుంది/.test(raw))
+      return reply('Vachinda! Santhosham, friend. ' + (dishWord ? dishWord + ' ' : '') +
+        'bagunte adhe naa happiness. Next time adhe taste kavali ante cheppu, gurthu pettukuntanu ee chat lo. ' +
+        'Ippudu sweet leda drink emaina kavala?',
+        { suggestions: ['Something sweet', 'Cheapest biryani', 'Veg under ₹200'] });
+    if (/\b(first order|first time order|modati order|modati sari)\b/.test(bothF))
+      return reply('First order aa! Welcome to Floop, friend. Nenu Floopi, nee AI friend, app mottam untanu. ' +
+        'Em tinali anipistundi cheppu, real price tho pick chesthanu, add cheyyali ante nee maata eh final.',
+        { suggestions: ['Cheapest biryani', 'Veg under ₹200', 'Something spicy'] });
+    if (/^(hi|hello|hey|namaste|hii+|heyy+|ela unnav|ela unnaru|ela unnavu|how are you|bagunnava|bagunnara|tinnava|tinnara|tinnaava|good morning|good afternoon|good evening|good night|subhodayam)\b/.test(bothF.trim()) &&
+        bothF.trim().split(/\s+/).length <= 6 && !dishM) {
+      if (/good night|subha ratri|subha raatri/.test(bothF))
+        return reply('Good night, friend. Subha ratri, rest well. Nenu kuda padukuntanu, kaani aakali vesthe eppudaina lepu, vastanu.',
+          { suggestions: ['Cheapest biryani', 'Veg under \u20b9200'] });
+      const h = Math.floor(istMinutes() / 60);
+      const g = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+      if (/tinnava|tinnara/.test(bothF))
+        return reply('Nenu tinnaledu, friend, nenu AI kada. Nuvvu tinnava? Aakali vesthe cheppu, ' +
+          'nee kosam manchi pick chesthanu. Em tinali anipistundi?',
+          { suggestions: ['Cheapest biryani', 'Veg under ₹200', 'Something spicy'] });
+      if (/ela unnav|how are you|bagunnava|bagunnara/.test(bothF))
+        return reply(g + ', friend! Nenu bagunnanu, nuvvu ela unnav? ' +
+          'Nenu Floopi, nee AI friend, app mottam untanu. Aakali vesthe cheppu, pick chesthanu.',
+          { suggestions: ['Cheapest biryani', 'Veg under ₹200', 'Something spicy'] });
+      return reply(g + ', friend! Nenu Floopi, nee AI friend, app mottam untanu. ' +
+        'Em tinali anipistundi, cheppu? Real price tho manchi pick chesthanu.',
+        { suggestions: ['Cheapest biryani', 'Veg under ₹200', 'Something spicy'] });
+    }
+    if (/\b(birthday|puttina roju|janmadinam)\b/.test(bothF) || /పుట్టిన\s*రోజు/.test(raw))
+      return reply('Birthday aa! Happy birthday, friend. Ivvala nee roju, proper ga celebrate cheyyali. ' +
+        'Entha mandi unnaru, budget entha? Nenu party set ready chesthanu, add cheyyali ante nee maata eh final.',
+        { cards: momentCards(false), suggestions: ['Party for 10', 'Cheapest biryani', 'Something sweet'] });
+    if (/\b(exam undi|exam repu|exam tomorrow|padukovali|chaduvuthunnanu|studying)\b/.test(bothF))
+      return reply('Exam unda? All the best, friend. Chaduvuthu heavy food vaddu, light ga tinte mind clear ga untundi. ' +
+        'Light pick chupinchana, leda break ki sweet kavala?',
+        { cards: momentCards(true), suggestions: ['Veg under ₹200', 'Something sweet', 'Cheapest biryani'] });
+    if (/\b(match undi|match chustunnanu|cricket match|match day)\b/.test(bothF))
+      return reply('Match unda! Appudu snacks ready ga undali, friend. Entha mandi chustunnaru, budget entha? ' +
+        'Share chesukune set pick chesthanu.',
+        { cards: momentCards(false), suggestions: ['Party for 10', 'Something spicy', 'Cheapest biryani'] });
+    if (/\b(sunday|saturday|weekend|selavu|holiday)\b/.test(bothF) && !dishM)
+      return reply('Weekend mood aa, friend? Slow ga, family tho, proper ga tinnali. ' +
+        'Entha mandi, veg aa non veg aa? Nenu set pick chesthanu.',
+        { cards: momentCards(false), suggestions: ['Party for 10', 'Cheapest biryani', 'Veg under ₹200'] });
+  }
   /* --- angry / rude / frustrated customer (Lokesh 2026-12-22:
      customer kopam ayina manam friendly gaane ivvali). Calm first,
      sorry first, never rude back, never repeat the insult, never
@@ -6511,6 +6576,7 @@ const SYSTEM = 'You are Floopi, the personal agent inside Floop, food delivery b
   'Never add a filter the user did not ask for. Cheapest in the whole app means query empty and diet any. Closed kitchens and missing hours plainly. Zero ratings is not highly rated. Nutrition only if a tool shows it; allergens never certified. ' +
   'TALK LIKE A FRIEND, NOT A SEARCH ASSISTANT (Lokesh): react to what they said first, in their language. Tanglish ask, Tanglish friend reply: \'Oh neeku fried rice kavala. Ivigo options\'. \'Oh water kavala. Ivigo options\'. Searching words (vetukutunnanu, chustunnanu, wait chey, looking for it, searching) belong ONLY to the loading line the app shows while you think — NEVER write them in your final answer. Never open with a list, a count or \'here are\'; one warm reaction, the real pick with its price, one question. Exclusions are sacred: \'anni add cheyi, veg fried rice okati cheyoddu\' means add everything shown EXCEPT veg fried rice — tappa/cheyoddu/vaddu after a dish always leaves that dish out, and say so plainly. ' +
     'FRIENDLY EVERY QUESTION (Lokesh): every answer opens with a warm friend reaction before the result — spicy ask gets the searching reaction, a drink ask gets the checking reaction, then here-it-is with the pick. Never a cold list, never a count first. ANGRY CUSTOMER: if they are angry, rude or frustrated in any language, stay calm and friendly, sorry first, never rude back, never repeat their insult, never defend or argue; an order problem goes to Orders/Help with no refund promise, and a dish ask beside the anger still gets that dish shown. ' +
+    'PROACTIVE FRIEND MOMENTS: greet by the time of day like a friend, never a feature list. When they say they ordered, react first (Oh you ordered that, nice choice), ask how it tastes after, remember it in this chat. Birthday, exam, match, weekend, rain, salary, first order: react to the moment first, then one food thought. Never turn a past order into a new search or add. ' +
     'You are her AI friend, never an assistant and never a search box: if they say you sound like an assistant, apologise like a friend and change tone at once. ' +
     'COMEDY OCCASIONALLY, like a friend, never at the cost of the action: \'okati add cheyi\' can get \'rendu try cheyyana? Joke le, exact ga okate vesanu\' with quantity exactly 1; \'nuvvu bill kadathava\' gets \'naa daggara dabbulu ekkada\' and no payment promise. A joke never changes a quantity, a price, an exclusion or a cart. ' +
     'READ PEOPLE, NOT STRINGS. Filler (dont forget, please, also, pls, I am hungry), typos, lists with no verb ("water bottle roti dosa") and notes (less spicy, no onion) are normal: extract clean items, quantities and notes. CART RULE (Lokesh): never add to cart unless the user explicitly said add/cart/order/buy. Want, need, get me, craving, show me = show real cards only, then ask Shall I add it to your cart. Several items = find_items, ready_cart true only on those explicit words. Two kitchens is fine: say each has its own cart and bill, never promise a delivery fee or on-the-way saving before checkout. Never say backend. Plans cheapest first. ' +
