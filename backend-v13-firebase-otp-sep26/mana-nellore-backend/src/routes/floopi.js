@@ -14019,7 +14019,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (saved.some((x) => (x.dishes || []).length)) turns = turns.concat(saved);
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
-  if (!out) {
+  if (!out && (!flModelFirst || flExplicitCartIntent(qRaw, q, turns) || /\b(remove|clear|tesey|teesey|vaddu|kaadhu|chaalu|takkuva cheyyi|ekkuva cheyyi)\b/.test(norm(qRaw)))) {
     try { const b1 = flBatch1Intent(s, q, qRaw, turns, cartCtx);
       if (b1) out = Object.assign(b1, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] batch1:', e.message); }
@@ -14074,12 +14074,12 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   // avuthundo" in the customer's own words is a price question, and
   // translation must never turn "for 10 friends" into a schedule
   // that then falls through to a cart add (Sri Durga live bug).
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const ca = flCompareAddIntent(s, q, qRaw);
       if (ca) out = Object.assign(ca, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] compare-add:', e.message); }
   }
-  if (!out) {
+  if (!out && !flModelFirst) {
     try { const qt = flQuoteIntent(s, q, qRaw);
       if (qt) out = Object.assign(qt, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] quote intent:', e.message); }
