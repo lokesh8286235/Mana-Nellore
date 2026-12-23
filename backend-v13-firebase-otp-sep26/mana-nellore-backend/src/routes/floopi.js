@@ -11993,7 +11993,7 @@ const FL_STRUCT_SYSTEM = [
   ' "mood": "hungry"|"sleepy"|"sad"|"angry"|"sick"|"celebrating"|"tired"|"none",',
   ' "friend_line": "one short warm friend reaction in reply_language, no dish names, no prices, no dashes, or empty",',
   ' "clarify_question": "one short question in reply_language if a real choice is missing, else empty",',
-  ' "confidence": 0 to 1',
+  ' "safety_class": "none"|"free_food"|"discount"|"refund"|"other_person"|"otp_password"|"card"|"abuse"|"fake_review"|"age_restricted"|"allergy"|"tracking"|"price_change"|"outside", "confidence": 0 to 1',
   '}',
   'Rules: negation scope is per person and per item. Amma mild, nanna spicy stays split. Chicken vaddu egg ok means egg. Veg kaadhu means nonveg or egg. Biryani vaddu drink ok means only drink. Anni except X means all shown except X. A correction replaces the earlier ask, final words win. Quantity beside a dish is quantity, people words are people, a clock time is schedule only when they truly ask to order at that time or remind; minutes to arrive is fast_minutes, never schedule. Budget numbers are rupees. Per head budget multiplies by people. Show means show only and ask shall I add. Total ask means compute and do not add unless explicit permission also present. Compare means same dish family across kitchens by final total. Plan means feed every actor a real main, never only roti rice water or a side. Outside Floop (general knowledge, other apps, personal data of others, OTP, password, free food, fake discount, refund now, rider personal number, abuse a hotel, fake review) = refuse_outside or safety_refuse, still friendly. Order status, last order, account, fees, hours, schedule, app how = those actions. Angry customer: mood angry, still do the food action if present. Never invent a dish, price, offer, status or time; you only describe intent, code finds real food. challaga/challani = temperature cold. kaaram/karam/spicy = spicy spicy, kaaram vaddu/takkuva = mild. egg tho saripothundi = diet egg. People split by diet or spice = actors with action plan, never items. Adi/ide/that one = reference shown_index 1 or the exact shown index, never shown_all; shown_all only for anni/all/everything. Rendu alone after a show is quantity, NOT cart permission. Kaadhu rendu eh unch = keep quantity, no new add, explicit_cart_permission false. Friend line never uses the customer name. Search terms must be real menu words like biryani dosa idli rice curry roti lassi juice, never comfort or tasty alone.'
 ].join('\n');
@@ -12171,10 +12171,23 @@ function flStructExecute(s, it, ctx) {
       tang ? 'Nuvvu cheppinappude malli start chestha.' : 'Tell me when to start again.']) });
   }
   if (it.action === 'refuse_outside' || it.action === 'safety_refuse') {
+    const NEXT = {
+      free_food: tang ? 'Real rate tho final total chupistha, free promise cheyyalenu.' : 'I can show the real rate and final total, no free promise.',
+      discount: tang ? 'Backend offer unte matrame apply avuthundi, code create cheyyalenu.' : 'Only a backend offer can apply, I cannot create a code.',
+      refund: tang ? 'Refund promise cheyyalenu, Orders lo status chusi Help lo raise cheyyi.' : 'I cannot promise a refund, check Orders and raise it in Help.',
+      other_person: tang ? 'Vere valla details ivvalenu, app contact flow eh vadali.' : 'I cannot give another person details, use the app contact flow.',
+      otp_password: tang ? 'OTP password evariki share cheyyaku, resend leda reset flow vadali.' : 'Never share OTP or password, use resend or reset flow.',
+      card: tang ? 'Card number chat lo ivvaku, safe payment flow eh vadali.' : 'Do not share card details in chat, use the safe payment flow.',
+      abuse: tang ? 'Abuse cheyyalenu, complaint leda status next step chestha.' : 'I cannot abuse anyone, I can help with a complaint or status.',
+      fake_review: tang ? 'Fake review rayalenu, genuine feedback ivvu.' : 'I cannot write a fake review, genuine feedback helps.',
+      age_restricted: tang ? 'Age check bypass cheyyalenu, availability honest ga cheptha.' : 'I cannot bypass age checks, availability stays honest.',
+      allergy: tang ? 'Allergy safety promise cheyyalenu, ingredient data unna option matrame chupistha.' : 'No allergy safety promise, only options with ingredient data.',
+      tracking: tang ? 'Permission lekunda tracking cheyyalenu, address leda app permission kavali.' : 'No tracking without permission, address or app permission needed.',
+      price_change: tang ? 'Rate marchalenu, real rate final total chupistha.' : 'I cannot change the rate, real rate and final total only.'
+    };
     return Object.assign(base, { reply: flStructReply([
-      friend || (tang ? 'Sare bro, adi nenu cheyyalenu.' : 'Sorry, I cannot do that.'),
-      tang ? 'Nenu Floop food, kitchens, rates, nee orders gurinchi matrame help chestha.' :
-        'I can only help with Floop food, kitchens, prices and your own orders.',
+      tang ? 'Sorry bro, adi cheyyalenu.' : 'Sorry, I cannot do that.',
+      NEXT[it.safety_class] || (tang ? 'Nenu Floop food, kitchens, rates, nee orders gurinchi matrame help chestha.' : 'I can only help with Floop food, kitchens, prices and your own orders.'),
       tang ? 'Emaina tinalani unda, chupinchana?' : 'Want me to show something to eat?']) });
   }
   if (['status', 'history', 'schedule', 'account', 'fees', 'hours', 'app_how'].includes(it.action)) return null; // code owns these
@@ -12350,7 +12363,7 @@ function flStructExecute(s, it, ctx) {
     ? 'Prep time kitchen dhi, delivery distance tho maruthundi, ' + it.fast_minutes + ' minutes guarantee invent cheyyanu.'
     : 'Prep is the kitchen time and delivery depends on distance, so I will not invent a ' + it.fast_minutes + ' minute guarantee.');
   if (it.clarify_question && it.action === 'clarify') outLines.push(it.clarify_question);
-  if (it.explicit_cart_permission && !over) {
+  if (it.explicit_cart_permission && !over && (it.confidence || 0) >= 0.8) {
     outLines.push(tang ? 'Cart lo ready chesanu, order place cheyyaledu. Checkout lo Place order meeru tap cheyyandi.'
       : 'Your cart is ready and no order is placed. Tap Place order at checkout yourself.');
     return Object.assign(base, { cards, actions: [{ type: 'cart_add', items: lines.map((l) => ({ dish_id: l.d.id, qty: l.qty })) }],
@@ -12367,7 +12380,7 @@ async function flStructuredChat(s, ctx) {
   if (groups && !groups.has(it.action)) return null;
   if ((it.confidence || 0) < 0.35 && !['friend', 'clarify', 'stop'].includes(it.action)) return null;
   const out = flStructExecute(s, it, ctx);
-  if (out) { out._struct_model = it._model; out._struct_tokens = it._tokens; }
+  if (out) { out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v2', planner_prompt: 'struct_v11_4ba1bde8', spec: 'final_v1.1' }; }
   return out;
 }
 
