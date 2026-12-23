@@ -242,6 +242,9 @@ const FL_MORPH_EXACT = {
   maadi: 'ours', meedi: 'yours', vaalladi: 'theirs',
   // interrogative stems with case endings glued on
   elaaga: 'ela', elaagaa: 'ela', elaga: 'ela', eppati: 'eppudu',
+  yeppati: 'eppudu', yeppudu: 'eppudu', yepudu: 'eppudu', yenti: 'enti',
+  vuntundhi: 'untundi', vuntundi: 'untundi', untundhi: 'untundi',
+  vundhi: 'undi', vundi: 'undi', kadhaa: 'kadha', kadha: 'kadha',
   ekkadi: 'ekkada', endukani: 'enduku', evadu: 'evaru', evvariki: 'evariki',
   // ordinals, every rank a Nellore mouth says
   modatava: 'modatidi', rendava: 'rendavadi', moodava: 'moodavadi',
@@ -777,6 +780,119 @@ function matchRestaurant(s, q) {
     if (hit && score + (firstHit ? 0.5 : 0) > bestScore && (hit >= 2 || ws.length === 1 || hit / ws.length >= 0.5 || firstHit)) { best = r; bestScore = score + (firstHit ? 0.5 : 0); }
   }
   return best;
+}
+
+/* Restaurant hours are their own question (Lokesh screenshot
+   2026-12-22: "Naga Lokesh sai vundhi kadhaa adhi rathri yeppati
+   varaku vuntundhi" got the ETA template, because translation can
+   turn it into "how long will it be open" and the ETA gate reads
+   "how long" first). Until-when / close / open / timings about a
+   kitchen is answered from that kitchen's listed hours only, before
+   ETA, slot, deep and both brains. No listed hours = say the
+   closing time is not listed, never invent one. A shown card is
+   the kitchen when he says adi / ee restaurant / that one. */
+function flHoursAsk(q, original) {
+  const raw = String(original || q || '');
+  let prep = '';
+  try { prep = flTePrepare(raw); } catch (e) { prep = ''; }
+  const both = ' ' + norm(q) + ' ' + norm(prep) + ' ' +
+    flMorphNormalize(raw.toLowerCase()) + ' ';
+  const script = /ఎప్పటి\s*వరకు|ఎప్పుడు\s*(మూస్తారు|మూసేస్తారు|తెరుస్తారు|ఓపెన్)|టైమింగ్|ఓపెన్\s*ఉందా|మూసేస్తారా/.test(raw);
+  if (script) return true;
+  if (/\b(timings?|opening hours|closing time|opening time|hours of|kitchen hours|restaurant hours)\b/.test(both)) return true;
+  if (/\b(how late|until when|till when|what time|when|eppudu|eppati|yeppati|yeppudu)\b[^.?!]*\b(close|closes|closing|closed|open|opens|opening|varaku|until|till|untundi|moostaru|moosesataru|terustaru)\b/.test(both)) return true;
+  if (/\b(varaku|daka|until|till)\b[^.?!]*\b(untundi|open|close|closes)\b/.test(both)) return true;
+  if (/\b(close|closing|open|opening)\b[^.?!]*\b(time|timings?|eppudu|when|ayye)\b/.test(both)) return true;
+  if (/\b(enni|how many)\s+(gantalaki|gantalu|hours?)\b[^.?!]*\b(close|closes|open|opens)\b/.test(both)) return true;
+  if (/\bhow long\b[^.?!]*\b(open|stay open|remain open|untundi)\b/.test(both)) return true;
+  if (/\b(open|closed)\b[^.?!]*\bhow long\b/.test(both)) return true;
+  if (/\b(is|are)\b[^.?!]*\b(open|closed)\b/.test(both) &&
+      !/\b(dish|dishes|menu|order|orders|cart|delivery|biryani|dosa|idli|roti)\b/.test(both)) return true;
+  if (/\b(open|closed)\s+(unda|undha|undi|now|ippudu)\b|\bippudu\s+open\b/.test(both)) return true;
+  if (/\b(eppudu|eppati|yeppati)\b[^.?!]*\b(close|open|moostaru|terustaru)\b/.test(both)) return true;
+  return false;
+}
+function flHoursIntent(s, q, original, turns) {
+  if (!flHoursAsk(q, original)) return null;
+  const raw = String(original || q || '');
+  let prep = '';
+  try { prep = flTePrepare(raw); } catch (e) { prep = ''; }
+  const both = ' ' + norm(q) + ' ' + norm(prep) + ' ' +
+    flMorphNormalize(raw.toLowerCase()) + ' ';
+  /* Delivery ETA stays ETA: "order vastundiki entha time" is not
+     hours talk, even beside a kitchen name. */
+  if (/\b(delivery|eta|arrive|arrival|reach|vastundi|vasthundi|vastadi)\b/.test(both) &&
+      /\b(how long|how much time|entha time|entha sepu|time padutundi|minutes|nimishalu)\b/.test(both) &&
+      !/\b(varaku|until|till|close|closes|closing|timings?)\b/.test(both)) return null;
+  let rest = matchRestaurant(s, q) || matchRestaurant(s, prep) ||
+    matchRestaurant(s, raw);
+  const lastTurns = (turns || []).slice().reverse();
+  const shownRests = [];
+  for (const t of lastTurns) {
+    for (const r of (t.rests || [])) if (!shownRests.some((x) => x.id === r.id)) shownRests.push(r);
+    if (shownRests.length) break;
+  }
+  if (!rest && !shownRests.length) {
+    for (const t of lastTurns) {
+      const d = (t.dishes || [])[0];
+      if (d && s.byId[d.restaurant_id]) { shownRests.push(s.byId[d.restaurant_id]); break; }
+    }
+  }
+  const demonstrative = /\b(adi|adhi|ide|idhi|that one|this one|that|this|it|ee restaurant|ee kitchen|aa restaurant|aa kitchen)\b/.test(both) ||
+    /అది|ఇది|ఈ\s*(రెస్టారెంట్|కిచెన్)/.test(raw);
+  if (!rest && shownRests.length && (demonstrative || both.trim().split(/\s+/).length <= 9))
+    rest = shownRests[0];
+  const closingAsk = /\b(close|closes|closing|varaku|daka|until|till|how late|moostaru|moosesataru)\b/.test(both) ||
+    /వరకు|మూస్తారు|మూసేస్తారు/.test(raw);
+  const openingAsk = !closingAsk &&
+    (/\b(when|eppudu|eppati|yeppati|what time)\b[^.?!]*\b(open|opens|terustaru)\b|\b(open avuthundi|opens at|opening time)\b/.test(both) ||
+    /తెరుస్తారు/.test(raw));
+  const one = (r) => {
+    const hrs = hoursText(r) && hoursText(r).replace(/\s*[\u2013-]\s*/, ' to '), open = openNow(r);
+    const closes = fmtHM(r.closes_at), opens = fmtHM(r.opens_at);
+    let text;
+    if (r.is_coming_soon)
+      text = r.name + ' is coming soon, so it is browsable and not orderable yet' +
+        (hrs ? '. Listed hours: ' + hrs + ' (Nellore time).' : '. It has not listed its hours yet.');
+    else if (hrs && closingAsk && closes)
+      text = r.name + ' closes at ' + closes + '. Listed hours: ' + hrs +
+        ' (Nellore time). It is ' + (open ? 'open right now.' : 'closed right now.');
+    else if (hrs && openingAsk && opens)
+      text = r.name + ' opens at ' + opens + '. Listed hours: ' + hrs +
+        ' (Nellore time). It is ' + (open ? 'open right now.' : 'closed right now.');
+    else if (hrs)
+      text = r.name + ' is ' + (open ? 'open right now' : 'closed right now') +
+        '. Listed hours: ' + hrs + ' (Nellore time).';
+    else
+      text = r.name + ' is ' + (open ? 'open right now' : 'closed right now') +
+        '. It has not listed its hours, so I do not know its ' +
+        (openingAsk ? 'opening' : 'closing') +
+        ' time and I will not invent one. Open or closed is the kitchen own switch.';
+    return reply(text, { cards: [restCard(s, r)],
+      actions: [{ type: 'link', hash: '#/restaurant/' + r.id, label: 'Open menu' }],
+      suggestions: ['Cheapest biryani', 'Veg under ₹200', 'Which kitchens are open now?'] });
+  };
+  if (rest) return one(rest);
+  if (shownRests.length > 1)
+    return reply(shownRests.slice(0, 4).map((r) => r.name + ': ' +
+      (hoursText(r) ? hoursText(r).replace(/\s*[\u2013-]\s*/, ' to ') + ' (Nellore time), ' : 'hours not listed, ') +
+      (openNow(r) ? 'open right now' : 'closed right now')).join('. ') + '.',
+      { cards: shownRests.slice(0, 4).map((r) => restCard(s, r)) });
+  /* No kitchen named and none shown: every kitchen, honestly. */
+  const withH = s.restaurants.filter((r) => hoursText(r));
+  const openList = s.restaurants.filter((r) => openNow(r));
+  if (/\bopen\b/.test(both) && !closingAsk && !/\b(timings?|hours)\b/.test(both))
+    return reply(openList.length + ' of ' + s.restaurants.length +
+      ' kitchens are open right now' +
+      (openList.length ? ': ' + openList.map((r) => r.name +
+        (hoursText(r) ? ' (' + hoursText(r).replace(/\s*[\u2013-]\s*/, ' to ') + ')' : ' (hours not listed)')).join(', ') : '') + '.',
+      { cards: openList.slice(0, 8).map((r) => restCard(s, r)) });
+  return reply('Kitchens keep their own hours. ' + (withH.length
+    ? withH.map((r) => r.name + ' ' + hoursText(r).replace(/\s*[\u2013-]\s*/, ' to ') +
+        (openNow(r) ? ' (open now)' : ' (closed now)')).join(', ') +
+      '. The rest have not listed hours, so their own open switch decides and I never invent a closing time.'
+    : 'None have listed hours yet, so open or closed is each kitchen own switch and I never invent a closing time.'),
+    { cards: (withH.length ? withH : s.restaurants).slice(0, 8).map((r) => restCard(s, r)) });
 }
 function priceCap(q) {
   const m = norm(q).match(/(?:under|below|less than|within|upto|up to|max|budget)(?:\s+(?:budget|under|of))*\s*(?:rs\s*)?(\d+(?:\.\d+)?)(?!\s*(?:velu|vela|veyyi|veyi|thousand|hundred|vandalu|lakhs?)\b)/) ||
@@ -3464,6 +3580,8 @@ async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   }
   // What is open right now: real kitchens, real hours, nothing guessed.
   if (/\b(open undi|open unnayi|em open|what is open|which kitchens are open|open now)\b/.test(both) && !menuWords.length) {
+    const namedOpen = matchRestaurant(s, q) || matchRestaurant(s, original);
+    if (namedOpen) { const hr = flHoursIntent(s, q, original, turns); if (hr) return hr; }
     const openRests = s.restaurants.filter((r) => openNow(r));
     if (!openRests.length)
       return reply('No kitchen is open right now, honestly — I will not pretend one is. Ask me again a little later, or say “notify me” on a kitchen and Floop will tell you when it opens.');
@@ -8706,6 +8824,7 @@ function flDeepIntent(s, q, original, user, hist, turns, cartCtx) {
 }
 
 async function deterministic(s, q, user, history, cartCtx, turns) {
+  try { const hr = flHoursIntent(s, q, q, turns); if (hr) return hr; } catch (e) { /* fall through */ }
   /* ETA first: "if I order now, how much time will it take" is a time
      question, never a what-if recompute or a budget plan. */
   if (/\b(eppudu (vastundi|vasthundi|vastadi)|entha (time|sepu) padutundi|delivery ki entha time|how long|delivery time|how many minutes|when will.*(arrive|come)|how much time.*take|time will it take)\b/.test(norm(q)) &&
@@ -10020,7 +10139,13 @@ const FL_TE_VOCAB = {
   pedananna:'uncle', menatta:'aunt', pedamma:'aunt', chinnanna:'uncle',
   vadina:'sister in law', bava:'brother in law', nimma:'lemon',
   paalu:'milk', jalubu:'sick', vantulu:'vomiting', elaaga:'how',
-  eppati:'when', ekkadi:'where', enthavaraku:'how far',
+  eppati:'when', yeppati:'when', yeppudu:'when', ekkadi:'where', enthavaraku:'how far',
+  untundi:'untundi', vuntundhi:'untundi', vuntundi:'untundi', untundhi:'untundi',
+  varaku:'varaku', kadhaa:'right', kadha:'right', vundhi:'undi',
+  'నాగా':'naga','లోకేష్':'lokesh','సాయి':'sai','శ్రీ':'sri','దుర్గా':'durga',
+  'ఆరోగ్య':'arogya','మూస్తారు':'close','మూసేస్తారు':'close','మూస్తది':'close',
+  'తెరుస్తారు':'open','తెరుస్తది':'open','ఉంటుంది':'untundi','వరకు':'varaku',
+  'టైమింగ్స్':'timings','టైమింగ్':'timing','గంటల':'hours',
   padakondhu:'11', padhakondu:'11', nalugava:'fourth one',
   aidava:'fifth one', aarava:'sixth one', rendava:'second one',
   moodava:'third one', akkarledu:'do not want', avasaram:'need',
@@ -10866,6 +10991,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       } }
     catch (e) { console.error('[floopi] correction:', e.message); }
   }
+  if (!out) {
+    try { const hr = flHoursIntent(s, q, qRaw, turns);
+      if (hr) out = Object.assign(hr, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] hours intent:', e.message); }
+  }
   if (!out && !gated) {
     try { const sl = await flSlotIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
       if (sl) out = Object.assign(sl, { brain: 'deterministic' }); }
@@ -10896,7 +11026,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     catch (e) { console.error('[floopi] quote intent:', e.message); }
   }
   // ETA before deep/train/brain: a time question is never a search dump.
-  if (!out && !gated && (/\b(how long|delivery time|how many minutes|when will.*(arrive|come|delivered|reach)|how much time.*take|time will it take)\b/.test(n) ||
+  if (!out && !gated && !flHoursAsk(q, qRaw) && (/\b(how long|delivery time|how many minutes|when will.*(arrive|come|delivered|reach)|how much time.*take|time will it take)\b/.test(n) ||
       /\b(eppudu (vastundi|vasthundi|vastadi)|entha (time|sepu) padutundi|delivery ki entha time)\b/.test(norm(qRaw))) &&
       !/\b(naa order|my order|order status|track)\b/.test(n + ' ' + norm(qRaw))) {
     out = Object.assign(reply('Time is worked out per kitchen and distance: the kitchen’s own preparation, finding your rider and the ride to you, plus a small honest buffer. ' +
@@ -11689,4 +11819,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flReportedNeg, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flReportedNeg, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flHoursAsk, flHoursIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
