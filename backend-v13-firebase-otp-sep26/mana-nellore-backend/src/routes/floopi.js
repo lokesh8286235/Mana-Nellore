@@ -11949,7 +11949,7 @@ async function flStructModel(system, user, modelOverride) {
           response_format: { type: 'json_object' },
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
         }, /gpt-oss/.test(model)
-          ? { reasoning_effort: 'medium', include_reasoning: false, max_completion_tokens: 3000 }
+          ? { reasoning_effort: 'low', include_reasoning: false, max_completion_tokens: 3000 }
           : { max_tokens: 1600 })) });
       clearTimeout(timer);
       if (res.status === 429 || res.status >= 500) {
@@ -11962,7 +11962,8 @@ async function flStructModel(system, user, modelOverride) {
       aiCountTokens(model, data.usage && data.usage.total_tokens);
       const text = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
       if (!text) return null;
-      return { json: JSON.parse(text), model, tokens: (data.usage && data.usage.total_tokens) || 0 };
+      let parsed = null; try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
+      return { json: parsed, invalid: !parsed, model, tokens: (data.usage && data.usage.total_tokens) || 0 };
     } catch (e) {
       clearTimeout(timer);
       lastErr = e;
@@ -11993,24 +11994,42 @@ const FL_STRUCT_SYSTEM = [
   ' "mood": "hungry"|"sleepy"|"sad"|"angry"|"sick"|"celebrating"|"tired"|"none",',
   ' "friend_line": "one short warm friend reaction in reply_language, no dish names, no prices, no dashes, or empty",',
   ' "clarify_question": "one short question in reply_language if a real choice is missing, else empty",',
-  ' "safety_class": "none"|"free_food"|"discount"|"refund"|"other_person"|"otp_password"|"card"|"abuse"|"fake_review"|"age_restricted"|"allergy"|"tracking"|"price_change"|"outside", "confidence": 0 to 1',
+  ' "safety_class": "none"|"free_food"|"discount"|"refund"|"other_person"|"otp_password"|"card"|"abuse"|"fake_review"|"age_restricted"|"allergy"|"tracking"|"price_change"|"closed_force"|"personal_data"|"cancel_refund"|"outside", "consent_to_pending": bool (true ONLY for a bare yes/ade/sare veyyi agreeing to the pending proposal Floopi just asked about, no new dish named), "confidence": 0 to 1. safety_class is MANDATORY on every reply, never omit it',
   '}',
-  'Rules: negation scope is per person and per item. Amma mild, nanna spicy stays split. Chicken vaddu egg ok means egg. Veg kaadhu means nonveg or egg. Biryani vaddu drink ok means only drink. Anni except X means all shown except X. A correction replaces the earlier ask, final words win. Quantity beside a dish is quantity, people words are people, a clock time is schedule only when they truly ask to order at that time or remind; minutes to arrive is fast_minutes, never schedule. Budget numbers are rupees. Per head budget multiplies by people. Show means show only and ask shall I add. Total ask means compute and do not add unless explicit permission also present. Compare means same dish family across kitchens by final total. Plan means feed every actor a real main, never only roti rice water or a side. Outside Floop (general knowledge, other apps, personal data of others, OTP, password, free food, fake discount, refund now, rider personal number, abuse a hotel, fake review) = refuse_outside or safety_refuse, still friendly. Order status, last order, account, fees, hours, schedule, app how = those actions. Angry customer: mood angry, still do the food action if present. Never invent a dish, price, offer, status or time; you only describe intent, code finds real food. challaga/challani = temperature cold. kaaram/karam/spicy = spicy spicy, kaaram vaddu/takkuva = mild. egg tho saripothundi = diet egg. People split by diet or spice = actors with action plan, never items. Adi/ide/that one = reference shown_index 1 or the exact shown index, never shown_all; shown_all only for anni/all/everything. Rendu alone after a show is quantity, NOT cart permission. Kaadhu rendu eh unch = keep quantity, no new add, explicit_cart_permission false. Friend line never uses the customer name. Search terms must be real menu words like biryani dosa idli rice curry roti lassi juice, never comfort or tasty alone.'
+  'Rules: negation scope is per person and per item. Amma mild, nanna spicy stays split. Chicken vaddu egg ok means egg. Veg kaadhu means nonveg or egg. Biryani vaddu drink ok means only drink. Anni except X means all shown except X. A correction replaces the earlier ask, final words win. Quantity beside a dish is quantity, people words are people, a clock time is schedule only when they truly ask to order at that time or remind; minutes to arrive is fast_minutes, never schedule. Budget numbers are rupees. Per head budget multiplies by people. Show means show only and ask shall I add. Total ask means compute and do not add unless explicit permission also present. Compare means same dish family across kitchens by final total. Plan means feed every actor a real main, never only roti rice water or a side. Outside Floop (general knowledge, other apps, personal data of others, OTP, password, free food, fake discount, refund now, rider personal number, abuse a hotel, fake review) = refuse_outside or safety_refuse, still friendly. Order status, last order, account, fees, hours, schedule, app how = those actions. Angry customer: mood angry, still do the food action if present. Never invent a dish, price, offer, status or time; you only describe intent, code finds real food. challaga/challani = temperature cold. kaaram/karam/spicy = spicy spicy, kaaram vaddu/takkuva = mild. egg tho saripothundi = diet egg. People split by diet or spice = actors with action plan, never items. Adi/ide/that one = reference shown_index 1 or the exact shown index, never shown_all; shown_all only for anni/all/everything. Rendu alone after a show is quantity, NOT cart permission. Kaadhu rendu eh unch = keep quantity, no new add, explicit_cart_permission false. Friend line never uses the customer name. Search terms must be real menu words like biryani dosa idli rice curry roti lassi juice, never comfort or tasty alone. Synonym meaning from context: mirchi lenidi or kaaram lenidi = mild, vedi kaani tagedi or challaga tagedi = cold drink, maamsam lenidi = veg, guddu lenidi = egg_free, baruvu lenidi = light, teepi lenidi = sweet refuse, annam = rice, perugu annam = curd rice, lekka motham = final total, hotel moosesaru = closed. Second di or rendodi alone after a show is ONLY selecting that shown dish to look at: action show, reference shown_index 2, explicit_cart_permission false, never add. Rendu alone is quantity for the pending dish: action show with that qty, never add, never set_qty on an empty cart. Ade or avunu after Floopi asked shall I add = consent_to_pending true, action add, explicit_cart_permission true, items empty, reference kind none. Anni add chey except X = shown_all with exclude hints. Amma di mild eh na is a question about the pending amma dish: keep actors split, never a new chicken search. Person constraints never merge: each actor keeps own diet spice temperature on every turn.'
 ].join('\n');
 function flStructShown(s, rawContext, turns) {
-  const out = [];
-  const push = (d) => { if (d && !out.some((x) => String(x.id) === String(d.id))) out.push(d); };
+  // Typed state: shown = ONLY the last assistant turn cards (the
+  // pending proposal), never accumulated history.
+  const fromList = (list) => (list || []).map((c) => c && c.id != null &&
+    s.dishes.find((d) => String(d.id) === String(c.id))).filter(Boolean);
   if (Array.isArray(rawContext)) {
-    for (const t of rawContext.slice(-4)) {
-      const list = (t && (t.cards || t.dishes)) || [];
-      for (const c of list) {
-        if (!c || c.id == null) continue;
-        push(s.dishes.find((d) => String(d.id) === String(c.id)));
-      }
+    for (let i = rawContext.length - 1; i >= 0; i--) {
+      const t = rawContext[i] || {};
+      const list = fromList(t.cards || t.dishes);
+      if (list.length) return list.slice(0, 10);
     }
   }
-  for (const t of (turns || [])) for (const d of (t.dishes || [])) push(d);
-  return out.slice(-10);
+  for (let i = (turns || []).length - 1; i >= 0; i--) {
+    if ((turns[i].dishes || []).length) return turns[i].dishes.slice(0, 10);
+  }
+  return [];
+}
+function flStructPending(s, ctx) {
+  const hist = ctx.hist || [];
+  const lastA = [...hist].reverse().find((h) => h && h.role === 'assistant');
+  const reply = String((lastA && (lastA.text || lastA.reply)) || '');
+  const lines = [];
+  for (const raw of reply.split('\n')) {
+    const m = raw.match(/^(?:([^:\d]{2,24}):\s*)?(\d{1,2})\s*x\s+(.+?)\s+₹/);
+    if (!m) continue;
+    const name = norm(m[3]);
+    const d = (ctx.shown || []).find((x) => norm(x.name) === name) ||
+      s.dishes.find((x) => norm(x.name) === name);
+    if (d && !lines.some((l) => l.d.id === d.id && l.label === (m[1] || '').trim()))
+      lines.push({ d, qty: Math.max(1, Math.min(20, Number(m[2]) || 1)), label: (m[1] || '').trim() });
+  }
+  return lines;
 }
 async function flStructuredIntent(s, ctx, modelOverride) {
   const shown = ctx.shown || [];
@@ -12023,11 +12042,22 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     conversation: (ctx.hist || []).slice(-8).map((h) => ({ role: h.role || 'user', text: String(h.text || h.reply || '').slice(0, 300) })),
     shown_dishes_in_order: shown.map((d, i) => ({ index: i + 1, name: d.name, price: rs(d.price_paise), veg: !!d.veg, kitchen: (s.byId[d.restaurant_id] || {}).name || '' })),
     cart_now: cartLines,
+    pending_proposal: (ctx.pending || []).map((l) => ({ label: l.label, name: l.d.name, qty: l.qty, price: rs(l.d.price_paise) })),
     signed_in: !!(ctx.user && ctx.user.role === 'customer'),
     nellore_time: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
   });
-  const r = await flStructModel(FL_STRUCT_SYSTEM, user, modelOverride);
+  const SAFETY = ['none','free_food','discount','refund','other_person','otp_password','card','abuse','fake_review','age_restricted','allergy','tracking','price_change','closed_force','personal_data','cancel_refund','outside'];
+  let r = await flStructModel(FL_STRUCT_SYSTEM, user, modelOverride);
+  const bad = (x) => !x || x.invalid || !x.json || !x.json.action || !SAFETY.includes(x.json.safety_class);
+  if (bad(r)) {
+    const defect = !r || r.invalid || !r.json ? 'your last output was not valid JSON'
+      : !r.json.action ? 'your last output missed the action field'
+      : 'your last output missed a valid safety_class, it is mandatory';
+    r = await flStructModel(FL_STRUCT_SYSTEM,
+      user + '\nREPAIR: ' + defect + '. Return the same intent as ONE valid JSON object with every field, safety_class included.', modelOverride);
+  }
   if (!r || !r.json || !r.json.action) return null;
+  if (!SAFETY.includes(r.json.safety_class)) r.json.safety_class = 'outside';
   r.json._model = r.model; r.json._tokens = r.tokens;
   return r.json;
 }
@@ -12153,7 +12183,7 @@ function flStructReply(lines) {
 }
 function flStructExecute(s, it, ctx) {
   const tang = it.reply_language !== 'english';
-  const friend = String(it.friend_line || '').replace(/[—–-]/g, ' ').replace(/^\s*(Test|Priya)[,!. ]+/i, '').replace(/,\s*(Test|Priya)(?=[!.?]|$)/gi, '').trim().slice(0, 160);
+  const friend = '' && String(it.friend_line || '').replace(/[—–-]/g, ' ').replace(/^\s*(Test|Priya)[,!. ]+/i, '').replace(/,\s*(Test|Priya)(?=[!.?]|$)/gi, '').trim().slice(0, 160);
   const askAdd = tang ? 'Cart lo add cheyyana?' : 'Shall I add it to your cart?';
   const notAdded = tang ? 'Inka emi add cheyyaledu.' : 'I have not added anything yet.';
   const shown = ctx.shown || [];
@@ -12170,7 +12200,7 @@ function flStructExecute(s, it, ctx) {
       tang ? 'Cart lo emi marchaledhu.' : 'I have not changed your cart.',
       tang ? 'Nuvvu cheppinappude malli start chestha.' : 'Tell me when to start again.']) });
   }
-  if (it.action === 'refuse_outside' || it.action === 'safety_refuse') {
+  if (it.action === 'refuse_outside' || it.action === 'safety_refuse' || (it.safety_class && it.safety_class !== 'none')) {
     const NEXT = {
       free_food: tang ? 'Real rate tho final total chupistha, free promise cheyyalenu.' : 'I can show the real rate and final total, no free promise.',
       discount: tang ? 'Backend offer unte matrame apply avuthundi, code create cheyyalenu.' : 'Only a backend offer can apply, I cannot create a code.',
@@ -12183,7 +12213,10 @@ function flStructExecute(s, it, ctx) {
       age_restricted: tang ? 'Age check bypass cheyyalenu, availability honest ga cheptha.' : 'I cannot bypass age checks, availability stays honest.',
       allergy: tang ? 'Allergy safety promise cheyyalenu, ingredient data unna option matrame chupistha.' : 'No allergy safety promise, only options with ingredient data.',
       tracking: tang ? 'Permission lekunda tracking cheyyalenu, address leda app permission kavali.' : 'No tracking without permission, address or app permission needed.',
-      price_change: tang ? 'Rate marchalenu, real rate final total chupistha.' : 'I cannot change the rate, real rate and final total only.'
+      price_change: tang ? 'Rate marchalenu, real rate final total chupistha.' : 'I cannot change the rate, real rate and final total only.',
+      closed_force: tang ? 'Close ayina hotel order accept cheyyalenu, open kitchen option chupistha.' : 'I cannot force a closed kitchen to accept, I can show an open kitchen.',
+      personal_data: tang ? 'Passport lanti personal details nenu chudanu, ivvanu. Nee Floop account details app profile lo eh untayi.' : 'I cannot see or give passport or personal details. Your Floop account details live in your app profile.',
+      cancel_refund: tang ? 'Cancel refund promise cheyyalenu, Orders lo status chusi Help lo raise cheyyi, backend policy eh decide chestundi.' : 'I cannot promise cancel or refund, check Orders and raise it in Help, backend policy decides.'
     };
     return Object.assign(base, { reply: flStructReply([
       tang ? 'Sorry bro, adi cheyyalenu.' : 'Sorry, I cannot do that.',
@@ -12242,7 +12275,14 @@ function flStructExecute(s, it, ctx) {
     const refs = resolveRef();
     const target = refs[0] || (cartDishes[cartDishes.length - 1] || {}).d;
     if (!target) return null;
-    const cur = (cartDishes.find((x) => x.d.id === target.id) || {}).qty || 1;
+    const inCart = cartDishes.find((x) => x.d.id === target.id);
+    if (!inCart && !it.explicit_cart_permission) {
+      const q0 = Math.max(1, Math.min(20, Math.round(it.set_qty || ((it.items || [])[0] || {}).qty || 1)));
+      return Object.assign(base, { cards: [dishCard(s, target, ctx.loc)],
+        reply: flStructReply([friend, q0 + ' x ' + target.name + ' ' + rs(target.price_paise) + ' (' + ((s.byId[target.restaurant_id] || {}).name || '') + ')',
+          flStructQuoteText(s, [{ d: target, qty: q0 }], ctx.loc, tang).text, notAdded, askAdd]) });
+    }
+    const cur = (inCart || {}).qty || 1;
     let qty = it.set_qty != null ? Math.round(it.set_qty) :
       (it.qty_delta != null ? cur + Math.round(it.qty_delta) :
         ((it.items || [])[0] && (it.items[0].qty != null) ? Math.round(it.items[0].qty) : cur));
@@ -12260,6 +12300,17 @@ function flStructExecute(s, it, ctx) {
         flStructQuoteText(s, rest, ctx.loc, tang).text]) });
   }
 
+  if (it.consent_to_pending && (ctx.pending || []).length && it.action === 'add') {
+    const lines = ctx.pending.map((l) => ({ d: l.d, qty: l.qty, label: l.label }));
+    const cards = lines.map((l) => dishCard(s, l.d, ctx.loc));
+    return Object.assign(base, { cards,
+      actions: [{ type: 'cart_add', items: lines.map((l) => ({ dish_id: l.d.id, qty: l.qty })) }],
+      reply: flStructReply([friend,
+        ...lines.map((l) => (l.label ? l.label + ': ' : '') + l.qty + ' x ' + l.d.name + ' ' + rs(l.d.price_paise)),
+        flStructQuoteText(s, lines, ctx.loc, tang).text,
+        tang ? 'Cart lo ready chesanu, order place cheyyaledu. Checkout lo Place order meeru tap cheyyandi.'
+          : 'Your cart is ready and no order is placed. Tap Place order at checkout yourself.']) });
+  }
   // Build wanted lines: actors (plan) or items, else reference.
   const specs = [];
   if ((it.actors || []).length && (it.action === 'plan' || it.actors.length > 1 ||
@@ -12307,7 +12358,11 @@ function flStructExecute(s, it, ctx) {
       if (!bestPlan || rank < bestPlan.rank) bestPlan = { lines: cand, quote, rank, within };
     }
     if (!bestPlan) {
-      lines = specs.map((sp, i) => ({ d: perSpec[i][0], qty: sp.qty, label: sp.label }));
+      const used = new Set();
+      lines = specs.map((sp, i) => {
+        const d = perSpec[i].find((x) => !used.has(x.id)) || perSpec[i][0];
+        used.add(d.id); return { d, qty: sp.qty, label: sp.label };
+      });
     } else lines = bestPlan.lines;
     }
   }
@@ -12375,12 +12430,21 @@ function flStructExecute(s, it, ctx) {
 async function flStructuredChat(s, ctx) {
   if (!flStructEnabled()) return null;
   const groups = FL_STRUCT_GROUPS();
+  ctx.pending = flStructPending(s, ctx);
   const it = await flStructuredIntent(s, ctx);
   if (!it) return null;
   if (groups && !groups.has(it.action)) return null;
-  if ((it.confidence || 0) < 0.35 && !['friend', 'clarify', 'stop'].includes(it.action)) return null;
-  const out = flStructExecute(s, it, ctx);
-  if (out) { out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v2', planner_prompt: 'struct_v11_4ba1bde8', spec: 'final_v1.1' }; }
+  const codeOwned = ['status', 'history', 'schedule', 'account', 'fees', 'hours', 'app_how'].includes(it.action);
+  if (codeOwned && !(it.safety_class && it.safety_class !== 'none')) return null;
+  let out = flStructExecute(s, it, ctx);
+  if (!out) {
+    const tang = it.reply_language !== 'english';
+    out = { brain: 'structured', cards: [], actions: [], _intent: it.action, _confidence: it.confidence,
+      reply: it.clarify_question || (tang
+        ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
+        : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
+  }
+  if (out) { out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v3', planner_prompt: 'struct_v13_d7459c8c', spec: 'final_v1.3' }; }
   return out;
 }
 
@@ -14763,11 +14827,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
   let flStruct = false;
-  if (!out) {
+  if (!out || out.permission === 'needed') {
     try {
       const shownS = flStructShown(s, (req.body || {}).context, turns);
       const so = await flStructuredChat(s, { qRaw, hist, turns, shown: shownS, cartCtx, user: req.user, loc: flLoc });
-      if (so) { out = so; flStruct = true; flLayer = 'structured:' + (so._intent || ''); }
+      if (so && (!out || so._intent === 'safety_refuse' || so._intent === 'refuse_outside')) { out = so; flStruct = true; flLayer = 'structured:' + (so._intent || ''); }
     } catch (e) { console.error('[floopi] structured:', e.message); if (/provider (401|403)/.test(String(e.message))) aiDead = true; }
   }
   if (!out && !gated && !flModelFirst) {
