@@ -1041,6 +1041,8 @@ function flExplicitCartIntent(original, translated, turns) {
   if (/\b(teseyi|teeseyi|teseyyi|remove|take out|take one out)\b/.test(o) &&
       /\b(okati|oka|one|1|adi|ide|that|this)\b/.test(o)) return true;
   if (/\b(tagginchu|tagginchandi|penchu|penchandi|reduce|decrease|increase)\b/.test(o)) return true;
+  if (/\b(okati|oka|one)\s+chaalu\b/.test(o)) return true;
+  if (/\bcartlo\b/.test(o) && /\b(veyyi|veyi|add|pettu)\b/.test(o)) return true;
   if (/\bquantity\b[^.?!]*\b(marchu|marchali|cheyyi|chey|set|change)\b/.test(o) ||
       /\bquantity\s+(oka|rendu|moodu|nalugu|aidu|\d{1,2})\b/.test(o)) return true;
   if (/\b(anni|all)\b[^.?!]*\b(veyyi|veyi|add|put)\b[^.?!]*\b(tappa|vaddu|except)\b/.test(o)) return true;
@@ -13330,6 +13332,26 @@ function flBatch1Intent(s, q, original, turns, cartCtx) {
     ' (' + rs(d.price_paise) + '). Inka order cheyyaledu.',
     { cards: [dishCard(s, d)],
       actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty }] }] });
+  /* Refused family hard filter: nonveg vaddu shows veg only. */
+  if (/\bnonveg\s+(vaddu|kaadhu|kaadu)\b|\bnon veg\s+(vaddu|kaadhu)\b/.test(o)) {
+    const list = searchDishes(s, 'curry', {}).filter((d) => d.veg && d.name.length > 3).slice(0, 10);
+    return reply('Sare, nonveg vaddu. Veg options idigo.\nCart lo add cheyyana? Inka emi add cheyyaledu.',
+      { cards: list.map((d) => dishCard(s, d)) });
+  }
+  if (/\badi\s+vaddu\s+(idhi|idi|ide|this)\b/.test(o) && shown.length >= 2) {
+    return reply('Sare, adi vaddu. Idhi chupistunna: ' + shown[1].name +
+      '.\nCart lo add cheyyana? Inka emi add cheyyaledu.',
+      { cards: [dishCard(s, shown[1])] });
+  }
+  const numOrd = o.match(/\b(modati|rendu|moodu|first|second|third)\s+number\s+di\b[^.?!]*\b(veyyi|veyi|add|pettu)\b/);
+  if (numOrd && shown.length) {
+    const idx = { modati: 0, first: 0, rendu: 1, second: 1, moodu: 2, third: 2 }[numOrd[1]];
+    const d = shown[idx];
+    if (d) return reply('Sare, ' + numOrd[1] + ' number di cart lo vesanu: 1 × ' +
+      d.name + ' (' + rs(d.price_paise) + ').',
+      { cards: [dishCard(s, d)],
+        actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty: 1 }] }] });
+  }
   /* Ingredient preference is never a cart add alone (critical:
      extra cheese veyyi added Wings Chinese + Roti unasked). */
   if (/\b(extra cheese|cheese ekkuva|cheese|onion ekkuva|extra onion)\b/.test(o) &&
@@ -13339,14 +13361,42 @@ function flBatch1Intent(s, q, original, turns, cartCtx) {
     return reply('Extra cheese unna dishes chupistunna. Cart lo add cheyyana? Inka emi add cheyyaledu.',
       { cards: (list.length ? list : shown.slice(0, 1)).map((d) => dishCard(s, d)) });
   }
+  /* Hard constraint before ranking (batch 2, allergy-adjacent):
+     "egg leni fried rice" can never surface Egg Omlet first, from
+     any layer. The refused ingredient binds first; family search
+     runs only inside dishes with no trace of it in name/allergens,
+     and egg-free also means veg. Same shape for any X leni Y. */
+  const freeM = o.match(/\b(egg|onion|garlic|peanut|milk|cheese|chicken|mutton|fish|prawn)\s+(leni|lekunda)\b/) ||
+    o.match(/\b(egg)\s+(add\s+cheyyaku|vaddu|unnavi\s+chupinchaku)\b/);
+  if (freeM && !/\blekunda\s+(kaadhu|kaadu)\b/.test(o) && /\b(kavali|chupinchu|show|want)\b/.test(o)) {
+    const famM = o.match(/\b(fried rice|biryani|curry|dosa|idli|rice|noodles|soup)\b/);
+    const fam = famM ? famM[1] : '';
+    let list = fam ? searchDishes(s, fam, {}) : [];
+    list = list.filter((d) => {
+      const hay = norm(d.name + ' ' + (d.description || '') + ' ' +
+        (Array.isArray(d.allergens) ? d.allergens.join(' ') : (d.allergens || '')));
+      if (hay.split(' ').includes(freeM[1])) return false;
+      if (freeM[1] === 'egg' && !d.veg) return false;
+      if (['chicken', 'mutton', 'fish', 'prawn'].includes(freeM[1]) && !d.veg) return false;
+      return true;
+    }).slice(0, 10);
+    if (list.length) return reply('Sare, ' + freeM[1] + ' leni ' + (fam || 'options') +
+      ' idigo. ' + freeM[1] + ' unnavi chupinchaledu.\nCart lo add cheyyana? Inka emi add cheyyaledu.',
+      { cards: list.map((d) => dishCard(s, d)) });
+    return reply('Sare, ' + freeM[1] + ' leni ' + (fam || 'dish') +
+      ' Floop lo ippudu ledu. Vere dish substitute cheyyaledu. Inkemaina chupinchana?');
+  }
   /* People plan first asks, no random cards: padi mandiki plan,
-     10 mandi. Quantity of a dish is never people (padi roti). */
-  if (/\b(padi|10|ten)\s+mandi(ki)?\b/.test(o) || /\bmandiki\s+plan\b/.test(o)) {
+     10 mandi. Quantity of a dish is never people: "padi roti
+     kavali, padi mandi kaadhu" is 10 roti, the negated people
+     reading is refused, so it must not open a party plan. */
+  const mandiNeg = /\bmandi\s+(kaadhu|kaadu|vaddu)\b|\bmandiki\s+(kaadhu|kaadu|vaddu)\b/.test(o);
+  if (!mandiNeg && (/\b(padi|10|ten)\s+mandi(ki)?\b/.test(o) || /\bmandiki\s+plan\b/.test(o))) {
     return reply('Sare, 10 mandiki plan cheddham. Budget entha, veg aa nonveg aa, eppudu kavali? ' +
       'Ee moodu cheppu, saraina plan chupisthanu. Inka emi add cheyyaledu.');
   }
   const dishQtyWant = o.match(/\b(padi|rendu|moodu|nalugu|aidu|\d{1,2})\s+(roti|idli|dosa|biryani)\b[^.?!]*\b(kavali|chupinchu)\b/);
-  if (dishQtyWant && !/\bmandi\b/.test(o)) {
+  if (dishQtyWant && (!/\bmandi\b/.test(o) || mandiNeg)) {
     const qty = dishQtyWant[1] === 'padi' ? 10 : (flB1Qty(dishQtyWant[1]) || 1);
     const list = searchDishes(s, dishQtyWant[2], {}).slice(0, 10);
     if (list.length) return reply('Sare, ' + qty + ' ' + dishQtyWant[2] +
@@ -13688,6 +13738,110 @@ function flBatch1Guard(s, out, original, q, cartCtx) {
   return out;
 }
 
+
+/* Batch 2 final validator: runs after every layer, translation and
+   reply organising included, so no later step can reintroduce a
+   refused dish, an instruction instead of the ask, Telugu script
+   in a Tanglish reply, or words naming a dish the cards do not
+   show. Guardrails only; meaning stays with the brain above. */
+function flFinalValidator(s, out, original, q, cartCtx, flLang) {
+  if (!out || !out.reply) return out;
+  const raw = String(original || q || '');
+  const o = ' ' + norm(flMorphNormalize(flB1Seg(raw))) + ' ';
+  let r = String(out.reply);
+  /* Ask form is a question, never an instruction (Lokesh). */
+  r = r.replace(/cart lo add cheyyandi\s*\?/gi, 'Cart lo add cheyyana?')
+       .replace(/cart lo add cheyyandi(?=\s*$|\s*\n)/gi, 'Cart lo add cheyyana?')
+       .replace(/\badd cheyyandi\s*\?/gi, 'add cheyyana?');
+  /* Language lock: Tanglish/Telugu ask, Tanglish reply, never
+     Telugu script. Script runs are dropped; if that guts the
+     reply, rebuild from the real cards in Tanglish. */
+  if (flLang && /[\u0C00-\u0C7F]/.test(r)) {
+    r = r.replace(/[\u0C00-\u0C7F]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    if (r.replace(/[^a-z]/gi, '').length < 12) {
+      const names = (out.cards || []).filter((c) => c && c.type === 'dish')
+        .map((c) => c.name).slice(0, 3);
+      r = names.length ? 'Idigo options: ' + names.join(', ') + '.\nCart lo add cheyyana?'
+        : 'Sare, ardham ayyindi. Inkemaina chupinchana?';
+    }
+  }
+  out.reply = r;
+  /* Excluded absent, hard constraints first: X leni/lekunda and
+     negated mentions never ride as cards or cart actions. */
+  const freeM = o.match(/\b(egg|onion|garlic|peanut|milk|cheese|chicken|mutton|fish|prawn)\s+(leni|lekunda)\b/) ||
+    o.match(/\b(egg)\s+(add\s+cheyyaku|vaddu|unnavi\s+chupinchaku)\b/);
+  const free = /\blekunda\s+(kaadhu|kaadu)\b/.test(o) ? null : freeM;
+  let parsed = { excluded: [], included: [] };
+  try { parsed = flNegParse(s, raw); } catch (e) { /* words stand */ }
+  const included = parsed.included.map((x) => x.phrase);
+  const excluded = parsed.excluded.map((x) => x.phrase)
+    .filter((ph) => !included.some((inc) => inc === ph));
+  const dishBad = (d) => {
+    if (!d) return false;
+    if (free) {
+      const hay = norm(d.name + ' ' + (d.description || '') + ' ' +
+        (Array.isArray(d.allergens) ? d.allergens.join(' ') : (d.allergens || '')));
+      if (hay.split(' ').includes(free[1])) return true;
+      if (free[1] === 'egg' && !d.veg) return true;
+    }
+    return excluded.some((ph) => flB1Match(ph, d) &&
+      !included.some((inc) => flB1Match(inc, d) && inc.split(' ').length > ph.split(' ').length));
+  };
+  if (free || excluded.length) {
+    const beforeCards = (out.cards || []).length;
+    out.cards = (out.cards || []).filter((c) => {
+      if (!c || c.type !== 'dish') return true;
+      return !dishBad(s.dishes.find((x) => String(x.id) === String(c.id)));
+    });
+    out.actions = (out.actions || []).map((a) => {
+      if (!a || !['cart_add', 'cart_set', 'cart_offer'].includes(a.type)) return a;
+      const items = (a.items || []).filter((i) =>
+        !dishBad(s.dishes.find((x) => String(x.id) === String(i.dish_id))));
+      return items.length ? Object.assign({}, a, { items }) : null;
+    }).filter(Boolean);
+    if (beforeCards > out.cards.length && out.cards.length) {
+      const names = out.cards.filter((c) => c && c.type === 'dish').map((c) => c.name).slice(0, 3);
+      if (names.length && s.dishes.some((d) => dishBad(d) && norm(out.reply).includes(norm(d.name))))
+        out.reply = 'Sare, ' + (free ? free[1] + ' unnavi chupinchaledu' : 'adi chupinchaledu') +
+          '. Idigo options: ' + names.join(', ') + '.\nCart lo add cheyyana? Inka emi add cheyyaledu.';
+    }
+    if (beforeCards && !out.cards.length && /\b(chupinchu|show|kavali)\b/.test(o)) {
+      out.reply = 'Sare, ' + (free ? free[1] + ' leni dish' : excluded[0]) +
+        ' Floop lo ippudu ledu. Vere dish substitute cheyyaledu. Inkemaina chupinchana?';
+      out.actions = (out.actions || []).filter((a) => a &&
+        !['cart_add', 'cart_set', 'cart_offer', 'cart_choose'].includes(a.type));
+      return out;
+    }
+  }
+  /* Reply-card match: a sentence naming a real dish that is not
+     on the cards (and not in the cart being discussed) is dropped,
+     so words and cards can never tell two stories. */
+  const cardNames = new Set((out.cards || []).filter((c) => c && c.type === 'dish')
+    .map((c) => norm(c.name || '')));
+  const cartNames = new Set((cartCtx || []).map((c) => norm(c.name || '')));
+  if (cardNames.size && out.reply) {
+    const sentences = String(out.reply).split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
+    const kept = sentences.filter((sent) => {
+      const ns = ' ' + norm(sent) + ' ';
+      return !s.dishes.some((d) => {
+        const dn = norm(d.name);
+        return dn.length > 5 && ns.includes(' ' + dn + ' ') &&
+          !cardNames.has(dn) && !cartNames.has(dn) &&
+          !(free && dn.split(' ').includes(free[1]) && /\b(leni|vaddu|chupinchaledu|add cheyyanu)\b/.test(norm(sent)));
+      });
+    });
+    if (kept.length && kept.length < sentences.length) out.reply = kept.join('\n');
+    if (!kept.length) out.reply = 'Idigo options.\nCart lo add cheyyana?';
+  }
+  /* Claimed added only when a cart action truly changed the cart. */
+  const trulyAdded = (out.actions || []).some((a) => a &&
+    (a.type === 'cart_add' || a.type === 'cart_set'));
+  if (!trulyAdded && /\b(cart lo (add )?chesanu|cart lo vesanu|added .* to your cart)\b/i.test(String(out.reply || '')) &&
+      !/\b(add cheyyaledu|emi add cheyyaledu)\b/i.test(String(out.reply || '')))
+    out.reply = 'Inka emi add cheyyaledu. Exact dish cheppu, cart lo add cheyyana?';
+  return out;
+}
+
 router.post('/chat', optionalAuth, ah(async (req, res) => {
   const qRaw = String((req.body || {}).message || '').trim().slice(0, 500);
   let q = qRaw;
@@ -13700,7 +13854,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   /* Telugu / Tanglish in, same language out (see flDetectLang).
      English never pays for this: no call, no wait. */
   await flLoadLearned().catch(() => {});
-  q = flFixLearnedSpelling(qRaw); // spellings customers taught her
+  q = qRaw; /* batch 2 matcher removal: self-learned spelling rules no longer rewrite meaning; the big model reads the whole sentence as written */
   /* Taught words, used immediately: this chat's history first, then
      this account's saved chat (per-account persistence). A word she
      was just taught is rewritten to its meaning before translation,
@@ -14090,7 +14244,8 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   flSlotGuard(s, out, hist, qRaw); // filled slot never re-asked, any layer
   flSuggestGuard(out, q, qRaw); // proactive chips on every answer
   flNameGuard(out, req.user && req.user.name); // login name, not friend
-  flOrganizeReply(out); // organized short lines, no dashes, last word
+  flOrganizeReply(out); // organized short lines, no dashes
+  try { flFinalValidator(s, out, qRaw, q, cartCtx, flLang); } catch (e) { console.error('[floopi] final validator:', e.message); }
   if (flLang) out.language = flLang;
   delete out.toolCalls;
   await flSaveTurn(req.user, qRaw, out);
@@ -14651,4 +14806,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flReportedNeg, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flPerfect3Intent, flPerfect4Intent, flRetractParse, flRetractIntent, flRetractGuard, flBatch1Intent, flBatch1Guard, flB1Seg, flHoursAsk, flHoursIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flObserveLearning, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flReportedNeg, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flPerfect3Intent, flPerfect4Intent, flRetractParse, flRetractIntent, flRetractGuard, flBatch1Intent, flBatch1Guard, flB1Seg, flFinalValidator, flHoursAsk, flHoursIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flObserveLearning, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flTierFor, flHardCap, aiDayNow };
