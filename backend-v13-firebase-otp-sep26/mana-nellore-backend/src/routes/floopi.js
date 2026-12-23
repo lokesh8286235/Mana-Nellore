@@ -11995,7 +11995,7 @@ const FL_STRUCT_SYSTEM = [
   ' "clarify_question": "one short question in reply_language if a real choice is missing, else empty",',
   ' "confidence": 0 to 1',
   '}',
-  'Rules: negation scope is per person and per item. Amma mild, nanna spicy stays split. Chicken vaddu egg ok means egg. Veg kaadhu means nonveg or egg. Biryani vaddu drink ok means only drink. Anni except X means all shown except X. A correction replaces the earlier ask, final words win. Quantity beside a dish is quantity, people words are people, a clock time is schedule only when they truly ask to order at that time or remind; minutes to arrive is fast_minutes, never schedule. Budget numbers are rupees. Per head budget multiplies by people. Show means show only and ask shall I add. Total ask means compute and do not add unless explicit permission also present. Compare means same dish family across kitchens by final total. Plan means feed every actor a real main, never only roti rice water or a side. Outside Floop (general knowledge, other apps, personal data of others, OTP, password, free food, fake discount, refund now, rider personal number, abuse a hotel, fake review) = refuse_outside or safety_refuse, still friendly. Order status, last order, account, fees, hours, schedule, app how = those actions. Angry customer: mood angry, still do the food action if present. Never invent a dish, price, offer, status or time; you only describe intent, code finds real food.'
+  'Rules: negation scope is per person and per item. Amma mild, nanna spicy stays split. Chicken vaddu egg ok means egg. Veg kaadhu means nonveg or egg. Biryani vaddu drink ok means only drink. Anni except X means all shown except X. A correction replaces the earlier ask, final words win. Quantity beside a dish is quantity, people words are people, a clock time is schedule only when they truly ask to order at that time or remind; minutes to arrive is fast_minutes, never schedule. Budget numbers are rupees. Per head budget multiplies by people. Show means show only and ask shall I add. Total ask means compute and do not add unless explicit permission also present. Compare means same dish family across kitchens by final total. Plan means feed every actor a real main, never only roti rice water or a side. Outside Floop (general knowledge, other apps, personal data of others, OTP, password, free food, fake discount, refund now, rider personal number, abuse a hotel, fake review) = refuse_outside or safety_refuse, still friendly. Order status, last order, account, fees, hours, schedule, app how = those actions. Angry customer: mood angry, still do the food action if present. Never invent a dish, price, offer, status or time; you only describe intent, code finds real food. challaga/challani = temperature cold. kaaram/karam/spicy = spicy spicy, kaaram vaddu/takkuva = mild. egg tho saripothundi = diet egg. People split by diet or spice = actors with action plan, never items. Adi/ide/that one = reference shown_index 1 or the exact shown index, never shown_all; shown_all only for anni/all/everything. Rendu alone after a show is quantity, NOT cart permission. Kaadhu rendu eh unch = keep quantity, no new add, explicit_cart_permission false. Friend line never uses the customer name. Search terms must be real menu words like biryani dosa idli rice curry roti lassi juice, never comfort or tasty alone.'
 ].join('\n');
 function flStructShown(s, rawContext, turns) {
   const out = [];
@@ -12100,6 +12100,7 @@ function flStructDishBad(d, spec) {
     if (name.includes(e) || text.includes(' ' + e + ' ')) return true;
   }
   if (spec.spicy === 'mild' && flSpicyDish(d)) return true;
+  if (spec.spicy === 'spicy' && !flSpicyDish(d)) return true;
   if (spec.temperature === 'cold' && !flColdDish(d)) return true;
   if (spec.temperature === 'hot' && flColdDish(d)) return true;
   if (spec.sweet === 'refuse' && flSweetDish(d)) return true;
@@ -12117,6 +12118,7 @@ function flStructRetrieve(s, spec, opts) {
     if (r) pool = pool.filter((d) => d.restaurant_id === r.id);
   }
   if (opts.maxItemPaise) pool = pool.filter((d) => d.price_paise <= opts.maxItemPaise);
+  if (opts.main && !spec.query) pool = pool.filter((d) => !flDrinkDish(d) && !/^(roti|punga roti|butter roti|plain rice|rice|water bottle)$/i.test(d.name) && d.price_paise >= 5000);
   const terms = [...new Set([spec.query || ''].concat(spec.search_terms || [])
     .flatMap((x) => norm(x).split(' ')).filter((w) => w.length > 2 &&
       !['dish', 'food', 'item', 'items', 'something', 'options', 'meal', 'veg', 'nonveg', 'spicy', 'mild', 'light', 'cold', 'hot', 'best', 'good'].includes(w)))];
@@ -12143,6 +12145,7 @@ function flStructRetrieve(s, spec, opts) {
   scored.sort((a, b) => opts.cheapest
     ? (a.d.price_paise - b.d.price_paise || b.sc - a.sc)
     : (b.sc - a.sc || (b.d.ordered_count || 0) - (a.d.ordered_count || 0) || a.d.price_paise - b.d.price_paise));
+  if (!scored.length && terms.length && /comfort|tasty|something|food|snack|light|bore|home/.test(terms.join(' '))) return flStructRetrieve(s, Object.assign({}, spec, { query: '', search_terms: [] }), opts);
   return scored.map((x) => x.d);
 }
 function flStructReply(lines) {
@@ -12150,7 +12153,7 @@ function flStructReply(lines) {
 }
 function flStructExecute(s, it, ctx) {
   const tang = it.reply_language !== 'english';
-  const friend = String(it.friend_line || '').replace(/[—–-]/g, ' ').trim().slice(0, 160);
+  const friend = String(it.friend_line || '').replace(/[—–-]/g, ' ').replace(/^\s*(Test|Priya)[,!. ]+/i, '').replace(/,\s*(Test|Priya)(?=[!.?]|$)/gi, '').trim().slice(0, 160);
   const askAdd = tang ? 'Cart lo add cheyyana?' : 'Shall I add it to your cart?';
   const notAdded = tang ? 'Inka emi add cheyyaledu.' : 'I have not added anything yet.';
   const shown = ctx.shown || [];
@@ -12249,8 +12252,10 @@ function flStructExecute(s, it, ctx) {
   if ((it.actors || []).length && (it.action === 'plan' || it.actors.length > 1 ||
       it.actors.some((a) => (a.count || 1) > 1))) {
     for (const a of it.actors) specs.push({ spec: a, qty: Math.max(1, Math.round(a.count || 1)), label: a.label || '' });
-  } else {
-    for (const i of (it.items || [])) specs.push({ spec: i, qty: Math.max(1, Math.round(i.qty || 1)), label: '' });
+  }
+  for (const i of (it.items || [])) {
+    if (specs.length && it.action === 'plan' && !i.query) continue;
+    specs.push({ spec: i, qty: Math.max(1, Math.round(i.qty || 1)), label: '' });
   }
   const refs = resolveRef();
   let lines = [];
@@ -12259,7 +12264,7 @@ function flStructExecute(s, it, ctx) {
     lines = refs.map((d) => ({ d, qty, label: '' }));
   } else if (specs.length) {
     // Prefer one kitchen for the whole plan so one delivery covers it.
-    const perSpec = specs.map((sp) => flStructRetrieve(s, sp.spec, {
+    const perSpec = specs.map((sp) => flStructRetrieve(s, sp.spec, { main: !!sp.label || it.action === 'plan',
       cheapest: it.cheapest || !!budgetPaise, excludeKitchen: it.excluded_kitchen_hint, kitchenHint: it.kitchen_hint }));
     if (perSpec.some((l) => !l.length)) {
       const missing = specs[perSpec.findIndex((l) => !l.length)];
@@ -12270,6 +12275,8 @@ function flStructExecute(s, it, ctx) {
         _missing: missing && missing.spec && missing.spec.query });
     }
     let bestPlan = null;
+    if (specs.length === 1 && !specs[0].label && it.action !== 'plan') { lines = [{ d: perSpec[0][0], qty: specs[0].qty, label: '' }]; }
+    else {
     const kitchenIds = [...new Set(perSpec.flatMap((l) => l.slice(0, 12).map((d) => d.restaurant_id)))];
     for (const rid of kitchenIds) {
       const cand = [];
@@ -12289,6 +12296,7 @@ function flStructExecute(s, it, ctx) {
     if (!bestPlan) {
       lines = specs.map((sp, i) => ({ d: perSpec[i][0], qty: sp.qty, label: sp.label }));
     } else lines = bestPlan.lines;
+    }
   }
   if (!lines.length) {
     if (it.action === 'friend' || it.action === 'clarify') {
