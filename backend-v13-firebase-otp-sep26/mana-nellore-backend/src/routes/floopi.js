@@ -12596,7 +12596,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21g_actors_plan', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21h_no_final_substitute', spec: 'final_v2.1' }; }
   return out;
 }
 
@@ -15288,7 +15288,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   flSuggestGuard(out, q, qRaw); // proactive chips on every answer
   flNameGuard(out, req.user && req.user.name); // login name, not friend
   if(!flModelFirst && !flStruct) flOrganizeReply(out); else out.reply=String(out.reply||'').replace(/\*\*/g,'').trim();
-  try { flFinalValidator(s, out, qRaw, q, cartCtx, flLang); } catch (e) { console.error('[floopi] final validator:', e.message); }
+  try { if (!flStruct) flFinalValidator(s, out, qRaw, q, cartCtx, flLang); } catch (e) { console.error('[floopi] final validator:', e.message); }
   if (flLang) out.language = flLang;
   out.reaction = flReaction(qRaw, out, hist);
   out.meta = { layer: flLayer==='model-first' ? (out.brain||flLayer) : flLayer, structured: !!flStruct, intent: out._intent || null, confidence: out._confidence != null ? out._confidence : null, struct_model: out._struct_model || null, struct_tokens: out._struct_tokens || null, struct_items: out._struct_items || null, struct_actors: out._struct_actors || null, struct_safety: out._struct_safety || null, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, provider_note: String(lastAi||'').slice(0,80), reply_language: flLang ? 'tanglish' : 'english' };
