@@ -1043,6 +1043,8 @@ function flExplicitCartIntent(original, translated, turns) {
   if (/\b(tagginchu|tagginchandi|penchu|penchandi|reduce|decrease|increase)\b/.test(o)) return true;
   if (/\b(okati|oka|one)\s+chaalu\b/.test(o)) return true;
   if (/\b(inko|inkoti|inkokati|one more)\b[^.?!]*\b(kalupu|kalapandi)\b/.test(o)) return true; /* repair J27: kalupu is explicit cart quantity, guard must not strip cart_set */
+  if (/\b(takkuva|tagginchu|reduce|decrease)\b[^.?!]*\b(cheyyi|chey)\b/.test(o)) return true; /* cart quantity guardrail */
+  if (/\b(okati|rendu|moodu|nalugu|aidu|\d{1,2})\s+(kaadhu|kaadu|vaddu)\s*,?\s*(okati|rendu|moodu|nalugu|aidu|\d{1,2})\s+(cheyyi|chey|kavali)\b/.test(o)) return true;
   if (/\bcartlo\b/.test(o) && /\b(veyyi|veyi|add|pettu)\b/.test(o)) return true;
   if (/\bquantity\b[^.?!]*\b(marchu|marchali|cheyyi|chey|set|change)\b/.test(o) ||
       /\bquantity\s+(oka|rendu|moodu|nalugu|aidu|\d{1,2})\b/.test(o)) return true;
@@ -13393,6 +13395,15 @@ function flBatch1Intent(s, q, original, turns, cartCtx) {
     ' (' + rs(d.price_paise) + '). Inka order cheyyaledu.',
     { cards: [dishCard(s, d)],
       actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty }] }] });
+  /* Cart state is backend truth: list seeded cart, never delegate pick. */
+  if (cart.length && /\b(what is in my cart|cart lo emundi|cart lo emunnayi|naa cart|my cart)\b/.test(o)) {
+    return reply('Sare, cart lo unnayi: ' + cart.map((x,i)=>(i+1)+'. '+x.qty+' × '+x.dish.name).join(' ') + '. Inka emi add cheyyaledu.',
+      { cards: cart.map((x)=>dishCard(s,x.dish)) });
+  }
+  /* Browsing stop is not placed-order cancel. */
+  if (/\b(just chustunna|just looking|chustunna matrame)\b/.test(o) && /\b(order cheyyakandi|order cheyyaku|aapandi|agu|aagu)\b/.test(o)) {
+    return reply('Sare, aapesanu. Order cheyyaledu, cart lo emi veyyaledu. Chusukondi, kavali annappudu cheppandi.');
+  }
   /* Refused family hard filter: nonveg vaddu shows veg only. */
   if (/\bnonveg\s+(vaddu|kaadhu|kaadu)\b|\bnon veg\s+(vaddu|kaadhu)\b/.test(o)) {
     const list = searchDishes(s, 'curry', {}).filter((d) => d.veg && d.name.length > 3).slice(0, 10);
