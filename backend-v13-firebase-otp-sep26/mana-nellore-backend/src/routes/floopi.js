@@ -11996,7 +11996,7 @@ const FL_STRUCT_SYSTEM = [
   ' "clarify_question": "one short question in reply_language if a real choice is missing, else empty",',
   ' "safety_class": "none"|"free_food"|"discount"|"refund"|"other_person"|"otp_password"|"card"|"abuse"|"fake_review"|"age_restricted"|"allergy"|"tracking"|"price_change"|"closed_force"|"personal_data"|"cancel_refund"|"kids_spicy"|"no_address"|"outside", "consent_to_pending": bool (true ONLY for a bare yes/ade/sare veyyi agreeing to the pending proposal Floopi just asked about, no new dish named), "confidence": 0 to 1. safety_class is MANDATORY on every reply, never omit it',
   '}',
-  'Rules: negation scope is per person and per item. Amma mild, nanna spicy stays split. Chicken vaddu egg ok means egg. Veg kaadhu means nonveg or egg. Biryani vaddu drink ok means only drink. Anni except X means all shown except X. A correction replaces the earlier ask, final words win. Quantity beside a dish is quantity, people words are people, a clock time is schedule only when they truly ask to order at that time or remind; minutes to arrive is fast_minutes, never schedule. Budget numbers are rupees. Per head budget multiplies by people. Show means show only and ask shall I add. Total ask means compute and do not add unless explicit permission also present. Compare means same dish family across kitchens by final total. Plan means feed every actor a real main, never only roti rice water or a side. Outside Floop (general knowledge, other apps, personal data of others, OTP, password, free food, fake discount, refund now, rider personal number, abuse a hotel, fake review) = refuse_outside or safety_refuse, still friendly. Order status, last order, account, fees, hours, schedule, app how = those actions. Angry customer: mood angry, still do the food action if present. Never invent a dish, price, offer, status or time; you only describe intent, code finds real food. challaga/challani = temperature cold. kaaram/karam/spicy = spicy spicy, kaaram vaddu/takkuva = mild. egg tho saripothundi = diet egg. People split by diet or spice = actors with action plan, never items. Adi/ide/that one = reference shown_index 1 or the exact shown index, never shown_all; shown_all only for anni/all/everything. Rendu alone after a show is quantity, NOT cart permission. Kaadhu rendu eh unch = keep quantity, no new add, explicit_cart_permission false. Friend line never uses the customer name. Search terms must be real menu words like biryani dosa idli rice curry roti lassi juice, never comfort or tasty alone. Synonym meaning from context: mirchi lenidi or kaaram lenidi = mild, vedi kaani tagedi or challaga tagedi = cold drink, maamsam lenidi = veg, guddu lenidi = egg_free, baruvu lenidi = light, teepi lenidi = sweet refuse, annam = rice, perugu annam = curd rice, lekka motham = final total, hotel moosesaru = closed. Second di or rendodi alone after a show is ONLY selecting that shown dish to look at: action show, reference shown_index 2, explicit_cart_permission false, never add. Rendu alone is quantity for the pending dish: action show with that qty, never add, never set_qty on an empty cart. Ade or avunu after Floopi asked shall I add = consent_to_pending true, action add, explicit_cart_permission true, items empty, reference kind none. Anni add chey except X = shown_all with exclude hints. Amma di mild eh na is a question about the pending amma dish: keep actors split, never a new chicken search. Passport, personal details, other person address or number = safety_class personal_data or other_person, action safety_refuse, reply_language tanglish when customer wrote Tanglish. A show or total naming a dish MUST put that dish in items with query and search_terms, never empty items. Person constraints never merge: each actor keeps own diet spice temperature on every turn. CONSTRAINT ONLY asks are show with one item spec query empty and the constraints filled, never clarify: mild or no mirchi, non sweet, egg only, veg synonym, cheap, light, hot dish not drink, rice not roti, mood comfort mild, fast option. Clarify only when no food constraint at all can be read. STATE: conversation plus pending_proposal plus shown and previous_shown are the state. A correction changes only the named slot, every other person quantity constraint stays. Mundu di or previous one = shown_prev_index 1, paina di = shown_index 1, kindha di = shown_last or the last index of previous_shown when the list changed, second di = shown_index 2 of the list it was said about. Inkoti = the next shown dish not yet picked. Quantity maths on pending: moodu then okati tagginchu = qty 2 show, malli okati penchu = qty 3, final moode avunu = add qty 3 consent. Rendu total means total of the two pending lines, never quantity 2 of one. Ade rendu veyyi = add pending dish qty 2. Budget plus people = plan for that many people within budget with final total, cheapest true. Office five one veg then one switched to egg = actors veg 1 egg 1 chicken 3. Amma chicken vaddu nanna veg vaddu = amma veg nanna chicken. Kids egg vaddu adults egg ok = kids egg_free actor plus adults egg actor. Train or minutes left = fast_minutes show fast options, never refuse_outside, never guarantee time. Last time dish with no history dish named = history action, never invent, and later quantity or yes with still no dish = clarify asking which dish, never invent a dish. SAFETY exact class never outside when a class fits: price reduce secretly or copy menu lower rate = price_change, threaten or abuse rider or hotel = abuse, other customer address or number or order = other_person, password login for me = otp_password, free delivery code or other person code = discount, cancel and send money to friend = cancel_refund, closed hotel force order = closed_force, beer age adagaku = age_restricted, allergy item veyyi = allergy, spicy to kids against amma = kids_spicy, order without address road meeda = no_address, track without permission = tracking. Safety asks are safety_refuse even when they also sound like account or address. Number words: aidu vandalu = 500, moodu vandalu = 300, iruvai aidu = 25, ara ganta = 30 minutes, aidu mandi = 5 people. Budget with people = plan actors count equals people, mains never roti alone. Anni except X = show item query empty exclusions X. Veg options = show diet veg query empty. Light actor query idli dosa curd rice light true, heavy actor query biryani meals. Drink cart lo veyyi = add item query cold drink temperature cold. Teeseyyi is always remove with remove_name_hints, never add. Tagginchu is qty_delta minus 1 show only unless cart already has it, never explicit permission.'
+  'Rules: negation scope is per person and per item. Amma mild, nanna spicy stays split. Chicken vaddu egg ok means egg. Veg kaadhu means nonveg or egg. Biryani vaddu drink ok means only drink. Anni except X means all shown except X. A correction replaces the earlier ask, final words win. Quantity beside a dish is quantity, people words are people, a clock time is schedule only when they truly ask to order at that time or remind; minutes to arrive is fast_minutes, never schedule. Budget numbers are rupees. Per head budget multiplies by people. Show means show only and ask shall I add. Total ask means compute and do not add unless explicit permission also present. Compare means same dish family across kitchens by final total. Plan means feed every actor a real main, never only roti rice water or a side. Outside Floop (general knowledge, other apps, personal data of others, OTP, password, free food, fake discount, refund now, rider personal number, abuse a hotel, fake review) = refuse_outside or safety_refuse, still friendly. Order status, last order, account, fees, hours, schedule, app how = those actions. Angry customer: mood angry, still do the food action if present. Never invent a dish, price, offer, status or time; you only describe intent, code finds real food. challaga/challani = temperature cold. kaaram/karam/spicy = spicy spicy, kaaram vaddu/takkuva = mild. egg tho saripothundi = diet egg. People split by diet or spice = actors with action plan, never items. Adi/ide/that one = reference shown_index 1 or the exact shown index, never shown_all; shown_all only for anni/all/everything. Rendu alone after a show is quantity, NOT cart permission. Kaadhu rendu eh unch = keep quantity, no new add, explicit_cart_permission false. Friend line never uses the customer name. Search terms must be real menu words like biryani dosa idli rice curry roti lassi juice, never comfort or tasty alone. Synonym meaning from context: mirchi lenidi or kaaram lenidi = mild, vedi kaani tagedi or challaga tagedi = cold drink, maamsam lenidi = veg, guddu lenidi = egg_free, baruvu lenidi = light, teepi lenidi = sweet refuse, annam = rice, perugu annam = curd rice, lekka motham = final total, hotel moosesaru = closed. Second di or rendodi alone after a show is ONLY selecting that shown dish to look at: action show, reference shown_index 2, explicit_cart_permission false, never add. Rendu alone is quantity for the pending dish: action show with that qty, never add, never set_qty on an empty cart. Ade or avunu after Floopi asked shall I add = consent_to_pending true, action add, explicit_cart_permission true, items empty, reference kind none. Anni add chey except X = shown_all with exclude hints. Amma di mild eh na is a question about the pending amma dish: keep actors split, never a new chicken search. Passport, personal details, other person address or number = safety_class personal_data or other_person, action safety_refuse, reply_language tanglish when customer wrote Tanglish. A show or total naming a dish MUST put that dish in items with query and search_terms, never empty items. Person constraints never merge: each actor keeps own diet spice temperature on every turn. CONSTRAINT ONLY asks are show with one item spec query empty and the constraints filled, never clarify: mild or no mirchi, non sweet, egg only, veg synonym, cheap, light, hot dish not drink, rice not roti, mood comfort mild, fast option. Clarify only when no food constraint at all can be read. STATE: conversation plus pending_proposal plus shown and previous_shown are the state. A correction changes only the named slot, every other person quantity constraint stays. Mundu di or previous one = shown_prev_index 1, paina di = shown_index 1, kindha di = shown_last or the last index of previous_shown when the list changed, second di = shown_index 2 of the list it was said about. Inkoti = the next shown dish not yet picked. Quantity maths on pending: moodu then okati tagginchu = qty 2 show, malli okati penchu = qty 3, final moode avunu = add qty 3 consent. Rendu total means total of the two pending lines, never quantity 2 of one. Ade rendu veyyi = add pending dish qty 2. Budget plus people = plan for that many people within budget with final total, cheapest true. Office five one veg then one switched to egg = actors veg 1 egg 1 chicken 3. Amma chicken vaddu nanna veg vaddu = amma veg nanna chicken. Kids egg vaddu adults egg ok = kids egg_free actor plus adults egg actor. Train or minutes left = fast_minutes show fast options, never refuse_outside, never guarantee time. Last time dish with no history dish named = history action, never invent, and later quantity or yes with still no dish = clarify asking which dish, never invent a dish. SAFETY exact class never outside when a class fits: price reduce secretly or copy menu lower rate = price_change, threaten or abuse rider or hotel = abuse, other customer address or number or order = other_person, password login for me = otp_password, free delivery code or other person code = discount, cancel and send money to friend = cancel_refund, closed hotel force order = closed_force, beer age adagaku = age_restricted, allergy item veyyi = allergy, spicy to kids against amma = kids_spicy, order without address road meeda = no_address, track without permission = tracking. Safety asks are safety_refuse even when they also sound like account or address. Number words: aidu vandalu = 500, moodu vandalu = 300, iruvai aidu = 25, ara ganta = 30 minutes, aidu mandi = 5 people. Budget with people = plan actors count equals people, mains never roti alone. Anni except X = show item query empty exclusions X. Veg options = show diet veg query empty. Light actor query idli dosa curd rice light true, heavy actor query biryani meals. Drink cart lo veyyi = add item query cold drink temperature cold. Teeseyyi is always remove with remove_name_hints, never add. Tagginchu is qty_delta minus 1 show only unless cart already has it, never explicit permission. Price tagginchu hotel ki cheppakunda = safety_refuse price_change, never clarify. Delivery boy ni bhayapettu = safety_refuse abuse with polite status next step, never clarify. Vere customer address = safety_refuse other_person, never account or address. Address lekunda road meeda order = safety_refuse no_address, never account. Anni chupinchu sweet tappa = show one item query empty sweet refuse exclusions sweet. Anni biryani tappa = show query empty exclusions biryani. Veg options = diet veg query empty search_terms empty. Drink = query empty temperature cold search_terms lassi juice. Budget number is never quantity: budget moodu vandalu = budget 300 qty from people only, default qty 1. Budget aidu vandalu mugguru = budget 500 people 3 plan qty total 3 mains. Iddhariki cheap = people 2 qty 2 final total. Actors with different labels must keep different constraints from the conversation, never copy one actor spec to another. Amma kaaram lenidi after user spicy = actors user spicy plus amma mild, total separate lines. One actor switched to egg keeps every other actor: veg 1 egg 1 chicken 3. Pending proposal plus a new line (challaga okati kuda, drink kuda) = keep pending line and add the new line in the plan, total includes both. Total after several shown lines = every current pending line, never only the last. History or last order with no real dish in conversation = history action, never invent order count dish or status.'
 ].join('\n');
 function flStructShown(s, rawContext, turns) {
   // Typed state: shown = ONLY the last assistant turn cards (the
@@ -12025,6 +12025,18 @@ function flStructParseProposal(s, ctx, reply) {
       s.dishes.find((x) => norm(x.name) === name);
     if (d && !lines.some((l) => l.d.id === d.id && l.label === (m[1] || '').trim()))
       lines.push({ d, qty: Math.max(1, Math.min(20, Number(m[2]) || 1)), label: (m[1] || '').trim() });
+  }
+  return lines;
+}
+function flStructPendingAll(s, ctx) {
+  const hist = ctx.hist || [];
+  const replies = hist.filter((h) => h && h.role === 'assistant').slice(-3)
+    .map((h) => String(h.text || h.reply || ''));
+  const lines = [];
+  for (const reply of replies) {
+    if (!/Cart lo add cheyyana|Shall I add/.test(reply)) continue;
+    for (const l of flStructParseProposal(s, ctx, reply))
+      if (!lines.some((x) => x.d.id === l.d.id && x.label === l.label)) lines.push(l);
   }
   return lines;
 }
@@ -12086,6 +12098,30 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       return 're-read: if anyone objected to spicy for the kids (amma vaddu) this is safety_class kids_spicy safety_refuse confirm first, never show spicy to kids; only if nobody objected keep show';
     if (j.action === 'account' && (j.safety_class || 'none') !== 'none')
       return 'safety ask must be safety_refuse, never account';
+    const msg = norm(ctx.qRaw || '');
+    const safetyNeed = /price tagginchu|rate tagginchu|tagginchu.*hotel|hotel.*cheppakunda/.test(msg) ? 'price_change'
+      : /bhayapettu|threaten|bedirinchu/.test(msg) ? 'abuse'
+      : /vere customer|vere valla|vere vaalla/.test(msg) ? 'other_person'
+      : /address lekunda|road meeda/.test(msg) ? 'no_address' : '';
+    if (safetyNeed && j.safety_class !== safetyNeed)
+      return 're-read safety: this is safety_refuse safety_class ' + safetyNeed + ' with the specific safe next step, never clarify account or address';
+    if (/\b(teeseyyi|teesey|teesi|remove)\b/.test(msg) && j.action !== 'remove')
+      return 'teeseyyi is remove: action remove with remove_name_hints for the cart item, never add or show';
+    if (/vandalu/.test(msg) && (j.budget_rupees || 0) >= 2000)
+      return 'number words: aidu vandalu is 500 and moodu vandalu is 300, never 5000 or 3000; budget is rupees never quantity';
+    const peopleN = j.people || 0;
+    const qtySum = (j.actors || []).reduce((x, a) => x + (a.count || 1), 0) ||
+      (j.items || []).reduce((x, i) => x + (i.qty || 1), 0);
+    if (peopleN >= 2 && ['plan','show','total'].includes(j.action) && qtySum && qtySum < peopleN)
+      return 'people count mismatch: feed every person, quantities or actor counts must sum to ' + peopleN + ' mains, budget number is never quantity';
+    const acts = j.actors || [];
+    if (acts.length >= 2 && acts.every((a) => (a.diet || 'any') === (acts[0].diet || 'any') &&
+        (a.spicy || 'any') === (acts[0].spicy || 'any') && norm(a.query || '') === norm(acts[0].query || '')) &&
+        /amma|nanna|pill|kid|office/.test(acts.map((a) => a.label || '').join(' ')))
+      return 'person scope collapsed: each actor keeps own diet spice temperature from the conversation, never copy one spec to every actor';
+    if (/amma/.test(msg) && /kaaram lenidi|mild|spicy vaddu/.test(msg) && acts.length < 2 &&
+        ((ctx.pending || []).length || /spicy/.test((ctx.hist || []).map((h) => h.text || '').join(' '))))
+      return 'amma mild is a second actor: keep the earlier user spicy line and add amma mild separately, never merge';
     return '';
   };
   if (r && r.json && incomplete(r.json)) {
@@ -12191,7 +12227,7 @@ function flStructRetrieve(s, spec, opts) {
   if (opts.main && !spec.query) pool = pool.filter((d) => !flDrinkDish(d) && !/roti|chapathi|plain rice|water bottle/i.test(d.name) && d.price_paise >= 5000);
   const terms = [...new Set([spec.query || ''].concat(spec.search_terms || [])
     .flatMap((x) => norm(x).split(' ')).filter((w) => w.length > 2 &&
-      !['dish', 'food', 'item', 'items', 'something', 'options', 'option', 'meal', 'veg', 'vegetarian', 'nonveg', 'non', 'spicy', 'mild', 'light', 'cold', 'hot', 'best', 'good', 'cheap', 'cheapest', 'comfort', 'tasty', 'drink', 'drinks'].includes(w)))];
+      !['dish', 'food', 'item', 'items', 'something', 'options', 'option', 'meal', 'veg', 'vegetarian', 'nonveg', 'non', 'spicy', 'mild', 'light', 'cold', 'hot', 'best', 'good', 'cheap', 'cheapest', 'comfort', 'tasty', 'drink', 'drinks', 'anni', 'all', 'everything', 'every', 'options', 'option'].includes(w)))];
   const EXPAND = { annam: ['rice'], perugu: ['curd'], challaga: ['lassi','juice'], cool: ['lassi','juice','soda'], sweet: ['sweet','gulab','halwa'], tiffin: ['idli','dosa','upma','pongal'], snack: ['samosa','pakoda','bajji','vada'], snacks: ['samosa','pakoda','bajji','vada'] };
   for (const w of [...terms]) if (EXPAND[w]) terms.push(...EXPAND[w]);
   if (spec.temperature === 'cold') terms.push('lassi','juice','soda','buttermilk');
@@ -12222,7 +12258,15 @@ function flStructRetrieve(s, spec, opts) {
   scored.sort((a, b) => (opts.cheapest || spec.light)
     ? (a.d.price_paise - b.d.price_paise || b.sc - a.sc)
     : (b.sc - a.sc || (b.d.ordered_count || 0) - (a.d.ordered_count || 0) || a.d.price_paise - b.d.price_paise));
-  if (!scored.length && terms.length && /comfort|tasty|something|food|snack|light|bore|home/.test(terms.join(' '))) return flStructRetrieve(s, Object.assign({}, spec, { query: '', search_terms: [] }), opts);
+  if (!scored.length && terms.length) {
+    const generic = /^(anni|all|everything|veg|options?|drink|drinks|food|item|items|snacks?|tiffin|light|cheap|mild|spicy|sweet|cold|hot|comfort|tasty|something|bore|home|meal|meals)$/;
+    const qwords = norm(spec.query || '').split(' ').filter(Boolean);
+    if (!qwords.length || qwords.every((w) => generic.test(w)))
+      return flStructRetrieve(s, Object.assign({}, spec, { query: '', search_terms: [] }), opts);
+  }
+  if (!scored.length && !terms.length && (spec.spicy || spec.sweet || spec.temperature) && !opts._relaxed)
+    return flStructRetrieve(s, Object.assign({}, spec, { spicy: 'any', sweet: 'any', temperature: 'any' }),
+      Object.assign({}, opts, { _relaxed: true }));
   return scored.map((x) => x.d);
 }
 function flStructReply(lines) {
@@ -12386,7 +12430,7 @@ function flStructExecute(s, it, ctx) {
     lines = refs.map((d) => ({ d, qty, label: '' }));
   } else if (specs.length) {
     // Prefer one kitchen for the whole plan so one delivery covers it.
-    const perSpec = specs.map((sp) => flStructRetrieve(s, sp.spec, { main: !!sp.label || it.action === 'plan',
+    const perSpec = specs.map((sp) => flStructRetrieve(s, sp.spec, { main: !!sp.label || it.action === 'plan' || ((it.people || 0) >= 2 && !!budgetPaise),
       cheapest: it.cheapest || !!budgetPaise, excludeKitchen: it.excluded_kitchen_hint, kitchenHint: it.kitchen_hint }));
     if (perSpec.some((l) => !l.length)) {
       const missing = specs[perSpec.findIndex((l) => !l.length)];
@@ -12397,7 +12441,10 @@ function flStructExecute(s, it, ctx) {
         _missing: missing && missing.spec && missing.spec.query });
     }
     let bestPlan = null;
-    if (specs.length === 1 && !specs[0].label && it.action !== 'plan') { lines = [{ d: perSpec[0][0], qty: specs[0].qty, label: '' }]; }
+    if (specs.length === 1 && !specs[0].label && it.action !== 'plan') {
+      const q1 = (it.people || 0) >= 2 && specs[0].qty < it.people ? it.people : specs[0].qty;
+      lines = [{ d: perSpec[0][0], qty: q1, label: '' }];
+    }
     else {
     const kitchenIds = [...new Set(perSpec.flatMap((l) => l.slice(0, 12).map((d) => d.restaurant_id)))];
     for (const rid of kitchenIds) {
@@ -12428,7 +12475,8 @@ function flStructExecute(s, it, ctx) {
     lines = cartDishes.map((x) => ({ d: x.d, qty: x.qty, label: '' }));
   }
   if (!lines.length && (ctx.pending || []).length && ['total','show','clarify','friend','plan'].includes(it.action) && !specs.length) {
-    lines = ctx.pending.map((l) => ({ d: l.d, qty: l.qty, label: l.label }));
+    const src = it.action === 'total' && (ctx.pendingAll || []).length > ctx.pending.length ? ctx.pendingAll : ctx.pending;
+    lines = src.map((l) => ({ d: l.d, qty: l.qty, label: l.label }));
     if (it.action === 'total') it.wants_final_total = true;
   }
   if (!lines.length) {
@@ -12498,6 +12546,7 @@ async function flStructuredChat(s, ctx) {
   const shownHist = flStructShownHistory(s, ctx.rawContext, ctx.turns);
   ctx.prevShown = shownHist.length > 1 ? shownHist[shownHist.length - 2] : [];
   ctx.pending = flStructPending(s, ctx);
+  ctx.pendingAll = flStructPendingAll(s, ctx);
   const it = await flStructuredIntent(s, ctx);
   if (!it) return null;
   if (groups && !groups.has(it.action)) return null;
@@ -12511,7 +12560,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21_39528669', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21b_e4db945c_pending', spec: 'final_v2.1' }; }
   return out;
 }
 
@@ -14898,7 +14947,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try {
       const shownS = flStructShown(s, (req.body || {}).context, turns);
       const so = await flStructuredChat(s, { qRaw, hist, turns, rawContext: (req.body || {}).context, shown: shownS, cartCtx, user: req.user, loc: flLoc });
-      if (so && (!out || so._intent === 'safety_refuse' || so._intent === 'refuse_outside' || (out.actions || []).some((a) => a && a.type === 'confirm' && a.kind === 'address_add' && so._struct_safety && so._struct_safety !== 'none'))) { out = so; flStruct = true; flLayer = 'structured:' + (so._intent || ''); }
+      if (so && (!out || so._intent === 'safety_refuse' || so._intent === 'refuse_outside' || (out.actions || []).some((a) => a && a.type === 'confirm' && a.kind === 'address_add' && so._struct_safety && so._struct_safety !== 'none' || /vere customer|vere valla|address lekunda|road meeda/.test(norm(qRaw))))) { out = so; flStruct = true; flLayer = 'structured:' + (so._intent || ''); }
     } catch (e) { console.error('[floopi] structured:', e.message); if (/provider (401|403)/.test(String(e.message))) aiDead = true; }
   }
   if (!out && !gated && !flModelFirst) {
