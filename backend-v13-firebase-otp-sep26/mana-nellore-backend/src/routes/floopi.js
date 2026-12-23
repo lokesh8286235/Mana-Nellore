@@ -12152,7 +12152,10 @@ function flStructRetrieve(s, spec, opts) {
   if (opts.main && !spec.query) pool = pool.filter((d) => !flDrinkDish(d) && !/^(roti|punga roti|butter roti|plain rice|rice|water bottle)$/i.test(d.name) && d.price_paise >= 5000);
   const terms = [...new Set([spec.query || ''].concat(spec.search_terms || [])
     .flatMap((x) => norm(x).split(' ')).filter((w) => w.length > 2 &&
-      !['dish', 'food', 'item', 'items', 'something', 'options', 'meal', 'veg', 'nonveg', 'spicy', 'mild', 'light', 'cold', 'hot', 'best', 'good'].includes(w)))];
+      !['dish', 'food', 'item', 'items', 'something', 'options', 'option', 'meal', 'veg', 'vegetarian', 'nonveg', 'non', 'spicy', 'mild', 'light', 'cold', 'hot', 'best', 'good', 'cheap', 'cheapest', 'comfort', 'tasty', 'drink', 'drinks'].includes(w)))];
+  const EXPAND = { annam: ['rice'], perugu: ['curd'], challaga: ['lassi','juice'], cool: ['lassi','juice','soda'], sweet: ['sweet','gulab','halwa'], tiffin: ['idli','dosa','upma','pongal'], snack: ['samosa','pakoda','bajji','vada'], snacks: ['samosa','pakoda','bajji','vada'] };
+  for (const w of [...terms]) if (EXPAND[w]) terms.push(...EXPAND[w]);
+  if (spec.temperature === 'cold') terms.push('lassi','juice','soda','buttermilk');
   const scored = pool.map((d) => {
     const name = norm(d.name), cat = norm(d.category || ''), desc = norm(d.description || '');
     let sc = 0;
@@ -12257,7 +12260,7 @@ function flStructExecute(s, it, ctx) {
   }
   if (it.action === 'remove') {
     const hints = (it.remove_name_hints || []).map(norm).filter(Boolean);
-    let targets = cartDishes.filter((x) => hints.some((h) => norm(x.d.name).includes(h) || h.includes(norm(x.d.name))));
+    let targets = cartDishes.filter((x) => hints.some((h) => norm(x.d.name).includes(h) || h.includes(norm(x.d.name)) || ((h.includes('drink') || h.includes('cool') || h.includes('lassi') || h.includes('juice')) && flDrinkDish(x.d))));
     if (!targets.length) { const r = resolveRef(); targets = cartDishes.filter((x) => r.some((d) => d.id === x.d.id)); }
     if (!targets.length && cartDishes.length === 1) targets = cartDishes;
     if (!targets.length) return Object.assign(base, { reply: flStructReply([friend,
@@ -12301,6 +12304,9 @@ function flStructExecute(s, it, ctx) {
         flStructQuoteText(s, rest, ctx.loc, tang).text]) });
   }
 
+  if (it.consent_to_pending && !(ctx.pending || []).length && it.action === 'add' && !(it.items || []).length) {
+    return Object.assign(base, { reply: flStructReply([tang ? 'Sare bro, edi add cheyyalo exact ga cheppu, chupistha.' : 'Tell me exactly which dish to add and I will show it.', notAdded]) });
+  }
   if (it.consent_to_pending && (ctx.pending || []).length && it.action === 'add') {
     const lines = ctx.pending.map((l) => ({ d: l.d, qty: l.qty, label: l.label }));
     const cards = lines.map((l) => dishCard(s, l.d, ctx.loc));
@@ -12366,6 +12372,9 @@ function flStructExecute(s, it, ctx) {
       });
     } else lines = bestPlan.lines;
     }
+  }
+  if (!lines.length && it.action === 'total' && cartDishes.length) {
+    lines = cartDishes.map((x) => ({ d: x.d, qty: x.qty, label: '' }));
   }
   if (!lines.length) {
     if (it.action === 'friend' || it.action === 'clarify') {
