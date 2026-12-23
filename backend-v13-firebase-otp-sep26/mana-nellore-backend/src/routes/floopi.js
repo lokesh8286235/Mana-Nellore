@@ -2080,7 +2080,7 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
     // Feasible: party planner / near-me keep their richer asks.
     // (Deep birthday moment yields when people+budget are known, so
     // the train party planner plans instead of re-asking.)
-    if (eventAsk || flNearAsk(q, original)) return null;
+    if (flNearAsk(q, original)) return null; /* event words with people+budget known: solver plans, old planner never re-asks */
     // Solver: servings must feed people. Split veg/nonveg when both,
     // qty per dish, one kitchen, total inside cap, closest to cap
     // without waste. Cards are dishes, quantities in reply/actions.
@@ -4612,6 +4612,20 @@ async function flSlotIntent(s,q,raw,user,hist,turns,cartCtx){
   const cur=sl.curText, words=cur.trim().split(/\s+/).filter(Boolean);
   const bare=words.length<=7||(words.length<=11&&sl.histDish&&/\b(change|marchu|spicy|kaaram|mild|best|order|yes|avunu)\b/.test(cur));
   if(!bare&&!(sl.event&&words.length<=14)) return null;
+  /* Turn-0 dish+qty want (Lokesh bro example): ask spicy or normal
+     first, quantity held in words, never a best-10 dump, never add.
+     Narrow: no spice already said, no show/add/order/people/time/
+     budget/rate/negation, so show-asks keep their own layers. */
+  if(!(hist||[]).length){
+    const m=cur.match(/\b(rendu|moodu|nalugu|aidu|two|three|four|five|[2-9]|10)\s+(?:x\s+)?(chicken|mutton|egg|fish|veg|paneer)?\s*(biryani|curry|dosa|roti|rice|meals)\b/);
+    if(m&&/\b(kavali|kaavali|want)\b/.test(cur)&&words.length<=7&&
+       !/\b(spicy|kaaram|karam|mild|normal|chupinchu|show|add|order|cart|veyyi|pettu|mandi|mandiki|iddariki|budget|lopu|rate|entha|cheapest|best|kaadhu|kaadu|vaddu|no|not|repu|tomorrow|schedule|ippude)\b/.test(cur)){
+      const qty=FL_NUMW[m[1]]||Number(m[1])||2;
+      const label=((m[2]?m[2]+' ':'')+m[3]);
+      return reply('Sure bro, '+qty+' '+label+' gurtundi.\nSpicy kavala, normal kavala?\nInka emi add cheyyaledu.',
+        {suggestions:['Spicy undali','Normal undali']});
+    }
+  }
   if(!(hist||[]).length&&!/\b(naa peru|my name is)\b/i.test(String(raw))) return null;
   const signedIn=!!(user&&user.role==='customer');
   const kitchenOf=(d)=>(s.byId[d.restaurant_id]||{}).name||'';
@@ -4738,8 +4752,11 @@ async function flSlotIntent(s,q,raw,user,hist,turns,cartCtx){
     const sc=await scheduleIntent(s,merged,user,turns).catch(()=>null);
     if(sc) return sc;
   }
-  // dish + quantity/add slot -> exact add
-  if(/\b(veyyi|veyi|pettu|add|put)\b/.test(cur)&&sl.qty){
+  // dish + quantity/add slot -> exact add. A correction in the same
+  // line ("quantity 1 kaadhu 4") sets the FINAL number, never first.
+  if(/\b(veyyi|veyi|pettu|add|put|avunu|yes)\b/.test(cur)&&sl.qty){
+    const qc=cur.match(/\b(?:quantity\s+)?(okati|rendu|moodu|nalugu|aidu|\d{1,2})\s+(kaadhu|kaadu|vaddu|not|no)\s+(okati|rendu|moodu|nalugu|aidu|\d{1,2})\b/);
+    if(qc) sl.qty=FL_NUMW[qc[3]]||Number(qc[3])||sl.qty;
     const d=bestDishes(s,dish,{openOnly:true}).filter(x=>norm(x.name).includes(dish)).sort((a,b)=>a.price_paise-b.price_paise)[0]||bestDishes(s,dish,{openOnly:true})[0];
     if(d) return reply('Sare, '+sl.qty+' '+d.name+' cart lo vesthanu. Added to your cart: '+sl.qty+' × '+d.name+' from '+kitchenOf(d)+' at '+rs(d.price_paise)+'. Nothing is ordered yet.',
       {cards:[dishCard(s,d)],actions:[{type:'cart_add',items:[{dish_id:d.id,qty:sl.qty}]}]});
@@ -13482,6 +13499,14 @@ function flBatch1Intent(s, q, original, turns, cartCtx) {
     ' (' + rs(d.price_paise) + '). Inka order cheyyaledu.',
     { cards: [dishCard(s, d)],
       actions: [{ type: 'cart_add', items: [{ dish_id: d.id, qty }] }] });
+  /* Stop + rate first: "aagu, add cheyyaku, mundu rate cheppu"
+     answers the shown rates, adds nothing, never a claimed add. */
+  if(shown.length&&/\b(rate|price|dhara|entha)\b/.test(o)&&/\b(cheppu|cheppandi|tell|show)\b/.test(o)&&
+     /\b(add cheyyaku|add cheyaku|aagu|agu|wait|stop|mundu)\b/.test(o)&&!/\b(total|delivery|fee|gst)\b/.test(o)){
+    const list=shown.slice(0,3);
+    return reply('Sare, add cheyyaledu. Mundu rate: '+list.map(d=>d.name+' '+rs(d.price_paise)).join(', ')+'.\nCart lo add cheyyana?',
+      {cards:list.map(d=>dishCard(s,d))});
+  }
   /* Cart state is backend truth: list seeded cart, never delegate pick. */
   if (cart.length && /\b(what is in my cart|cart lo emundi|cart lo emunnayi|naa cart|my cart)\b/.test(o)) {
     return reply('Sare, cart lo unnayi: ' + cart.map((x,i)=>(i+1)+'. '+x.qty+' × '+x.dish.name).join(' ') + '. Inka emi add cheyyaledu.',
@@ -13934,8 +13959,16 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
   let parsed = { excluded: [], included: [] };
   try { parsed = flNegParse(s, raw); } catch (e) { /* words stand */ }
   const included = parsed.included.map((x) => x.phrase);
-  const excluded = parsed.excluded.map((x) => x.phrase)
+  let excluded = parsed.excluded.map((x) => x.phrase)
     .filter((ph) => !included.some((inc) => inc === ph));
+  /* Price-negation scope: "3 dosa 300 ki kaadhu, 300 lopu chupinchu"
+     refuses the PRICE 300 as exact, not dosa. The same number with
+     lopu is a cap; the dish family stays included. */
+  {
+    const pm=o.match(/\b(\d{2,6})\s*(?:ki|ku|rs|rupees)?\s+(kaadhu|kaadu|vaddu)\b/);
+    if(pm&&new RegExp('\\b'+pm[1]+'\\s*(lopu|lope|under|within)\\b').test(o))
+      excluded=excluded.filter((ph)=>!/^(dosa|idli|biryani|roti|rice|curry|tiffin)$/.test(ph));
+  }
   const nonvegRefused = /\bnonveg\s+(vaddu|kaadhu|kaadu)\b|\bnon veg\s+(vaddu|kaadhu)\b/.test(o);
   const vegRefused = /\bveg\s+(vaddu|kaadhu|kaadu)\b/.test(o) && !/\bnonveg\b/.test(o);
   const dishBad = (d) => {
@@ -13988,6 +14021,41 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
       return out;
     }
   }
+  /* Refill after a guard cut: a show-ask never ends with one lonely
+     card when real options exist. Refill respects every exclusion
+     and cap, open kitchens only, deduped, top-10 shape, and the
+     total/see-all are rebuilt from the real pool, never stale. */
+  {
+    const dishCards0=(out.cards||[]).filter(c=>c&&c.type==='dish');
+    const showAsk=/\b(chupinchu|chupinchandi|show|kavali|emunnayi|emunnayo|options)\b/.test(o);
+    const noAdd=!(out.actions||[]).some(a=>a&&['cart_add','cart_set','cart_offer','cart_choose'].includes(a.type));
+    if(showAsk&&noAdd&&dishCards0.length<3&&!/\b(mandi|people|schedule|repu|tomorrow|cart lo emundi)\b/.test(o)){
+      const capM=o.match(/\b(\d{2,6})\s*(lopu|lope|under|within)\b/)||o.match(/\b(?:under|below|within)\s+(\d{2,6})\b/);
+      const cap=capM?Number(capM[1])*100:null;
+      const tiffin=/\btiffin\b/.test(o);
+      const famM=o.match(/\b(biryani|dosa|idli|roti|rice|curry|fried rice)\b/);
+      const TIFFIN=/uthappam|pongal|upma|vada|poori|puri|bonda|bajji|chapathi|parota|appam|pesarattu|idli|dosa/i;
+      let pool=s.dishes.filter(d=>openNow(s.byId[d.restaurant_id])&&!dishBad(d)&&
+        (!cap||d.price_paise<=cap)&&d.available!==false);
+      if(tiffin) pool=pool.filter(d=>TIFFIN.test(d.name)||/tiffin|breakfast/i.test(d.category||''));
+      else if(famM) pool=pool.filter(d=>norm(d.name).includes(famM[1]));
+      else pool=[];
+      pool.sort((a,b)=>(b.ordered_count||0)-(a.ordered_count||0)||a.price_paise-b.price_paise);
+      const seen=new Set(dishCards0.map(c=>norm(c.name||'')));
+      const add=[];
+      for(const d of pool){const k=norm(d.name);if(seen.has(k))continue;seen.add(k);add.push(d);if(dishCards0.length+add.length>=10)break;}
+      if(add.length){
+        out.cards=(out.cards||[]).concat(add.map(d=>dishCard(s,d)));
+        const total=pool.filter((d,i,a)=>a.findIndex(x=>norm(x.name)===norm(d.name))===i).length;
+        out.total_count=Math.max(total,out.cards.filter(c=>c.type==='dish').length);
+        out.shown_count=out.cards.filter(c=>c.type==='dish').length;
+        if(out.total_count>out.shown_count) out.see_all=flSeeAll(s,q||raw,raw,out.total_count);
+        else {delete out.see_all;}
+        const label=tiffin?'tiffin':(famM?famM[1]:'options');
+        out.reply='Sare, '+out.shown_count+' '+label+' chupistunna. Idigo best '+out.shown_count+'.\nCart lo add cheyyana? Inka emi add cheyyaledu.';
+      }
+    }
+  }
   /* Reply-card match: a sentence naming a real dish that is not
      on the cards (and not in the cart being discussed) is dropped,
      so words and cards can never tell two stories. */
@@ -14014,10 +14082,12 @@ function flFinalValidator(s, out, original, q, cartCtx, flLang) {
     const dishCards=(out.cards||[]).filter(c=>c&&c.type==='dish');
     if(dishCards.length&&out.reply){
       out.reply=String(out.reply)
-        .replace(/\bbest 10\b/gi,'best '+dishCards.length)
-        .replace(/\btop 10\b/gi,'top '+dishCards.length)
-        .replace(/^(\d+)\s+([a-z ]+?)\s+Floop lo\./i,(m,n,label)=>dishCards.length+' '+label+' chupistunna.');
-      if(out.shown_count!=null)out.shown_count=dishCards.length;
+        .replace(/\bbest \d+\b/gi,'best '+dishCards.length)
+        .replace(/\btop \d+\b/gi,'top '+dishCards.length)
+        .replace(/^(\d+)\s+([a-z ]+?)\s+(?:Floop lo|chupistunna)\./i,(m,n,label)=>dishCards.length+' '+label+' chupistunna.');
+      out.shown_count=dishCards.length;
+      if(out.total_count!=null&&out.total_count<=dishCards.length){out.total_count=dishCards.length;delete out.see_all;}
+      else if(out.see_all&&out.total_count!=null)out.see_all=flSeeAll(s,q||raw,raw,out.total_count);
     }
   }
   /* Claimed added only when a cart action truly changed the cart. */
