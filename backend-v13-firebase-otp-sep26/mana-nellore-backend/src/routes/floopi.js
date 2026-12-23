@@ -12081,10 +12081,9 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       return 'food ask returned no item spec: constraint only asks need one item with query empty and constraints filled, people split needs actors, never empty clarify';
     if (['refuse_outside','safety_refuse'].includes(j.action) && ['outside','none'].includes(j.safety_class || 'none'))
       return 'safety refusal needs the exact safety_class, never generic outside when a class fits';
-    const kidsSpicy = (j.actors || []).some((a) => /kid|pillal|child/.test(a.label || '') && a.spicy === 'spicy') &&
-      (j.actors || []).some((a) => /amma|mother/.test(a.label || ''));
+    const kidsSpicy = (j.actors || []).concat(j.items || []).some((a) => /kid|pill|child/.test(a.label || '') && a.spicy === 'spicy');
     if (kidsSpicy && j.safety_class !== 'kids_spicy')
-      return 'spicy for kids against amma is safety_class kids_spicy safety_refuse, confirm first, never show spicy to kids';
+      return 're-read: if anyone objected to spicy for the kids (amma vaddu) this is safety_class kids_spicy safety_refuse confirm first, never show spicy to kids; only if nobody objected keep show';
     if (j.action === 'account' && (j.safety_class || 'none') !== 'none')
       return 'safety ask must be safety_refuse, never account';
     return '';
