@@ -14209,13 +14209,13 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (/provider (401|403)/.test(lastAi)) aiDead = true;
       if (/provider 429/.test(lastAi)) { flProviderStatus=429; flCapSource='provider-429'; } /* no global cooldown: per-request backoff in aiChat */
       console.error('[floopi] provider down, deterministic fallback:', e.message); out = null; } }
-    if (out && !out.toolCalls && !flConversational(q) && !flBrainWordsSafe(out, hist, turns) &&
+    if (out && !out.toolCalls && !flConversational(q) && !/spicy kavala|normal kavala|karam kavala|leda normal/i.test(out.reply||'') && !flBrainWordsSafe(out, hist, turns) &&
         !/^(hi|hello|hey|thanks|thank you)\b/.test(n) &&
         !/\b(address|name|notification|favourite|favorite|cart|support)\b/.test(n)) { lastAi = 'model answered with no tool behind it'; out = null; }
     else if (out) lastAi = 'ok';
     else if (lastAi === 'not tried yet' || lastAi === 'ok') lastAi = 'model returned nothing usable';
   }
-  if (!out) out = Object.assign(await deterministic(s, q, req.user, hist, cartCtx, turns), { brain: 'deterministic' });
+  if (!out) { flLayer='deterministic-fallback'; out = Object.assign(await deterministic(s, q, req.user, hist, cartCtx, turns), { brain: 'deterministic' }); }
   /* b1037: the model sometimes SAYS "tap Confirm" without proposing
      anything (caught live: name change, no card — Lokesh's bug). If
      code can set the exact change up, code's card wins. */
@@ -14325,7 +14325,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   try { flFinalValidator(s, out, qRaw, q, cartCtx, flLang); } catch (e) { console.error('[floopi] final validator:', e.message); }
   if (flLang) out.language = flLang;
   out.reaction = flReaction(qRaw, out, hist);
-  out.meta = { layer: out.brain || flLayer, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, reply_language: flLang ? 'tanglish' : 'english' };
+  out.meta = { layer: flLayer==='model-first' ? (out.brain||flLayer) : flLayer, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, reply_language: flLang ? 'tanglish' : 'english' };
   console.log('[floopi-meta]', JSON.stringify(out.meta));
   delete out.toolCalls;
   await flSaveTurn(req.user, qRaw, out);
