@@ -17570,7 +17570,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
           .replace(/Nothing is added yet\./g, 'Inka emi add cheyyaledu.')
           .replace(/Nothing else to add\./g, 'Inka emi add cheyyaledu.')
           .replace(/what else is there\?/gi, 'inkemaina kavala?')
-          .replace(/Your cart is empty, there is no item to remove\. Final total/g, 'Cart khali ga undi bro, teeseyyadaniki item ledu. Final total');
+          .replace(/Your cart is empty, there is no item to remove\. Final total/g, 'Cart khali ga undi bro, teeseyyadaniki item ledu. Final total')
+          .replace(/I don't understand exactly\. Tell me the dish name or whether it's veg or non-veg, show it\./g, 'exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.')
+          .replace(/Nothing else has been added\./g, 'Inka emi add cheyyaledu.')
+          .replace(/I have not added anything yet\./g, 'Inka emi add cheyyaledu.')
+          .replace(/I will not add it until you say so\./g, 'Add cheyyanu, meeru cheppinappude add chestha.');
       } else if (engUser) {
         out.reply = String(out.reply)
           .replace(/Cart lo add cheyyana\?/g, 'Shall I add it to your cart?')
