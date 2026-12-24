@@ -13245,7 +13245,7 @@ function flStructRetrieve(s, spec, opts) {
       if (/^(plain rice|rice|roti|chapathi)$/.test(name)) sc -= 6;
     }
     const termSc = terms.length ? termMatch : sc; sc += Math.min(0.9, (d.ordered_count || 0) / 100); return { d, sc, termSc, exact: norm(spec.query || '') && name === norm(spec.query) ? 1 : 0 };
-  }).filter((x) => !terms.length || x.termSc > 0);
+  }).filter((x) => x.sc > -999 && (!terms.length || x.termSc > 0));
   scored.sort((a, b) => (b.exact - a.exact) || ((opts.cheapest || spec.light)
     ? (a.d.price_paise - b.d.price_paise || b.sc - a.sc)
     : (b.sc - a.sc || (b.d.ordered_count || 0) - (a.d.ordered_count || 0) || a.d.price_paise - b.d.price_paise)));
@@ -13621,7 +13621,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21x_term_match', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21y_light_mains', spec: 'final_v2.1' }; }
   return out;
 }
 
