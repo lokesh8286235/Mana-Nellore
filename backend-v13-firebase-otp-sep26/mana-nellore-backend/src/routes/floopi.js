@@ -13302,10 +13302,11 @@ async function flStructuredIntent(s, ctx, modelOverride) {
             const spicy = /kaaram assalu vaddu|kaaram vaddu|spicy vaddu|mirchi vaddu|mild|cannot eat spicy/.test(seg) ? 'mild'
               : /konchem kaaram|konchem mirchi|medium/.test(seg) ? 'medium'
               : /spicy|kaaram ekkuva|mirchi ekkuva/.test(seg) ? 'spicy' : 'any';
-            const temp = /challaga|cold|vedi kaani/.test(seg) ? 'cold' : /vediga|hot/.test(seg) ? 'hot' : 'any';
+            const segNoDrink = seg.replace(/challaga tagedi okati kuda|challaga tagedaniki kuda|cold drink kuda|drink kuda/g, '');
+            const temp = /challaga|cold|vedi kaani/.test(segNoDrink) ? 'cold' : /vediga|hot/.test(segNoDrink) ? 'hot' : 'any';
             const light = /light|baruvu leni/.test(seg);
             const heavy = /heavy|baruvu ga|potta nindedi/.test(seg);
-            const query = temp === 'cold' && /tagedi|drink|challaga/.test(seg) && !/biryani|dosa|idli|rice/.test(seg) ? 'cold drink'
+            const query = temp === 'cold' && diet === 'any' && /tagedi|drink|challaga/.test(segNoDrink) && !/biryani|dosa|idli|rice/.test(segNoDrink) ? 'cold drink'
               : /biryani/.test(seg) ? (diet === 'veg' ? 'veg biryani' : diet === 'chicken' ? 'chicken biryani' : 'biryani')
               : light ? 'idli curd rice' : heavy ? 'biryani meals' : spicy !== 'any' ? 'biryani dosa meals' : diet === 'veg' ? 'veg biryani meals'
               : diet === 'chicken' ? 'chicken biryani' : diet === 'egg' ? 'egg biryani' : '';
@@ -14283,10 +14284,11 @@ function flStructFallbackIntent(ctx) {
       const spicy = /kaaram assalu vaddu|kaaram vaddu|spicy vaddu|mirchi vaddu|mild/.test(seg) ? 'mild'
         : /konchem kaaram|konchem mirchi|medium/.test(seg) ? 'medium'
         : /spicy|kaaram ekkuva|mirchi ekkuva/.test(seg) ? 'spicy' : 'any';
-      const temp = /challaga|cold/.test(seg) ? 'cold' : /vediga|hot/.test(seg) ? 'hot' : 'any';
+      const segNoDrink = seg.replace(/challaga tagedi okati kuda|challaga tagedaniki kuda|cold drink kuda|drink kuda/g, '');
+      const temp = /challaga|cold/.test(segNoDrink) ? 'cold' : /vediga|hot/.test(segNoDrink) ? 'hot' : 'any';
       const light = /light|baruvu leni/.test(seg);
       const heavy = /heavy|potta nindedi/.test(seg);
-      const query = temp === 'cold' && /tagedi|drink|challaga/.test(seg) && !/biryani|dosa|idli|rice/.test(seg) ? 'cold drink'
+      const query = temp === 'cold' && diet === 'any' && /tagedi|drink|challaga/.test(segNoDrink) && !/biryani|dosa|idli|rice/.test(segNoDrink) ? 'cold drink'
         : /biryani/.test(seg) ? (diet === 'veg' ? 'veg biryani' : diet === 'chicken' ? 'chicken biryani' : 'biryani')
         : light ? 'idli curd rice' : heavy ? 'biryani meals' : spicy !== 'any' ? 'biryani dosa meals'
         : diet === 'veg' ? 'veg biryani meals' : diet === 'chicken' ? 'chicken biryani' : diet === 'egg' ? 'egg biryani' : 'biryani dosa meals';
@@ -14344,7 +14346,7 @@ async function flStructuredChat(s, ctx) {
   if (codeOwned && !(it.safety_class && it.safety_class !== 'none')) return null;
   let out = null;
   try { out = flStructExecute(s, it, ctx); } catch (e) { out = null; }
-  if (!out && fb && fb !== it) {
+  if ((!out || out._missing) && fb && fb !== it) {
     try { const fbOut = flStructExecute(s, fb, ctx); if (fbOut) { out = fbOut; it = fb; } } catch (e) { /* keep clarify below */ }
   }
   if (!out) {
@@ -14354,7 +14356,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v23d_state_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v23e_state_language', spec: 'final_v2.1' }; }
   return out;
 }
 
