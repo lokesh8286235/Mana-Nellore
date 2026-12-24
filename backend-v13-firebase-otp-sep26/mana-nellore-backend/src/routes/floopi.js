@@ -11949,7 +11949,7 @@ async function flStructModel(system, user, modelOverride) {
           response_format: { type: 'json_object' },
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
         }, /gpt-oss/.test(model)
-          ? { reasoning_effort: 'medium', include_reasoning: false, max_completion_tokens: 6000, seed: 42 }
+          ? { reasoning_effort: 'low', include_reasoning: false, max_completion_tokens: 3000, seed: 42 }
           : { max_tokens: 1600 })) });
       clearTimeout(timer);
       if (res.status === 429 || res.status >= 500) {
@@ -14589,7 +14589,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v27_reasoning_mild_anni', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v28_low_seed_mild_anni', spec: 'final_v2.1' }; }
   return out;
 }
 
