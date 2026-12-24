@@ -14924,7 +14924,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       }
       if (/\b(parents|amma nanna|mother and father|mom and dad)\b/.test(msg) && !j.people) j.people = 2;
       if ((j.people || 0) >= 2 && (j.items || []).length === 1 && !(j.actors || []).length &&
-          ((j.items[0].qty || 1) < j.people) && !j.items[0].temperature) {
+          ((j.items[0].qty || 1) < j.people) && j.items[0].temperature !== 'cold') {
         j.items[0].qty = j.people; j.wants_final_total = true;
       }
       if (!tang47 && j._note && /(bro|cheppanu|chupisthunna|ivvanu|add cheyyanu)/.test(j._note)) {
@@ -15485,7 +15485,7 @@ function flStructExecute(s, it, ctx) {
     }
     let bestPlan = null;
     if (specs.length === 1 && !specs[0].label && it.action !== 'plan') {
-      const q1 = (it.people || 0) >= 2 && specs[0].qty < it.people && !specs[0].spec.temperature ? it.people : specs[0].qty;
+      const q1 = (it.people || 0) >= 2 && specs[0].qty < it.people && specs[0].spec.temperature !== 'cold' ? it.people : specs[0].qty;
       let pick = (it._second_pick && perSpec[0].length > 1) ? perSpec[0][1] : perSpec[0][0];
       if (budgetPaise) {
         const mains = perSpec[0].filter((d) => !flDrinkDish(d) && !/^(roti|chapathi|naan|butter naan|plain rice)/i.test(d.name.trim()));
@@ -15823,7 +15823,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v48_people_semantic', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v49_people_qty', spec: 'final_v2.1' }; }
   return out;
 }
 
