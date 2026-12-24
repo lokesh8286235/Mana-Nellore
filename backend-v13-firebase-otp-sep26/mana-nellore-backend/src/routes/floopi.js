@@ -14090,8 +14090,16 @@ function flStructExecute(s, it, ctx) {
     lines = refs.map((d) => ({ d, qty, label: '' }));
   } else if (specs.length) {
     // Prefer one kitchen for the whole plan so one delivery covers it.
-    const perSpec = specs.map((sp) => flStructRetrieve(s, sp.spec, { main: (!!sp.label || ((it.people || 0) >= 2 && !!budgetPaise)) && sp.spec.temperature !== 'cold' && !sp.spec.exact_name,
-      cheapest: it.cheapest || !!budgetPaise, excludeKitchen: it.excluded_kitchen_hint, kitchenHint: it.kitchen_hint, fastMinutes: it.fast_minutes || null }));
+    const perSpec = specs.map((sp) => {
+      const main = (!!sp.label || ((it.people || 0) >= 2 && !!budgetPaise)) && sp.spec.temperature !== 'cold' && !sp.spec.exact_name;
+      const opts = { main, cheapest: it.cheapest || !!budgetPaise, excludeKitchen: it.excluded_kitchen_hint,
+        kitchenHint: it.kitchen_hint, fastMinutes: it.fast_minutes || null };
+      const first = flStructRetrieve(s, sp.spec, opts);
+      if (!budgetPaise || sp.spec.exact_name || sp.spec.temperature === 'cold') return first;
+      const relaxed = flStructRetrieve(s, Object.assign({}, sp.spec, { query: '', search_terms: [] }), opts);
+      const seen = new Set(first.map((d) => d.id));
+      return first.concat(relaxed.filter((d) => !seen.has(d.id)));
+    });
     if (perSpec.some((l) => !l.length)) {
       const missing = specs[perSpec.findIndex((l) => !l.length)];
       return Object.assign(base, { reply: flStructReply([friend,
@@ -14229,7 +14237,7 @@ function flStructExecute(s, it, ctx) {
   }
   if (it._note) outLines.push(it._note);
   if (it.clarify_question && it.action === 'clarify') outLines.push(it.clarify_question);
-  if (it._unconfirmed) outLines.push(tang ? it._unconfirmed + ' backend lo confirm ledu, kitchen note matrame, promise cheyyanu.' : it._unconfirmed + ' is not backend confirmed, kitchen note only, no promise.');
+  if (it._unconfirmed && it._unconfirmed_mention) outLines.push(tang ? it._unconfirmed + ' backend lo confirm ledu, kitchen note matrame, promise cheyyanu.' : it._unconfirmed + ' is not backend confirmed, kitchen note only, no promise.');
   if (it._unconfirmed_mention && (specs[0] && (specs[0].spec.exclusions || []).some((e) => /onion|garlic/.test(norm(e)))) && !it._unconfirmed)
     outLines.push(tang ? 'Onion garlic backend lo confirm ledu, kitchen note matrame, promise cheyyanu.' : 'Onion and garlic are not backend confirmed, kitchen note only, no promise.');
   if (it.explicit_cart_permission && !over && (it.confidence || 0) >= 0.8) {
@@ -14318,20 +14326,27 @@ function flStructFallbackIntent(ctx) {
   return null;
 }
 async function flStructuredChat(s, ctx) {
-  if (!flStructEnabled()) return null;
   const groups = FL_STRUCT_GROUPS();
   const shownHist = flStructShownHistory(s, ctx.rawContext, ctx.turns);
   ctx.prevShown = shownHist.length > 1 ? shownHist[shownHist.length - 2] : [];
   ctx.pending = flStructPending(s, ctx);
   ctx.pendingAll = flStructPendingAll(s, ctx);
   let it = null;
-  try { it = await flStructuredIntent(s, ctx); } catch (e) { it = null; }
-  if (!it) it = flStructFallbackIntent(ctx);
+  if (flStructEnabled()) {
+    try { it = await flStructuredIntent(s, ctx); } catch (e) { it = null; }
+  }
+  const fb = flStructFallbackIntent(ctx);
+  if (!it || (fb && fb.action === 'plan' && ['clarify','friend','show'].includes(it.action) &&
+      (it.actors || []).length < 2)) it = fb || it;
   if (!it) return null;
   if (groups && !groups.has(it.action)) return null;
   const codeOwned = ['schedule', 'account', 'hours', 'app_how'].includes(it.action);
   if (codeOwned && !(it.safety_class && it.safety_class !== 'none')) return null;
-  let out = flStructExecute(s, it, ctx);
+  let out = null;
+  try { out = flStructExecute(s, it, ctx); } catch (e) { out = null; }
+  if (!out && fb && fb !== it) {
+    try { const fbOut = flStructExecute(s, fb, ctx); if (fbOut) { out = fbOut; it = fb; } } catch (e) { /* keep clarify below */ }
+  }
   if (!out) {
     const tang = it.reply_language !== 'english';
     out = { brain: 'structured', cards: [], actions: [], _intent: it.action, _confidence: it.confidence,
@@ -14339,7 +14354,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v23c_state_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v23d_state_language', spec: 'final_v2.1' }; }
   return out;
 }
 
