@@ -18133,7 +18133,7 @@ async function flTranslateOut(out, lang) {
     take(() => a.confirm_label, (x) => { a.confirm_label = x; });
     take(() => a.label, (x) => { a.label = x; });
   });
-  (out.suggestions || []).forEach((s, i) => { if (!Object.values(chipMap).includes(s)) take(() => s, (x) => { out.suggestions[i] = x; }); });
+  if (lang !== 'te') (out.suggestions || []).forEach((s, i) => { if (!Object.values(chipMap).includes(s)) take(() => s, (x) => { out.suggestions[i] = x; }); });
   if (!fields.length) { if (introHeld) out.reply = String(out.reply).replace('FloopiIntroExact', FL_INTRO_EXACT); return out; }
   const style = lang === 'te'
     ? 'natural spoken Telugu written in TELUGU SCRIPT (\u0C00-\u0C7F), the way a Nellore friend talks, never textbook Telugu and NEVER Telugu in English letters. Every Telugu word must be Telugu script; only dish names, restaurant names, Floop, Floopi, numbers, ₹ and button names stay Latin. Example of the exact style: "Plain Biryani, Asli Nellore \u0C28\u0C41\u0C02\u0C1A\u0C3F, ₹140 \u0C2E\u0C3E\u0C24\u0C4D\u0C30\u0C2E\u0C47. ADD \u0C28\u0C4A\u0C15\u0C4D\u0C15\u0C02\u0C21\u0C3F, cart \u0C32\u0C4B \u0C2A\u0C46\u0C21\u0C24\u0C3E\u0C28\u0C41." If a line has no Telugu script it is wrong.'
@@ -18146,17 +18146,20 @@ async function flTranslateOut(out, lang) {
     'How many people is always Entha mandi, What is your budget is Budget entha, Veg non-veg or both is Veg, non-veg leda rendu, When is it is Eppudu, I can save X from Y to your favourites is Nenu Y nunchi X ni mee favourites lo save cheyagalanu. ' +
     'REAL NELLORE TELUGU ONLY, never Tamil mix: cart lo veyyi or cart lo pettu (NEVER cart lo toyi, thoyi or podu), tinu (never saapidu), chala (never romba), konchem (never konjam), chudandi (never paarunga), cheppandi (never sollunga), kavali (never venum), vaddu (never vendaam), ledu (never illai), undi (never irukku), enti (never enna), eppudu (never eppo), ikkada (never inga), meeku (never ungalukku), naaku (never enakku), cheyyandi (never pannunga), ivvandi (never kodunga), bagundi (never nalla irukku), ela (never eppadi), twaraga (never seekiram). Talk exactly like a Nellore friend types: sare, ivigo, cheppu, chupistha, pedathanu, ardham ayyindi, parledu, inka emi add cheyyaledu. ' +
     'Short suggestion chips stay short questions a customer would tap. Tomorrow is repu, today is ivvala, tonight is ivvala raatri, morning udayam, night raatri. Cheapest is takkuva price (never sasta), open now is ippudu open undi, under is lopu, free is free, cart is cart. Natural Nellore only: here it is = Idigo (never Ikka), nothing yet = inka emi kaaledu (never Inkemi), look = chudandi (never chupukondi), from = nunchi, I will handle it = nenu chuskuntanu, respectful meeru style (cheyyandi, nokkandi, chudandi), never textbook words. Reasoning stays natural: I understand = Ardam ayyindi, sorry my mistake = Sorry andi, naa tappu, my pick = Naa pick, because = endukante, if = aithe, instead = badulu, do not worry = parledu, cheaper one = inka takkuvadi, same kitchen = ade kitchen, you = meeru cheyyandi, I will = nene chestha, nothing is added yet = inka emi add cheyyaledu, shall I add it to your cart = Cart lo add cheyyana. Short warm sentences, one question at the end, never a literal word-for-word translation. Keep the same short line breaks and numbering, and use NO DASHES of any kind, no hyphen, en dash or em dash anywhere.';
-  let done = await flModelStrings(system, fields.map((f) => f.v));
+  const system2 = lang === 'te'
+    ? 'Translate each string into natural spoken Telugu in Telugu script only. Return ONLY a JSON array of strings, same order, same count. Every Telugu word must be Telugu script, never Roman Telugu. Only dish names, restaurant names, Floop, Floopi, Nellore, numbers, rupee amounts and button names like ADD, Checkout, Place order, Confirm stay Latin. Keep every number and rupee amount exactly as written. Never add or drop a fact. Keep line breaks.'
+    : system;
+  let done = await flModelStrings(system2, fields.map((f) => f.v), lang === 'te' ? 'hard' : undefined);
   // Script is the promise: Telugu script asks never get Roman Telugu.
   if (done && lang === 'te' && (!/[\u0C00-\u0C7F]/.test(done[0]) ||
       /\b(bro|sare|cheyyalenu|chupinchana|kavali|vaddu|undi|ledu|matrame|cheyyaledu|chupisthunna|pedathanu|ardham|ayyindi|inkemi|emaina|tinalani)\b/i.test(done[0])))
-    done = await flModelStrings(system + ' Your last try used English letters for Telugu words. This time every Telugu word is Telugu script, no exceptions, no Roman Telugu words like bro, sare, kavali, vaddu, undi, ledu. Keep every number and every rupee amount exactly as written, in the same order.', fields.map((f) => f.v)) || done;
+    done = await flModelStrings(system2 + ' Your last try used English letters for Telugu words. This time every Telugu word is Telugu script, no exceptions, no Roman Telugu words like bro, sare, kavali, vaddu, undi, ledu. Keep every number and every rupee amount exactly as written, in the same order.', fields.map((f) => f.v)) || done;
   if (!done) { if (introHeld) out.reply = String(out.reply).replace('FloopiIntroExact', FL_INTRO_EXACT); return out; }
   // Fresh battery: two Tanglish asks came back as plain English
   // sentences. One retry, only when no Tanglish marker survived.
   if (lang === 'tanglish' && done[0] && done[0].length > 40 &&
       !/\b(kavali|chupinchu|cheppu|undi|unnayi|lopu|entha|nunchi|cheyyandi|matrame|ivvala|repu|takkuva|ekkuva|mandi|amma|intiki|pedathanu|chupistha|nokkandi|chudandi|avunu|vaddu|emundi|vastundi|ayindi|kaaledu|ledu|naaku|meeru|ippudu|kuda|anni|edaina|chey|pettu|veyyi|ga|lo|ki|di)\b/i.test(done[0])) {
-    const retry = await flModelStrings(system +
+    const retry = await flModelStrings(system2 +
       ' Your last try was an English sentence. This time the WHOLE line is Tanglish, every clause, no English sentence anywhere.',
       fields.map((f) => f.v));
     if (retry) done = retry;
