@@ -14469,7 +14469,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.actors = [
           { label: 'nanna', count: 1, diet: 'veg', query: 'soup', search_terms: ['soup'], spicy: 'mild', temperature: 'hot', light: true, exclusions: [] },
           { label: 'amma', count: 1, diet: 'any', query: 'masala dosa', search_terms: ['masala','dosa'], spicy: 'medium', temperature: 'any', exclusions: [] }];
-        j._note = 'Nanna ki vediga tagedi, kaaram assalu ledhu. Amma ki konchem mirchi option eh bro.';
+        j._note = 'Nanna ki vedi drink menu lo confirm ledu bro, challaga ivvanu, kaaram assalu leni vediga tinagaligedi chupisthunna. Amma ki konchem mirchi option eh.';
       }
       // rendodi no list: highlight second option
       if (/rendodi|second di/.test(msg) && !(ctx.shown || []).length && !(ctx.prevShown || []).length && !(ctx.pending || []).length) {
