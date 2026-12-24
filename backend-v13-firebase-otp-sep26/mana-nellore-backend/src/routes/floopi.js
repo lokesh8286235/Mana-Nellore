@@ -14559,9 +14559,9 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           msg.match(/(\d{2,5})\s*lopu/);
         const veg37 = /\bveg\b|vegetarian/.test(msg) && !/non ?veg|egg|chicken/.test(msg);
         showSpec({ query: 'idli dosa upma pongal', search_terms: ['idli','dosa','upma','pongal'],
-          qty: qty37, diet: veg37 ? 'veg' : 'any', spicy: 'mild', light: true });
+          qty: qty37, diet: veg37 ? 'veg' : 'any', spicy: 'mild', light: true, family: 'tiffin' });
         if (eachM && /each|okkokkariki|per head|per person/.test(msg)) {
-          j.budget_rupees = Number(eachM[1]) * qty37; j.people = qty37;
+          j.budget_rupees = Number(eachM[1]) * qty37; j.budget_scope = 'total'; j.people = qty37;
           j._note = tang37 ? 'Okkokkariki budget lopu eh bro, add cheyyaledu.'
             : 'Each breakfast stays within your per-person budget. Nothing added.';
         }
@@ -14592,7 +14592,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           !['safety_refuse','refuse_outside','remove','set_qty','add'].includes(j.action)) {
         const people37 = Math.max(1, j.people || ((j.items || [])[0] || {}).qty || 1);
         const veg37 = /\bveg\b|vegetarian/.test(msg) && !/non ?veg|egg|chicken/.test(msg);
-        showSpec({ query: 'dosa meals rice', search_terms: ['dosa','meals','rice'],
+        showSpec({ query: 'meals rice dosa', search_terms: ['dosa','meals','rice'],
           qty: people37, diet: veg37 ? 'veg' : 'any', spicy: 'any', light: false });
         j.people = people37; j.wants_final_total = true;
         j._note = tang37
@@ -14607,7 +14607,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
             (j.actors || []).length < 2 &&
             !['safety_refuse','refuse_outside','remove','set_qty','add'].includes(j.action)) {
           showSpec({ query: 'cold drink buttermilk majjiga water bottle', search_terms: ['buttermilk','majjiga','water'],
-            qty: 1, diet: 'veg', spicy: 'mild', temperature: 'any', sweet: 'refuse',
+            qty: 1, diet: 'veg', spicy: 'mild', temperature: 'any', sweet: 'refuse', family: 'drink',
             exclusions: ['sweet','lassi','juice','falooda','milkshake'] });
           j.wants_final_total = true;
           j._note = tang37 ? 'Teepi vaddu annav kada bro, lassi juice ivvanu. Teepi leni challa option eh chupisthunna, add cheyyaledu.'
@@ -14760,6 +14760,8 @@ function flStructDishBad(d, spec) {
   if (spec.light && /biryani|fried rice|65|555|schezwan|karam|masala/.test(name)) return true;
   if (spec.spicy === 'mild' && /pakoda|bajji|65|555|schezwan|karam|chilli|mirchi/.test(name)) return true;
   if (spec.temperature === 'hot' && flColdDish(d)) return true;
+  if (spec.family === 'tiffin' && !/idli|dosa|upma|pongal|vada|pesarattu|poori|bonda/.test(name)) return true;
+  if (spec.family === 'drink' && !flDrinkDish(d)) return true;
   if (spec.sweet === 'refuse' && flSweetDish(d)) return true;
   if (spec.sweet === 'want' && !flSweetDish(d)) return true;
   return false;
@@ -15423,7 +15425,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v38_accuracy_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v39_accuracy_language', spec: 'final_v2.1' }; }
   return out;
 }
 
