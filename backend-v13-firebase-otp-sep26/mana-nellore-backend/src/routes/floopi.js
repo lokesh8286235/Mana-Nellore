@@ -11985,7 +11985,7 @@ async function flStructModel(system, user, modelOverride) {
           response_format: { type: 'json_object' },
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
         }, /gpt-oss/.test(model)
-          ? { reasoning_effort: 'low', include_reasoning: false, max_completion_tokens: 3000, seed: 42 }
+          ? { reasoning_effort: process.env.FLOOPI_STRUCT_REASONING || 'medium', include_reasoning: false, max_completion_tokens: 5000, seed: 42 }
           : { max_tokens: 1600 })) });
       clearTimeout(timer);
       if (res.status === 429 || res.status >= 500) {
