@@ -8807,7 +8807,7 @@ function flPureGreeting(raw, name) {
   const core = clean
     .replace(/\b(floopi|friend|bro|andi|ra|amma|nanna)\b/g, ' ')
     .replace(/\s+/g, ' ').trim();
-  const pure = /^(hi+|hello+|hey+|namaste|namaskaram|good morning|good afternoon|good evening|good night|subhodayam|subha ratri|subha raatri|ela unnav|ela unnavu|ela unnaru|bagunnava|bagunnara|tinnava|tinnara|tinnaava|how are you|hi ela unnav|hello ela unnav|hey ela unnav|hi how are you|hello how are you|hey how are you)$/.test(core) ||
+  const pure = core === '' || /^(hi+|hello+|hey+|namaste|namaskaram|good morning|good afternoon|good evening|good night|subhodayam|subha ratri|subha raatri|ela unnav|ela unnavu|ela unnaru|bagunnava|bagunnara|tinnava|tinnara|tinnaava|how are you|hi ela unnav|hello ela unnav|hey ela unnav|hi how are you|hello how are you|hey how are you)$/.test(core) ||
     /^(హాయ్|హలో|నమస్తే|నమస్కారం|శుభోదయం|శుభ రాత్రి|ఎలా ఉన్నావ్|ఎలా ఉన్నారు|బాగున్నావా|బాగున్నారు|తిన్నావా|తిన్నారా)$/.test(core);
   if (!pure) return null;
   const who = name || 'friend';
