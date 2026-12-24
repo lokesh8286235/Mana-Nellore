@@ -19357,12 +19357,20 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (saved.some((x) => (x.dishes || []).length)) turns = turns.concat(saved);
     } catch (e) { /* context is a bonus, never a blocker */ }
   }
+  /* Family group guard before the structured planner: people count
+     unknown means ask first, never plan one portion (Lokesh phone). */
+  let flFamilyGuard = false;
+  if (!out && !gated) {
+    try { const fg = flFamilyGroupIntent(s, q, qRaw, hist, turns);
+      if (fg) { out = Object.assign(fg, { brain: 'deterministic' }); flFamilyGuard = true; } }
+    catch (e) { console.error('[floopi] family group:', e.message); }
+  }
   let flStruct = false;
   { // Structured planner first (v2.1): deterministic layers are fallback/code-owned only.
     try {
       const shownS = flStructShown(s, (req.body || {}).context, turns);
       const so = await flStructuredChat(s, { qRaw, hist, turns, rawContext: (req.body || {}).context, shown: shownS, cartCtx, user: req.user, loc: flLoc });
-      if (so && (!out || out.permission === 'needed' || so._intent !== 'clarify' || /hotel peru|veg entha|dish peru|entha mandi/.test(norm(so.reply || '')))) { out = so; flStruct = true; flLayer = 'structured:' + (so._intent || ''); }
+      if (so && !flFamilyGuard && (!out || out.permission === 'needed' || so._intent !== 'clarify' || /hotel peru|veg entha|dish peru|entha mandi/.test(norm(so.reply || '')))) { out = so; flStruct = true; flLayer = 'structured:' + (so._intent || ''); }
     } catch (e) { console.error('[floopi] structured:', e.message); if (/provider (401|403)/.test(String(e.message))) aiDead = true; }
   }
   if (!out && !gated && !flModelFirst) {
@@ -19446,11 +19454,6 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try { const sc = (await everythingIntent(s, q, req.user)) || (gated ? null : await scheduleIntent(s, q, req.user, turns));
       if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] schedule-first:', e.message); }
-  }
-  if (!out && !gated) {
-    try { const fg = flFamilyGroupIntent(s, q, qRaw, hist, turns);
-      if (fg) out = Object.assign(fg, { brain: 'deterministic' }); }
-    catch (e) { console.error('[floopi] family group:', e.message); }
   }
   if (!out && !gated && !flModelFirst) {
     try { const pb = flPeopleBudgetIntent(s, q, qRaw, flExplicitCartIntent(qRaw, q, turns));
