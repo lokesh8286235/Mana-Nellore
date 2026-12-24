@@ -19426,7 +19426,7 @@ function flV72Intent(s, ctx) {
     for (const l of lines) if (!seen.has(l.d.id)) { seen.add(l.d.id); cards.push(dishCard(s, l.d, ctx.loc)); }
     return cards;
   };
-  const NUMW = { oka:1, okati:1, okkati:1, one:1, rendu:2, two:2, moodu:3, three:3,
+  const NUMW = { oka:1, okati:1, okkati:1, okate:1, okkate:1, one:1, rendu:2, two:2, moodu:3, three:3,
     nalugu:4, naalugu:4, four:4, aidu:5, five:5, aaru:6, six:6, edu:7, seven:7,
     enimidi:8, eight:8, tommidi:9, nine:9, padi:10, ten:10, iddaru:2, iddhariki:2,
     mugguru:3, mugguriki:3, naluguru:4, naluguriki:4, aiduguru:5, aaruguru:6,
@@ -19764,7 +19764,8 @@ function flV72Intent(s, ctx) {
   const ambiguous = /^(add\s+)?(adi|ade|ide|that one|this one|that place|that restaurant|aa restaurant|aa hotel|ee dish|ee restaurant)\b/.test(cur) ||
     /\b(that place|aa restaurant|aa biryani hotel|hotel preference)\b/.test(cur) ||
     /\bee dish available\b/.test(cur);
-  if (ambiguous && /\b(vaddu|kaadhu)\b/.test(cur) && /\b(vere|other|inkoti|similar)\b/.test(cur)) {
+  if (ambiguous && /\b(hotel|restaurant|place)\b/.test(cur) &&
+      /\b(vaddu|kaadhu|close|moosesaru)\b/.test(cur) && /\b(vere|other|inkoti|similar|open)\b/.test(cur)) {
     const fam = familyIn(cur) || 'biryani';
     return optionsReply(specFor({ query: fam, search_terms: fam.split(' ') }), 1,
       T('Sare, aa hotel vaddu ani note chesanu. Vere open kitchens lo options idigo, guess chesi ade hotel ani cheppanu.',
@@ -19772,6 +19773,7 @@ function flV72Intent(s, ctx) {
       'availability_alternatives');
   }
   if (ambiguous && !shown.length && !pending.length && !cartLines.length &&
+      !/^ade\s+(rendu|moodu|okati|two|three)\b/.test(cur) &&
       !/\b(challaga|cold|drink)\b/.test(cur)) {
     const kitchenAsk = /\b(restaurant|hotel|place)\b/.test(cur);
     return out([kitchenAsk
@@ -19939,17 +19941,19 @@ function flV72Intent(s, ctx) {
         diet: dietIn(seg) || (/\b(maamsam|mamsam)\s+(vaddu|kaadhu|leni)\b/.test(seg) ? 'veg' : ex.includes('chicken') ? 'veg' : /\bchicken\b/.test(seg) && !ex.includes('chicken') ? 'chicken'
           : /\begg\b/.test(seg) && !ex.includes('egg') ? 'egg' : prev.diet),
         exclusions: [...new Set((prev.exclusions || []).concat(ex))],
-        spicy: /\b(mild|spicy vaddu|kaaram vaddu|kaaram takkuva)\b/.test(seg) ? 'mild'
+        spicy: /\b(mild|spicy vaddu|kaaram vaddu|kaaram takkuva|cannot eat spicy|can not eat spicy|no spicy|spicy assalu vaddu)\b/.test(seg) ? 'mild'
           : /\b(spicy|kaaram ekkuva)\b/.test(seg) ? 'spicy' : prev.spicy,
         query: fam || prev.query || '',
-        temperature: /\btea|coffee\b/.test(seg) ? 'hot' : prev.temperature }));
+        temperature: /\b(challaga|cold|challani)\b/.test(seg) ? 'cold'
+          : /\btea|coffee\b/.test(seg) ? 'hot' : prev.temperature }));
     });
   };
   allUser.forEach(scanActors);
   const curActors = ACTORS.filter(([, re]) => re.test(cur)).map(([l]) => l);
   const actorFollow = actorState.size >= 2 &&
     (curActors.length || /\b(options chupinchu|options|total|final total|avunu|ok)\b/.test(cur));
-  if (actorFollow && !/\b(pillalaki|kids).*(spicy|kaaram).*(amma vaddu|parledhu)\b/.test(cur)) {
+  if (actorFollow && !(/\b(pillalaki|kids)\b/.test(cur) && /\b(spicy|kaaram)\b/.test(cur) &&
+      /\b(amma vaddu|parledhu|vaddu annadi)\b/.test(cur))) {
     const cartKitchen = cartLines.length ? cartLines[0].d.restaurant_id : null;
     const lines = []; const notes = [];
     const actorPools = [];
@@ -19959,11 +19963,15 @@ function flV72Intent(s, ctx) {
       const spec = { query: a.query || '', search_terms: defQ.split(' '),
         diet: a.diet || 'any', exclusions: a.exclusions || [],
         spicy: a.spicy || 'any', temperature: a.temperature || 'any',
-        meal: a.temperature === 'hot' ? 'drink' : 'any' };
+        meal: (a.temperature === 'hot' || a.temperature === 'cold') ? 'drink' : 'any' };
       let pool = pick(spec, { cheapest: !!budgetPaise, main: a.temperature !== 'hot' });
       if (a.spicy === 'mild') pool = pool.filter((d) =>
         !/\b(spicy|schezwan|karam|kaaram|chilli|mirchi)\b/.test(norm(d.name)));
       if (a.diet === 'veg') pool = pool.filter((d) => d.veg);
+      if (a.spicy === 'spicy') {
+        const sp = pool.filter((d) => /\b(spicy|schezwan|karam|kaaram|chilli|mirchi|fry piece)\b/.test(norm(d.name)));
+        if (sp.length) pool = sp;
+      }
       if (a.query) {
         const exact = pool.filter((d) => a.query.split(' ').every((w) => norm(d.name).split(' ').includes(w)));
         if (exact.length) pool = exact;
@@ -20174,7 +20182,7 @@ function flV72Intent(s, ctx) {
     (/\bveg\s+kaadhu\b/.test(cur) && /\begg|guddu\b/.test(cur));
   if ((curEx.length || eggWant) && /\b(vaddu|kaadhu|no|without|leni|lekunda|egg|guddu)\b/.test(cur) &&
       (curEx.some((e) => ['chicken','mutton','fish','prawn','onion','garlic','paneer','egg'].includes(e)) || eggWant) &&
-      !explicitAdd && !/\b(amma|nanna|kids|pillalu)\b/.test(cur) &&
+      !explicitAdd && !/\b(amma|nanna|kids|pillalu|okkariki|migatha|vallaki)\b/.test(cur) &&
       !/\b(cold drink|cool drink|challaga tagedi)\b/.test(cur)) {
     const qty = people || 1;
     const spec = specFor({ exclusions: [...new Set(exclusionsIn(allUser.join(' ')).concat(curEx))],
@@ -20195,7 +20203,8 @@ function flV72Intent(s, ctx) {
 
   /* Drink temperature never inverts. */
   if (/\b(cold drink|cool drink|challaga tagedi|challaga tagedaniki|vedi kaani tagedi)\b/.test(cur) && !explicitAdd &&
-      !/\b(cold drink kaadhu|cool drink kaadhu|hot soup|hot drink kavali)\b/.test(cur)) {
+      !/\b(cold drink kaadhu|cool drink kaadhu|hot soup|hot drink kavali)\b/.test(cur) &&
+      !/\b(biryani|snacks|amma|nanna|pillalu|kids|mandi|total|lekka)\b/.test(cur)) {
     return optionsReply({ query: 'cold drink', search_terms: ['lassi', 'juice', 'cool drink'],
       diet: 'any', temperature: 'cold', meal: 'drink', exclusions: ['hot drink'] }, 1,
       T('Sare, cold drink eh chupisthunna, hot drink chupinchaledu.',
