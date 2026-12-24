@@ -3689,12 +3689,13 @@ function flFamilyGroupIntent(s, q, original, hist, turns) {
     if (roles.length >= 2) people = roles.length + (/\b(nenu|myself)\b/.test(all) ? 1 : 0);
   }
   if (people && (people < 1 || people > 200)) people = null;
+  const commaM = raw.match(/(\d{1,3}(?:,\d{3})+)\s*(?:lopu|budget|rupees|rupayalu)?/);
   const thousandM = all.match(/\b(rendu|moodu|nalugu|naalugu|aidu|two|three|four|five)?\s*(?:thousand|veyyi|veyi|velu|vela|velaki)\b/);
   const capM = all.match(/\b(?:budget|under|within|lopu)\D{0,12}(\d{3,6})\b/) ||
     all.match(/₹\s*(\d{3,6})\b/) ||
     all.match(/\b(\d{3,6})\s*(?:budget|lopu|rupees|rupayalu|rupayalaki|ki|ku)\b/);
   const bareM = !capM && !thousandM && all.match(/\b(\d{3,6})\b/);
-  let budget = capM ? Number(capM[1])
+  let budget = commaM ? Number(commaM[1].replace(/,/g, '')) : capM ? Number(capM[1])
     : thousandM ? ((numWord[String(thousandM[1] || '').toLowerCase()] || 1) * 1000)
     : (bareM ? Number(bareM[1]) : null);
   if (budget && budget < 100) budget = null;
@@ -19666,7 +19667,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   if (out.reply) out.reply = String(out.reply).replace(/\*\*/g, '').replace(/^\s*[-•]\s+/gm, '').replace(/\n{3,}/g, '\n\n').trim();
   if (!flLang) { try { await flEnsureEnglish(out); } catch (e) { /* her words stand */ } }
   /* matcher removal: self-learning word rules disabled */
-  if (flLang && flTranslated && !flStruct) {
+  if (flLang && flTranslated && !flStruct && !flFamilyGuard) {
     try { await flTranslateOut(out, flLang); } catch (e) { /* fallback below */ }
   }
   if (flLang && !flStruct) { flTanglishFallback(out); flNelloreWords(out); }
@@ -19674,7 +19675,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   if(!flStruct) flSlotGuard(s, out, hist, qRaw);
   flSuggestGuard(out, q, qRaw); // proactive chips on every answer
   if (!flStruct) flNameGuard(out, req.user && req.user.name); // login name, not friend
-  if(!flModelFirst && !flStruct) flOrganizeReply(out); else out.reply=String(out.reply||'').replace(/\*\*/g,'').trim();
+  if(!flModelFirst && !flStruct && !flFamilyGuard) flOrganizeReply(out); else out.reply=String(out.reply||'').replace(/\*\*/g,'').trim();
   try { if (!flStruct) flFinalValidator(s, out, qRaw, q, cartCtx, flLang); } catch (e) { console.error('[floopi] final validator:', e.message); }
   try {
     if (out && out.reply) {
