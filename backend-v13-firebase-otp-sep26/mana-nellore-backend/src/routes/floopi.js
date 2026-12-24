@@ -13529,9 +13529,9 @@ function flStructExecute(s, it, ctx) {
   const friend = (it._apology ? (tang ? 'Sorry bro, naa tappu. ' : 'Sorry, my mistake. ') : '') +
     (it._friend_exact && friendOk ? friendRaw.replace(/[—–-]/g, ' ').trim().slice(0, 160) : '') +
     (!it._friend_exact && it.mood === 'sad' && tang ? 'Mood off ayithe parledhu bro, nenu unna kada.' :
-     it.mood === 'hungry' && tang && it._empathy ? 'Aakali ga unda bro, ventane chupistha.' :
-     it.mood === 'sleepy' && tang && it._empathy ? 'Nidra vastunda bro, light ga chupistha.' :
-     it.mood === 'angry' && tang ? 'Sorry bro, kopam ardham avuthundi.' : '') +
+     !it._friend_exact && it.mood === 'hungry' && tang && it._empathy ? 'Aakali ga unda bro, ventane chupistha.' :
+     !it._friend_exact && it.mood === 'sleepy' && tang && it._empathy ? 'Nidra vastunda bro, light ga chupistha.' :
+     !it._friend_exact && it.mood === 'angry' && tang ? 'Sorry bro, kopam ardham avuthundi.' : '') +
     (friendOk && !it._friend_exact && !(it.mood && it.mood !== 'none' && tang) ? ' ' + friendRaw.replace(/[—–-]/g, ' ').replace(/^\s*(Test|Priya)[,!. ]+/i, '').replace(/,\s*(Test|Priya)(?=[!.?]|$)/gi, '').trim().slice(0, 160) : '');
   const askAdd = tang ? 'Cart lo add cheyyana?' : 'Shall I add it to your cart?';
   const notAdded = tang ? 'Inka emi add cheyyaledu.' : 'I have not added anything yet.';
@@ -13915,7 +13915,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v22b_accuracy_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v22c_accuracy_language', spec: 'final_v2.1' }; }
   return out;
 }
 
