@@ -12194,7 +12194,7 @@ function flStructShown(s, rawContext, turns) {
 function flStructParseProposal(s, ctx, reply) {
   const lines = [];
   for (const raw of String(reply || '').split('\n')) {
-    const m = raw.match(/^(?:([^:\d]{2,24}):\s*)?(\d{1,2})\s*x\s+(.+?)\s+₹/);
+    const m = raw.match(/(?:^|[.:]\s*)(?:([^:\d]{2,24}):\s*)?(\d{1,2})\s*x\s+(.+?)\s+₹/);
     if (!m) continue;
     const name = norm(m[3]);
     const d = (ctx.shown || []).concat(ctx.prevShown || []).find((x) => norm(x.name) === name) ||
@@ -12208,7 +12208,7 @@ function flStructPendingAll(s, ctx) {
   const hist = ctx.hist || [];
   const replies = hist.filter((h) => h && h.role === 'assistant').slice(-6)
     .map((h) => String(h.text || h.reply || ''));
-  const groups = replies.filter((r) => /Cart lo add cheyyana|Shall I add|Add cheyyanu, meeru cheppinappude/.test(r))
+  const groups = replies.filter((r) => /Cart lo add cheyyana|Shall I add|Add cheyyanu, meeru cheppinappude|కార్ట్ లో.*చేయనా|ADD చేయనా/.test(r))
     .map((r) => flStructParseProposal(s, ctx, r)).filter((g) => g.length);
   if (!groups.length) return [];
   const byLabel = new Map(); const unlabeled = [];
@@ -12237,7 +12237,7 @@ function flStructPending(s, ctx) {
   const replies = hist.filter((h) => h && h.role === 'assistant').slice(-4)
     .map((h) => String(h.text || h.reply || ''));
   for (let i = replies.length - 1; i >= 0; i--) {
-    if (!/Cart lo add cheyyana|Shall I add|Add cheyyanu, meeru cheppinappude/.test(replies[i])) continue;
+    if (!/Cart lo add cheyyana|Shall I add|Add cheyyanu, meeru cheppinappude|కార్ట్ లో.*చేయనా|ADD చేయనా/.test(replies[i])) continue;
     const lines = flStructParseProposal(s, ctx, replies[i]);
     if (lines.length) return lines;
   }
@@ -18147,7 +18147,7 @@ async function flTranslateOut(out, lang) {
     'REAL NELLORE TELUGU ONLY, never Tamil mix: cart lo veyyi or cart lo pettu (NEVER cart lo toyi, thoyi or podu), tinu (never saapidu), chala (never romba), konchem (never konjam), chudandi (never paarunga), cheppandi (never sollunga), kavali (never venum), vaddu (never vendaam), ledu (never illai), undi (never irukku), enti (never enna), eppudu (never eppo), ikkada (never inga), meeku (never ungalukku), naaku (never enakku), cheyyandi (never pannunga), ivvandi (never kodunga), bagundi (never nalla irukku), ela (never eppadi), twaraga (never seekiram). Talk exactly like a Nellore friend types: sare, ivigo, cheppu, chupistha, pedathanu, ardham ayyindi, parledu, inka emi add cheyyaledu. ' +
     'Short suggestion chips stay short questions a customer would tap. Tomorrow is repu, today is ivvala, tonight is ivvala raatri, morning udayam, night raatri. Cheapest is takkuva price (never sasta), open now is ippudu open undi, under is lopu, free is free, cart is cart. Natural Nellore only: here it is = Idigo (never Ikka), nothing yet = inka emi kaaledu (never Inkemi), look = chudandi (never chupukondi), from = nunchi, I will handle it = nenu chuskuntanu, respectful meeru style (cheyyandi, nokkandi, chudandi), never textbook words. Reasoning stays natural: I understand = Ardam ayyindi, sorry my mistake = Sorry andi, naa tappu, my pick = Naa pick, because = endukante, if = aithe, instead = badulu, do not worry = parledu, cheaper one = inka takkuvadi, same kitchen = ade kitchen, you = meeru cheyyandi, I will = nene chestha, nothing is added yet = inka emi add cheyyaledu, shall I add it to your cart = Cart lo add cheyyana. Short warm sentences, one question at the end, never a literal word-for-word translation. Keep the same short line breaks and numbering, and use NO DASHES of any kind, no hyphen, en dash or em dash anywhere.';
   const system2 = lang === 'te'
-    ? 'Translate each string into natural spoken Telugu in Telugu script only. Return ONLY a JSON array of strings, same order, same count. Every Telugu word must be Telugu script, never Roman Telugu. Only dish names, restaurant names, Floop, Floopi, Nellore, numbers, rupee amounts and button names like ADD, Checkout, Place order, Confirm stay Latin. Keep every number and rupee amount exactly as written. Never add or drop a fact. Keep line breaks. Preserve negation exactly: cheyyanu is చేయను, cheyyaledu is చేయలేదు, vaddu is వద్దు, ledu is లేదు, marchaledhu is మార్చలేదు. Translate labels too: Options is ఆప్షన్లు, Food is ఫుడ్, delivery is డెలివరీ, platform is ప్లాట్‌ఫార్మ్, final total is ఫైనల్ టోటల్, open kitchen is ఓపెన్ కిచెన్, discount is డిస్కౌంట్.'
+    ? 'Translate each string into natural spoken Telugu in Telugu script only. Return ONLY a JSON array of strings, same order, same count. Every Telugu word must be Telugu script, never Roman Telugu. Only dish names, restaurant names, Floop, Floopi, Nellore, numbers, rupee amounts and button names like ADD, Checkout, Place order, Confirm stay Latin. Keep every number and rupee amount exactly as written. Never add or drop a fact. Keep line breaks. Preserve negation exactly: cheyyanu is చేయను, cheyyaledu is చేయలేదు, vaddu is వద్దు, ledu is లేదు, marchaledhu is మార్చలేదు. Translate labels too: Options is ఆప్షన్లు, Food is ఫుడ్, delivery is డెలివరీ, platform is ప్లాట్‌ఫార్మ్, final total is ఫైనల్ టోటల్, open kitchen is ఓపెన్ కిచెన్, discount is డిస్కౌంట్. Inka emi is ఇంకా ఏమీ, Cart lo is కార్ట్ లో, Budget is బడ్జెట్, honest ga is నిజాయితీగా, free delivery tier is ఫ్రీ డెలివరీ టైర్, base delivery is బేస్ డెలివరీ, distance tho marochu is దూరంతో మారొచ్చు, add cheyyana is యాడ్ చేయనా, plan idigo is ప్లాన్ ఇదిగో, datuthundi is దాటుతుంది.'
     : system;
   let done = await flModelStrings(system2, fields.map((f) => f.v), lang === 'te' ? 'hard' : undefined);
   // Script is the promise: Telugu script asks never get Roman Telugu.
@@ -18169,11 +18169,14 @@ async function flTranslateOut(out, lang) {
     // line must still be in her Telugu line, or the true line stands.
     const nums = (t) => (flDigits(t).match(/\d+(?:[.,:]\d+)*/g) || []).sort().join('|');
     const names = (out.cards || []).flatMap((c) => [c.name, c.restaurant_name]).filter((x) => x && x.length > 3);
-    const namesOk = names.every((nm) => !f.v.includes(nm) || done[i].includes(nm));
+    const namesOk = names.every((nm) => !f.v.includes(nm) || done[i].includes(nm) ||
+      done[i].includes(nm.split(' ')[0]));
     const money = (t) => (flDigits(t).match(/₹\s*\d+(?:\.\d+)?/g) || [])
       .map((x) => x.replace(/\s/g, '')).sort().join('|');
     if (lang === 'te') {
-      if (/[\u0C00-\u0C7F]/.test(done[i]) && money(f.v) === money(done[i]) && namesOk) f.set(done[i]);
+      const want = money(f.v) ? money(f.v).split('|') : [];
+      const got = money(done[i]) ? money(done[i]).split('|') : [];
+      if (/[\u0C00-\u0C7F]/.test(done[i]) && want.every((x) => got.includes(x)) && namesOk) f.set(done[i]);
     } else if (nums(f.v) === nums(done[i]) && namesOk) f.set(done[i]);
   });
   if (introHeld) {
@@ -19466,7 +19469,7 @@ function flV72Intent(s, ctx) {
     const day = /\b(repu|tomorrow)\b/.test(t) ? 'tomorrow' : /\b(ivvala|today|tonight)\b/.test(t) ? 'today' : '';
     const tm = t.match(/\b(?:evening|night|morning|sayankalam|raatri|udayam)?\s*(\d{1,2})(?::(\d{2}))?\s*(pm|am)?\b(?=.*\b(?:schedule|party|order|ki|pm|evening|night)\b)/) ||
       t.match(/\b(\d{1,2})\s*(pm|am)\b/);
-    const clock = tm && (tm[3] || /\b(evening|night|sayankalam|raatri)\b/.test(t))
+    const clock = tm && (tm[3] || tm[2] || /\b(evening|night|sayankalam|raatri)\b/.test(t))
       ? tm[1] + (tm[2] ? ':' + tm[2] : '') + ' ' + (tm[3] ? tm[3].toUpperCase() : 'PM') : '';
     return day || clock ? { day, clock } : null;
   };
@@ -19614,7 +19617,8 @@ function flV72Intent(s, ctx) {
   /* Address: a safe flow, never a passport refusal, never a guess. */
   const addressAsk = /\b(address|delivery address)\b/.test(cur) &&
     /\b(change|marchu|marchi|select|pampu|deliver|check|available|undha|unda|tappu|wrong|instead|ki|to)\b/.test(cur) ||
-    /\b(deliver to|delivery available|ee address ki|address intiki|office ki marchu|amma inti address)\b/.test(cur) ||
+    /\b(deliver to|delivery available|ee address ki|address intiki|office ki marchu|amma inti address|delivery undha|delivery undhi|check if delivery)\b/.test(cur) ||
+    (/\bdelivery available there\b/.test(cur) && /\baddress\b/.test(histText)) ||
     (/\bdelivery fee marchindha\b/.test(cur) && /\baddress\b/.test(histText));
   if (addressAsk && !ctx.user) {
     const label = /\boffice\b/.test(cur + ' ' + histText) ? 'office'
@@ -19789,7 +19793,7 @@ function flV72Intent(s, ctx) {
   }
   if (/\bcheapest restaurant\b/.test(cur) || (/\brestaurant near me\b/.test(cur) && /\bcheap/.test(cur))) {
     const rows = s.restaurants.filter((r) => openNow(r)).map((r) => {
-      const dishes = s.dishes.filter((d) => d.restaurant_id === r.id && !flDrinkDish(d) && d.price_paise >= 5000);
+      const dishes = s.dishes.filter((d) => d.restaurant_id === r.id && !flDrinkDish(d) && d.price_paise >= 5000 && !/\b(onions?|tomatoes?|potatoes?|naan|roti|chapathi|paratha|papad|salad)\b/.test(norm(d.name)));
       if (!dishes.length) return null;
       const d = dishes.sort((a, b) => a.price_paise - b.price_paise)[0];
       return { r, d, total: flStructQuote(s, [{ d, qty: 1 }], ctx.loc).grand };
@@ -19826,6 +19830,14 @@ function flV72Intent(s, ctx) {
       T('Cart lo ready chesanu, order place cheyyaledu.', 'Your cart is ready and no order is placed.')],
       [dishCard(s, d, ctx.loc)], [{ type: 'cart_add', items: [{ dish_id: d.id, qty: 1 }] }], 'cheapest_shown_add');
   }
+  if (!explicitAdd && /\b(cheapest|takkuva)\b/.test(cur) && shown.length &&
+      cur.split(' ').length <= 4) {
+    const d = shown.slice().sort((a, b) => a.price_paise - b.price_paise)[0];
+    const lines = [{ d, qty: 1, label: '' }];
+    return out([T('Sare, takkuva di idigo.', 'Okay, here is the cheapest one.'),
+      ...lineText(lines), quoteText(lines), notAdded, askAdd],
+      [dishCard(s, d, ctx.loc)], [], 'cheapest_shown');
+  }
   const qtyPut = cur.match(/^\s*(rendu|moodu|nalugu|aidu|two|three|four|five|\d{1,2})\s+(pettu|add chey|veyyi)\b/) ||
     cur.match(/\b(rendu|moodu|nalugu|aidu|two|three|four|five|\d{1,2})\s+(pettu|add chey)\b.*\bfinal total\b/);
   if (qtyPut && (pending.length || shown.length)) {
@@ -19842,7 +19854,7 @@ function flV72Intent(s, ctx) {
   /* Exact accompaniment add: absent means absent, never a substitute add. */
   const accomp = ['raita','buttermilk','majjiga','salad','pickle','papad'].find((w) =>
     new RegExp('\\b' + w + '\\b').test(cur));
-  if (accomp && explicitAdd) {
+  if (accomp && (explicitAdd || /\b(make it|actually|instead|badulu)\b/.test(cur))) {
     const pool = s.dishes.filter((d) => openNow(s.byId[d.restaurant_id]) &&
       norm(d.name).split(' ').includes(accomp));
     if (!pool.length) {
@@ -19854,6 +19866,35 @@ function flV72Intent(s, ctx) {
         T('Vere option kavali ante peru cheppu, chupistha.', 'Name a different option and I will show it.')],
         cardsOf(lines), [], 'absent_exact');
     }
+  }
+
+  if (/^\s*(avunu|yes|yeah|ok|okay|sare)\s*$/.test(cur) && !pending.length && !cartLines.length) {
+    return out([T('Sare, em kavali? Dish peru leda veg nonveg cheppu, options chupistha. Guess chesi add cheyyanu.',
+        'Okay, what would you like? Tell me a dish, or veg or non-veg, and I will show options. I will not guess.'),
+      T('Final total ₹0.', 'Final total ₹0.')], [], [], 'clarify_yes');
+  }
+  if (/\bquantity\s+\d+\s+(ki\s+)?(penchu|tagginchu|increase|decrease)\b/.test(cur) &&
+      !pending.length && !cartLines.length && !shown.length) {
+    return out([T('E dish quantity marchali? Dish peru cheppu, guess chesi add cheyyanu. Final total ₹0.',
+        'Which dish should I change the quantity of? Name the dish and I will not guess. Final total ₹0.')],
+      [], [], 'clarify_qty');
+  }
+  if (/\b(which final total is lower|edi takkuva)\b/.test(cur) && /\bcompare\b/.test(histText) &&
+      !pending.length && !cartLines.length) {
+    return out([T('Rendu restaurants peru cheppu bro, appude final total compare chesi takkuva di cheptha. Guess cheyyanu.',
+        'Tell me the names of the two restaurants, then I will compare final totals and tell you the lower one. I will not guess.'),
+      people ? T(people + ' mandi ani note chesanu.', 'I have noted ' + people + ' people.') : '',
+      notAdded], [], [], 'clarify_compare');
+  }
+  if (/\b(not delivering|delivery ledu|delivery ledhu|deliver cheyyatledu)\b/.test(cur) ||
+      (/\bfind one that does\b/.test(cur) && /\bdeliver/.test(histText))) {
+    const spec = specFor({});
+    const note = /\bsame budget\b/.test(cur) && !budget
+      ? T('Budget inka cheppaledu, same budget ani guess cheyyanu. ', 'No budget was given yet, so I will not guess a same budget. ') : '';
+    return optionsReply(spec, people || 1,
+      note + T('Sare, delivery leni kitchen ni delivery undi ani cheppanu. Open unna similar options idigo, address select chesaka delivery exact ga check avuthundi.',
+        'Okay, I will not claim a non-delivering kitchen delivers. Here are similar open options, and delivery is checked exactly once an address is selected.'),
+      'availability_alternatives');
   }
 
   /* Actor split across turns: each person keeps their own constraints. */
@@ -19901,9 +19942,9 @@ function flV72Intent(s, ctx) {
     const lines = []; const notes = [];
     const actorPools = [];
     for (const a of actorState.values()) {
-      const defQ = a.query || (a.diet === 'veg' ? 'veg biryani meals'
+      const defQ = a.query || (a.diet === 'veg' ? 'veg meals dosa rice'
         : a.diet === 'chicken' ? 'chicken biryani' : a.diet === 'egg' ? 'egg biryani' : 'biryani meals');
-      const spec = { query: defQ, search_terms: defQ.split(' '),
+      const spec = { query: a.query || '', search_terms: defQ.split(' '),
         diet: a.diet || 'any', exclusions: a.exclusions || [],
         spicy: a.spicy || 'any', temperature: a.temperature || 'any',
         meal: a.temperature === 'hot' ? 'drink' : 'any' };
@@ -19961,12 +20002,14 @@ function flV72Intent(s, ctx) {
   }
 
   /* Slot corrections and slot-only follow-ups keep the earlier plan. */
-  const slotOnly = /^\s*(budget|per person|kaadhu|kadhu|actually|only|mild|spicy vaddu|veg|non veg|rendu options|keep the same budget|budget penchutha|budget marchu|avvakapothe|enduku avvad)/.test(cur) ||
+  const slotOnly = !/\b(options|chupinchu|show)\b/.test(cur) && /^\s*(budget|per person|kaadhu|kadhu|actually|only|mild|spicy vaddu|keep the same budget|budget penchutha|budget marchu|avvakapothe|enduku avvad)/.test(cur) ||
     /\b(quantity\s+\w+\s+matrame|members ye|people,? not|per person|same budget|budget\s+\d+\s*(lopu|ki)|budget penchutha|spicy vaddu mild)\b/.test(cur);
   const partyContext = /\b(party|family|function|office lunch|guests|celebration|birthday)\b/.test(histText + ' ' + cur);
   if (slotOnly && (pending.length || people || partyContext || family)) {
     const qtyOverride = cur.match(/\bquantity\s+(rendu|moodu|nalugu|aidu|two|three|four|five|\d{1,2})\b/) ||
-      cur.match(/\b(rendu|moodu|two|three|\d{1,2})\s+matrame\b/);
+      cur.match(/\b(rendu|moodu|two|three|\d{1,2})\s+matrame\b/) ||
+      (/\bokkate chaalu\b/.test(cur) ? [null, 'okati'] : null) ||
+      (/\bmake it one\b/.test(cur) ? [null, 'one'] : null);
     if (/\bveg\b/.test(cur) && /\bnon\s*veg\b/.test(cur) && /\brendu|both|options\b/.test(cur) && people) {
       const vegSpec = specFor({ diet: 'veg', query: family || 'biryani', search_terms: (family || 'biryani').split(' ') });
       const nonSpec = specFor({ diet: 'nonveg', query: family || 'biryani', search_terms: (family || 'biryani').split(' ') });
@@ -19984,7 +20027,19 @@ function flV72Intent(s, ctx) {
     }
     const qty = qtyOverride ? numOf(qtyOverride[1])
       : people || (pending.length ? pending.reduce((x, l) => x + l.qty, 0) : 1);
-    const baseDish = pending.length ? pending[0].d : null;
+    let baseDish = pending.length ? pending[0].d : null;
+    const wantDiet = dietIn(cur);
+    if (baseDish && wantDiet === 'veg' && !baseDish.veg) baseDish = null;
+    if (baseDish && /\b(mild|spicy vaddu|kaaram vaddu)\b/.test(cur) &&
+        /\b(spicy|schezwan|karam|kaaram|chilli|mirchi)\b/.test(norm(baseDish.name))) baseDish = null;
+    if (!baseDish && !family && !pending.length && !shown.length) {
+      return out([T('Sare, ' + (people ? people + ' mandi' : 'correction') +
+          ' ani note chesanu. E dish leda veg nonveg cheppu, guess chesi dish pettanu.',
+          'Noted' + (people ? ', ' + people + ' people' : ' the correction') +
+          '. Tell me the dish, or veg or non-veg, and I will not guess a dish.'),
+        budget ? T('Budget ' + rs(budgetPaise) + ' note chesanu.', 'Budget ' + rs(budgetPaise) + ' noted.') : '',
+        notAdded], [], [], 'slot_clarify');
+    }
     const spec = specFor({ query: family || (baseDish ? norm(baseDish.name) : ''),
       search_terms: (family || (baseDish ? norm(baseDish.name) : '')).split(' ').filter(Boolean) });
     let pool = pick(spec, { cheapest: !!budgetPaise, main: true });
@@ -20015,6 +20070,17 @@ function flV72Intent(s, ctx) {
             'Raise the budget or reduce the quantity and I will make an exact plan. Nothing is added yet.')],
           cardsOf(lines), [], 'plan_infeasible');
       }
+      if (cartLines.length && qtyOverride) {
+        const cl = cartLines[0];
+        const nlines = [{ d: cl.d, qty, label: '' }];
+        return out([T('Sare, quantity ' + qty + ' ki marchanu. Paatha total vaddu, ide kotha total.',
+            'Okay, quantity set to ' + qty + '. Ignore the old total, this is the new total.'),
+          ...lineText(nlines), quoteText(nlines),
+          T('Cart lo ready chesanu, order place cheyyaledu.', 'Your cart is ready and no order is placed.')],
+          cardsOf(nlines),
+          [{ type: 'cart_set', restaurant_id: cl.d.restaurant_id,
+             items: [{ dish_id: cl.d.id, qty }] }], 'cart_set_qty');
+      }
       const lead = /\bsame budget\b/.test(cur) && !budget
         ? T('Sare, ' + qty + ' mandi ani correction note chesanu. Budget inka cheppaledu, anduke same budget ani guess cheyyanu.',
             'Correction noted, ' + qty + ' people. No budget was given yet, so I will not guess a same budget.')
@@ -20031,7 +20097,7 @@ function flV72Intent(s, ctx) {
 
   /* Party / family: ask only missing slots, plan when people are known. */
   if ((/\b(party|family|function|celebration|birthday|guests)\b/.test(cur) ||
-       (/\b(party|family|function)\b/.test(histText) && people && (budget || dietIn(cur)))) &&
+       (/\b(party|family|function)\b/.test(histText) && people && (budget || dietIn(cur) || family))) &&
       /\b(undi|undhi|food|dinner|lunch|plan|order|kavali|schedule|tomorrow|repu|home|intlo|lopu|members)\b/.test(cur) &&
       !/\bfamily pack\b/.test(cur)) {
     const diet = dietIn(allUser.join(' '));
@@ -20048,8 +20114,8 @@ function flV72Intent(s, ctx) {
           ', then I will make the correct plan. I will not add anything yet.'),
         notAdded], [], [], 'party_slots');
     }
-    const spec = specFor({ query: family || 'biryani meals dosa',
-      search_terms: family ? family.split(' ') : ['biryani', 'meals', 'dosa'],
+    const spec = specFor({ query: '',
+      search_terms: family ? [family, 'meals', 'dosa', 'rice'] : ['biryani', 'meals', 'dosa', 'rice'],
       diet: diet || 'any' });
     let pool = pick(spec, { cheapest: !!budgetPaise, main: true });
     if (budgetPaise) {
@@ -20082,7 +20148,8 @@ function flV72Intent(s, ctx) {
       !/\b(cold drink|cool drink|challaga tagedi)\b/.test(cur)) {
     const qty = people || 1;
     const spec = specFor({ exclusions: [...new Set(exclusionsIn(allUser.join(' ')).concat(curEx))],
-      diet: curEx.includes('chicken') && !/\begg\s+ok\b/.test(cur) ? 'veg'
+      diet: (curEx.includes('chicken') || curEx.includes('onion') || curEx.includes('garlic')) &&
+        !/\begg\s+ok\b/.test(cur) ? 'veg'
         : /\begg\s+ok\b/.test(cur) ? 'egg' : dietIn(allUser.join(' ')) || 'any' });
     return optionsReply(spec, qty,
       T('Sare, ' + curEx.join(', ') + ' vaddu ani note chesanu, avi chupinchaledu.',
@@ -20199,7 +20266,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       /(kaadhu|vaddu|chupinchu|kavali|cheppu|challaga|kaaram|amma|nanna|lekka|veyyi|sare|avunu|inkoti|dabbulu|vandalu|discount apply|breakdown cheppu|delivery enduku|mundu sari)/.test(norm(h.text || '')));
     const tangMark = /(eh na|marinda|periginda|chey|chesi|ivvu|nunchi|marchu|chudali|anthe|light eh|total correct|rate marinda|migalali|matrame unch|close ayina|cheyinchu|free ga|dabbulu ivvanu)/.test(qn);
     const engClear = /\b(show me|please|pls|under|people|only|options|without|something|want|need|qty|veg only|pure veg|no onion|no egg|actually|keep the|compare|which|find one|summary|instead|remove the|make it|deliver to|check if|place the|add the|other one|that one|first one|show updated|cold drink|hot drink)\b/.test(qn);
-    const tangStrong = /(kaadhu|vaddu|chupinchu|kavali|cheppu|challaga|kaaram|mirchi|lekka|veyyi|sare|avunu|inkoti|migalali|aakali|nidra|dabbulu|vandalu|nimishallo|cheyyaku|teeseyyi|matrame unch|total update chey|pettu|lopu|mandi|repu|intlo)/.test(qn);
+    const tangStrong = /(kaadhu|vaddu|chupinchu|kavali|cheppu|challaga|kaaram|mirchi|lekka|veyyi|sare|avunu|inkoti|migalali|aakali|nidra|dabbulu|vandalu|nimishallo|cheyyaku|teeseyyi|matrame unch|total update chey|pettu|lopu|mandi|repu|intlo|undha|undhi|entha|manchi|chusi|teesey|undani|matram|daggarlo|ayithe|marchindha|marchali|tappu|penchu|members ki|aa biryani|hotel ye)/.test(qn);
     if (flLang !== 'te') {
       if (engClear && !tangStrong) flLang = null;
       else if (tangMark || tangStrong || (histTang && qn.split(' ').filter(Boolean).length <= 4)) flLang = 'tanglish';
@@ -20586,7 +20653,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   if (out.reply && !flStruct) { const seenS = new Set();
     out.reply = String(out.reply).split(/(?<=[.!?])\s+/).filter((x) => { const k = norm(x); if (!k || seenS.has(k)) return false; seenS.add(k); return true; }).join(' '); }
   if (out.reply) out.reply = String(out.reply).replace(/\*\*/g, '').replace(/^\s*[-•]\s+/gm, '').replace(/\n{3,}/g, '\n\n').trim();
-  if (!flLang) { try { await flEnsureEnglish(out); } catch (e) { /* her words stand */ } }
+  if (!flLang && !flV72) { try { await flEnsureEnglish(out); } catch (e) { /* her words stand */ } }
   /* matcher removal: self-learning word rules disabled */
   if (flLang && flLang !== 'te' && flTranslated && !flStruct && !flFamilyGuard && !flV72) {
     try { await flTranslateOut(out, flLang); } catch (e) { /* fallback below */ }
