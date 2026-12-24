@@ -12007,7 +12007,7 @@ function flStructShown(s, rawContext, turns) {
     let bestList = [];
     for (let i = Math.max(0, rawContext.length - 3); i < rawContext.length; i++) {
       const list = fromList((rawContext[i] || {}).cards || (rawContext[i] || {}).dishes);
-      if (list.length >= bestList.length) bestList = list;
+      if (list.length > bestList.length) bestList = list;
     }
     if (bestList.length) return bestList.slice(0, 10);
   }
@@ -13094,6 +13094,13 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.actors = labPend.map((l) => ({ label: l.label, count: l.qty || 1, diet: 'any',
           query: l.d.name, search_terms: [], spicy: 'any', temperature: 'any', exclusions: [] }));
       }
+
+      // hungry/mood show is light mild mains, never cheapest bare side
+      if (j.mood === 'hungry' && (j.items || []).length && !j.budget_rupees &&
+          !/cheap|takkuva|jebu/.test(msg)) {
+        j.cheapest = false;
+        for (const sp of j.items) if (!sp.query) { sp.light = true; if (sp.spicy === 'any') sp.spicy = 'mild'; }
+      }
     // language: social Tanglish words are Tanglish (language slot only)
       if (/ela unnav|bagunnava|tinnava|tinledhu|tinaledu|aakali|lecha|potta|khaali|kallu tirug|thala tirug|bore kott|intlo chesinattu/.test(msg))
         j.reply_language = 'tanglish';
@@ -13214,12 +13221,12 @@ function flStructRetrieve(s, spec, opts) {
   if (/light|baruvu leni/.test(norm(spec.query || ''))) spec = Object.assign({}, spec, { light: true });
   const scored = pool.map((d) => {
     const name = norm(d.name), cat = norm(d.category || ''), desc = norm(d.description || '');
-    let sc = 0;
+    let sc = 0; let termMatch = 0;
     for (const w of terms) {
       const sing = w.replace(/s$/, '');
-      if (name.split(' ').some((x) => x === w || x === sing || (w.length >= 4 && x.startsWith(sing)))) sc += 10;
-      else if (cat.includes(w)) sc += 5;
-      else if (desc.includes(w)) sc += 2;
+      if (name.split(' ').some((x) => x === w || x === sing || (w.length >= 4 && x.startsWith(sing)))) { sc += 10; termMatch += 10; }
+      else if (cat.includes(w)) { sc += 5; termMatch += 5; }
+      else if (desc.includes(w)) { sc += 2; termMatch += 2; }
     }
     if (spec.spicy === 'spicy' && flSpicyDish(d)) sc += 8;
     if (spec.light && /idli|soup|dosa|upma|pongal|khichdi|curd rice|buttermilk/.test(name)) sc += 6;
@@ -13237,7 +13244,7 @@ function flStructRetrieve(s, spec, opts) {
       if (flDrinkDish(d) || /water bottle/.test(name)) sc -= 10;
       if (/^(plain rice|rice|roti|chapathi)$/.test(name)) sc -= 6;
     }
-    const termSc = sc; sc += Math.min(0.9, (d.ordered_count || 0) / 100); return { d, sc, termSc, exact: norm(spec.query || '') && name === norm(spec.query) ? 1 : 0 };
+    const termSc = terms.length ? termMatch : sc; sc += Math.min(0.9, (d.ordered_count || 0) / 100); return { d, sc, termSc, exact: norm(spec.query || '') && name === norm(spec.query) ? 1 : 0 };
   }).filter((x) => !terms.length || x.termSc > 0);
   scored.sort((a, b) => (b.exact - a.exact) || ((opts.cheapest || spec.light)
     ? (a.d.price_paise - b.d.price_paise || b.sc - a.sc)
@@ -13614,7 +13621,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21w_exact_name', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21x_term_match', spec: 'final_v2.1' }; }
   return out;
 }
 
