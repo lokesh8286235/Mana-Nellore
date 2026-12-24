@@ -20477,14 +20477,14 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
      unknown means ask first, never plan one portion (Lokesh phone). */
   let flAgentUsed = false;
   if (!out && flAgent && !gated && (!realUser || allowed)) {
-    let a = null;
+    let a = null; let agentFirstError = null;
     aiDayNow().questions++; aiDayNow().hardQuestions++;
     const models = process.env.FLOOPI_MODEL ? [process.env.FLOOPI_MODEL]
       : provider() === 'groq' ? [modelFor('groq', 'hard'), modelFor('groq', 'easy')] : [modelFor(provider(), 'hard')];
     for (const model of models) {
-      try { a = await aiChat(s, qRaw, req.user, hist, cartCtx, model, turns, qRaw, flLoc, true); lastAi = 'ok'; break; }
+      try { a = await aiChat(s, qRaw, req.user, hist, cartCtx, model, turns, qRaw, flLoc, true); if (a) { a._agent_model = model; a._agent_first_error = agentFirstError; } lastAi = 'ok'; break; }
       catch (e) {
-        lastAi = String(e.message || 'error').slice(0, 120);
+        lastAi = String(e.message || 'error').slice(0, 120); if (!agentFirstError) agentFirstError = model + ': ' + lastAi;
         console.error('[floopi] agent:', model, lastAi);
         if (/provider (401|403)/.test(lastAi)) { aiDead = true; break; }
       }
@@ -20870,9 +20870,9 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   flAttachChoices(out, qRaw, hist);
   if (flLang) out.language = flLang;
   out.reaction = flReaction(qRaw, out, hist);
-  out.meta = { layer: flLayer==='model-first' ? (out.brain||flLayer) : flLayer, agent: !!flAgentUsed, agent_tool_calls: out._agent_tools || 0, agent_tokens: out._agent_tokens || null, structured: !!flStruct, intent: out._intent || null, confidence: out._confidence != null ? out._confidence : null, struct_model: out._struct_model || null, struct_tokens: out._struct_tokens || null, struct_items: out._struct_items || null, struct_actors: out._struct_actors || null, struct_safety: out._struct_safety || null, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, provider_note: String(lastAi||'').slice(0,80), reply_language: flLang === 'te' ? 'telugu_script' : flLang ? 'tanglish' : 'english' };
+  out.meta = { layer: flLayer==='model-first' ? (out.brain||flLayer) : flLayer, agent: !!flAgentUsed, agent_tool_calls: out._agent_tools || 0, agent_tokens: out._agent_tokens || null, agent_model: out._agent_model || null, agent_first_error: out._agent_first_error || null, structured: !!flStruct, intent: out._intent || null, confidence: out._confidence != null ? out._confidence : null, struct_model: out._struct_model || null, struct_tokens: out._struct_tokens || null, struct_items: out._struct_items || null, struct_actors: out._struct_actors || null, struct_safety: out._struct_safety || null, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, provider_note: String(lastAi||'').slice(0,80), reply_language: flLang === 'te' ? 'telugu_script' : flLang ? 'tanglish' : 'english' };
   console.log('[floopi-meta]', JSON.stringify(out.meta));
-  delete out._v72; delete out.toolCalls; delete out._agent_tools; delete out._agent_tokens; delete out._intent; delete out._confidence; delete out._struct_model; delete out._struct_tokens; delete out._missing;
+  delete out._v72; delete out.toolCalls; delete out._agent_tools; delete out._agent_tokens; delete out._agent_model; delete out._agent_first_error; delete out._intent; delete out._confidence; delete out._struct_model; delete out._struct_tokens; delete out._missing;
   await flSaveTurn(req.user, qRaw, out);
   res.json(Object.assign({ ok: true, snapshot: { kitchens: s.restaurants.length, dishes: s.dishes.length, at: new Date(s.at).toISOString() } }, out));
 }));
