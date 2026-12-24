@@ -12890,6 +12890,32 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       let tot = j.actors.reduce((x, a) => x + (a.count || 1), 0);
       if (tot > j.people && j.actors.length === 1) j.actors[0].count = j.people;
     }
+
+    // v21s general actor validator: stated diet counts win, sum must equal people
+    if ((j.people || 0) >= 2 && (j.actors || []).length >= 2) {
+      const dietCount = (word) => {
+        const m = msg.match(new RegExp('(' + NUMRE + ')\\s+(?:mandi\\s+)?' + word + '\\b'));
+        return m ? numOf(m[1]) : null;
+      };
+      for (const a of j.actors) {
+        const c = dietCount(a.diet === 'veg' ? 'veg' : a.diet === 'egg' ? 'egg' : a.diet === 'chicken' ? 'chicken' : 'zzz');
+        if (c) a.count = c;
+      }
+      const diet = j.actors.filter((a) => (a.diet || 'any') !== 'any');
+      const dietSum = diet.reduce((x, a) => x + (a.count || 1), 0);
+      if (diet.length && dietSum === j.people) j.actors = diet;
+      else if (diet.length && dietSum > j.people) {
+        j.actors = diet;
+        let over = dietSum - j.people;
+        for (const a of [...j.actors].sort((x, y) => (y.count || 1) - (x.count || 1))) {
+          const cut = Math.min(over, Math.max(0, (a.count || 1) - 1));
+          a.count -= cut; over -= cut; if (!over) break;
+        }
+      } else if (diet.length && dietSum < j.people && j.actors.length > diet.length) {
+        const generic = j.actors.find((a) => (a.diet || 'any') === 'any');
+        if (generic) generic.count = j.people - dietSum;
+      }
+    }
     if ((j.actors || []).length > 1) j.wants_final_total = true;
     for (const a of (j.actors || [])) {
       const lab = norm(a.label || '');
@@ -13399,7 +13425,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21r_validators', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21s_actor_validator', spec: 'final_v2.1' }; }
   return out;
 }
 
