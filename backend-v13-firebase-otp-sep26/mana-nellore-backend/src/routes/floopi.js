@@ -12418,7 +12418,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       j.action = 'history'; j.items = []; j.actors = []; j.explicit_cart_permission = false;
       j.reply_language = 'tanglish';
     }
-    if (/rendu kaadhu okate/.test(msg) && !(ctx.pending || []).length) {
+    if (/rendu kaadhu okate/.test(msg) && !/quantity tagginchu/.test(msg) && !(ctx.pending || []).length) {
       j.action = 'clarify'; j.items = []; j.actors = []; j.explicit_cart_permission = false;
       j.clarify_question = 'Dish peru cheppu bro, okate chupistha. Invent cheyyanu.';
     }
@@ -12442,7 +12442,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     }
     const peopleWord = /mugguru/.test(msg) ? 3 : /iddaru|iddariki/.test(msg) ? 2 :
       /naluguru/.test(msg) ? 4 : /aidu mandi/.test(msg) ? 5 : 0;
-    if (peopleWord && (j.budget_rupees || /budget/.test(msg))) {
+    if (peopleWord && !/pillalu/.test(msg) && (j.budget_rupees || /budget/.test(msg))) {
       j.people = peopleWord;
       if ((j.items || []).length === 1 && !(j.actors || []).length) j.items[0].qty = peopleWord;
       j.wants_final_total = true;
@@ -13036,7 +13036,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21o_langdetect', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21p_qty_people', spec: 'final_v2.1' }; }
   return out;
 }
 
