@@ -12582,9 +12582,9 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     if ((j.actors || []).length >= 2 && ['clarify','friend'].includes(j.action)) j.action = 'plan';
 
     // ---- v21q number roles, clock, budget, context guards ----
-    const NUMW = { okati:1, okate:1, okkati:1, oka:1, rendu:2, moodu:3, nalugu:4, naalugu:4, aidu:5, aaru:6, edu:7, enimidi:8, tommidi:9, padi:10, padakondu:11, pannendu:12, padamoodu:13, padnalugu:14, padihenu:15, padaharu:16, padihedu:17, paddenimidi:18, pandommidi:19, iruvai:20, muppai:30, nalabhai:40, yabhai:50, aravai:60, debbai:70, enabhai:80, tombhai:90, vanda:100 };
+    const NUMW = { okati:1, okate:1, okkati:1, oka:1, okadu:1, okariki:1, rendu:2, iddaru:2, moodu:3, mugguru:3, nalugu:4, naalugu:4, naluguru:4, aidu:5, aiduguru:5, aaru:6, aaruguru:6, edu:7, eduguru:7, enimidi:8, enimiduguru:8, tommidi:9, padi:10, padimandi:10, padakondu:11, pannendu:12, padamoodu:13, padnalugu:14, padihenu:15, padaharu:16, padihedu:17, paddenimidi:18, pandommidi:19, iruvai:20, muppai:30, nalabhai:40, yabhai:50, aravai:60, debbai:70, enabhai:80, tombhai:90, vanda:100 };
     const numOf = (w) => NUMW[w] || (parseInt(w, 10) || 0);
-    const NUMRE = '(iruvai aidu|iruvai|muppai|nalabhai|yabhai|padihenu|padakondu|pannendu|enimidi|tommidi|nalugu|naalugu|moodu|rendu|aidu|aaru|edu|padi|okati|\\d+)';
+    const NUMRE = '(iruvai aidu|iruvai|muppai|nalabhai|yabhai|padihenu|padakondu|pannendu|enimiduguru|enimidi|tommidi|naluguru|nalugu|naalugu|mugguru|moodu|iddaru|rendu|aiduguru|aidu|aaruguru|aaru|eduguru|edu|padi|okadu|okariki|okati|\\d+)';
     const histUser = (ctx.hist || []).filter((h) => h.role !== 'assistant').map((h) => norm(h.text || '')).join(' | ');
     // fast minutes: number before nimishalu/minutes, ara ganta = 30
     const fm = msg.match(new RegExp(NUMRE + '\\s*(nimisha\\w*|minutes|minute|min)\\b'));
@@ -13121,7 +13121,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       const tangWords = (msg.match(/\b(bro|amma|nanna|kavali|chupinchu|cheppu|vaddu|kaadhu|kaadu|undi|unda|entha|add cheyyaku|teeseyyi|rendu|moodu|okate|okkate|ade|avunu|sare|inkoti|inkokati|paina|kindha|challaga|kaaram|aakali|nidra|tinnava|ela unnav|tagginchu|penchu|unch|lopu|mandi|pillalu|dabbulu|takkuva|ekkuva|annanu|kada|enduku|malli|idi|adi|naaku|naku|meeru|nuvvu|nenu|cheyyi|chey|veyyi|ivvu|chupinchana|ardham|parledhu|bagundi|manasu|bore|hostel|intlo|potta|stomach full|nimishalu|gantalaki|udayam|sayamtram|rathri|repu|ippudu|taruvatha|mundu|vere|chota|hotel vaddu|same dish|total cheppu|lekka)\b/g) || []).length;
       const engWords = (msg.match(/\b(the|please|show|only|options|without|with|for|people|budget|total|delivery|included|veg|nonveg|egg|chicken|spicy|sweet|cold|hot|light|cheap|filling|home|style|under|rupees|want|need|add|remove|cancel|drink|keep|update|final|amount|offer|code|applied|tell|give|rice|roti|noodles|soup|menu|order|now|later|morning|evening|night|kids|parents|dinner|lunch|breakfast|snacks|friends|chill|comfort|mood|sleepy|hungry|tired|sick|angry|sad|happy|bored|hostel|food|stomach|full|tight|money|cut|missing|refund|status|help|support|address|change|hotel|same|dish|elsewhere|exclude|that|this|second|first|previous|last|again|more|less|quantity|reduce|increase|confirm|yes|no|not|never|always|everyone|nobody|anybody|somebody)\b/g) || []).length;
       if (tangWords >= 2 && tangWords >= engWords) j.reply_language = 'tanglish';
-      else if (engWords >= 3 && tangWords === 0) j.reply_language = 'english';
+      else if (engWords >= 3 && engWords > tangWords * 2) j.reply_language = 'english';
       // no-add scope
       if (/add cheyyaku|add cheyaku|add vaddu|veyyaku|veyaku|cart lo veyyaku|order cheyyaku|order cheyaku|show only|menu matrame|chupinchu matrame|ippudu vaddu|ippudu kaadhu|do not add|dont add|don't add|no add/.test(msg)) {
         j._no_add = true; j.explicit_cart_permission = false; j.consent_to_pending = false;
@@ -13146,7 +13146,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       }
       // fees with budget+people is a plan, never fees alone
       if (j.action === 'fees' && (j.people || 0) >= 2 && j.budget_rupees) {
-        j.action = 'plan'; j.cheapest = true; j.wants_final_total = true; j._no_add = true;
+        j.action = 'plan'; j.cheapest = false; j.wants_final_total = true; j._no_add = true;
         j.items = [{ query: 'biryani meals dosa', search_terms: ['biryani','meals','dosa'], qty: j.people, diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
         j.actors = [];
       }
@@ -13345,9 +13345,9 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       }
       // empathy contexts
       if (/tinnava|nidra|bore|late.*pillalu|pillalu.*aakali|hostel food/.test(msg)) j._empathy = true;
-      if (/tinnava/.test(msg)) j.friend_line = 'Nenu tinna bro, nuvvu tinakunda unnavu kada. Ventane chupistha.';
-      if (/nidra/.test(msg) && /aakali|tinakunda|light/.test(msg)) j.friend_line = 'Nidra vastunda bro, tinakunda padukoku. Light ga chupistha.';
-      if (/bore/.test(msg)) j.friend_line = 'Hostel food bore eh bro, intlo chesinattu chupistha.';
+      if (/tinnava/.test(msg)) { j.friend_line = 'Nenu tinna bro, nuvvu tinakunda unnavu kada. Ventane chupistha.'; j._friend_exact = true; }
+      if (/nidra/.test(msg) && /aakali|tinakunda|light/.test(msg)) { j.friend_line = 'Nidra vastunda bro, tinakunda padukoku. Light ga chupistha.'; j._friend_exact = true; }
+      if (/bore/.test(msg)) { j.friend_line = 'Hostel food bore eh bro, intlo chesinattu chupistha.'; j._friend_exact = true; }
     }
 
     if ((j.actors || []).length > 1) j.wants_final_total = true;
@@ -13527,11 +13527,12 @@ function flStructExecute(s, it, ctx) {
       !/^(sure|happy|great|of course|let|here|i |you |sorry,)/i.test(friendRaw))
       : !/\b(bro|amma|nanna|sare|parledhu|aakali|nenu|nuvvu|kavali|chupistha|ventane|cheppu|unda|undi)\b/i.test(friendRaw));
   const friend = (it._apology ? (tang ? 'Sorry bro, naa tappu. ' : 'Sorry, my mistake. ') : '') +
-    (it.mood === 'sad' && tang ? 'Mood off ayithe parledhu bro, nenu unna kada.' :
+    (it._friend_exact && friendOk ? friendRaw.replace(/[—–-]/g, ' ').trim().slice(0, 160) : '') +
+    (!it._friend_exact && it.mood === 'sad' && tang ? 'Mood off ayithe parledhu bro, nenu unna kada.' :
      it.mood === 'hungry' && tang && it._empathy ? 'Aakali ga unda bro, ventane chupistha.' :
      it.mood === 'sleepy' && tang && it._empathy ? 'Nidra vastunda bro, light ga chupistha.' :
      it.mood === 'angry' && tang ? 'Sorry bro, kopam ardham avuthundi.' : '') +
-    (friendOk && !(it.mood && it.mood !== 'none' && tang) ? ' ' + friendRaw.replace(/[—–-]/g, ' ').replace(/^\s*(Test|Priya)[,!. ]+/i, '').replace(/,\s*(Test|Priya)(?=[!.?]|$)/gi, '').trim().slice(0, 160) : '');
+    (friendOk && !it._friend_exact && !(it.mood && it.mood !== 'none' && tang) ? ' ' + friendRaw.replace(/[—–-]/g, ' ').replace(/^\s*(Test|Priya)[,!. ]+/i, '').replace(/,\s*(Test|Priya)(?=[!.?]|$)/gi, '').trim().slice(0, 160) : '');
   const askAdd = tang ? 'Cart lo add cheyyana?' : 'Shall I add it to your cart?';
   const notAdded = tang ? 'Inka emi add cheyyaledu.' : 'I have not added anything yet.';
   const shown = ctx.shown || [];
@@ -13780,7 +13781,11 @@ function flStructExecute(s, it, ctx) {
       const cand = [];
       let ok = true;
       specs.forEach((sp, i) => {
-        const d = perSpec[i].filter((x) => x.restaurant_id === rid).sort((a, b) => a.price_paise - b.price_paise)[0];
+        const candD = perSpec[i].filter((x) => x.restaurant_id === rid);
+        const d = (budgetPaise && specs.length === 1 && !it.cheapest)
+          ? candD.sort((a, b) => Math.abs(budgetPaise * 0.8 - flStructQuote(s, [{ d: a, qty: sp.qty }], ctx.loc).grand) -
+              Math.abs(budgetPaise * 0.8 - flStructQuote(s, [{ d: b, qty: sp.qty }], ctx.loc).grand))[0]
+          : candD.sort((a, b) => a.price_paise - b.price_paise)[0];
         if (!d) { ok = false; return; }
         cand.push({ d, qty: sp.qty, label: sp.label });
       });
@@ -13910,7 +13915,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v22_accuracy_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v22b_accuracy_language', spec: 'final_v2.1' }; }
   return out;
 }
 
