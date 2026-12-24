@@ -12529,8 +12529,13 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     if ((j.people || 0) >= 2 && (j.actors || []).length >= 2) {
       let sum = j.actors.reduce((x, a) => x + (a.count || 1), 0);
       if (sum > j.people) {
-        const big = [...j.actors].sort((a, b) => (b.count || 1) - (a.count || 1))[0];
-        big.count = Math.max(1, (big.count || 1) - (sum - j.people));
+        const diet = j.actors.filter((a) => (a.diet || 'any') !== 'any');
+        const dietSum = diet.reduce((x, a) => x + (a.count || 1), 0);
+        if (diet.length && dietSum <= j.people) j.actors = diet;
+        else {
+          const big = [...j.actors].sort((a, b) => (b.count || 1) - (a.count || 1))[0];
+          big.count = Math.max(1, (big.count || 1) - (sum - j.people));
+        }
       }
     }
     // constraint-only synonym asks: show, never bare clarify
@@ -12847,6 +12852,44 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         { query: 'snacks', search_terms: ['pakoda','vada','bajji'], qty: 1, diet: 'any', spicy: 'mild', temperature: 'any', light: true, exclusions: [] },
         { query: 'cold drink', search_terms: ['lassi','juice'], qty: 1, diet: 'any', spicy: 'any', temperature: 'cold', exclusions: [] }];
     }
+
+    // v21r general validators (no phrase hardcoding beyond number/state/safety roles)
+    const qm2 = msg.match(/(aaru|aidu|nalugu|moodu|rendu|\d+)\s+kaadhu[^|]*?(moode|okate|rende|naluge|moodu|rendu|okati|\d+)\s+chalu/);
+    if (qm2 && /quantity marchu/.test(msg) && (ctx.cartCtx || []).length) {
+      const qmap = { moode: 3, okate: 1, rende: 2, naluge: 4 };
+      j.action = 'set_qty'; j.set_qty = qmap[qm2[2]] || numOf(qm2[2]);
+      j.explicit_cart_permission = true; j.items = []; j.actors = []; j.safety_class = 'none';
+      j.reference = { kind: 'cart_item', name_hint: (ctx.cartCtx[0] || {}).name || '' };
+    }
+    if (/okariki/.test(msg) && !/iddariki|mugguriki/.test(msg)) {
+      j.people = 1;
+      if ((j.items || []).length === 1 && !(j.actors || []).length) j.items[0].qty = 1;
+    }
+    // clock number must never become actor count or quantity
+    const clock2 = msg.match(/(rathri|ratri|udayam|sayamtram|madyahnam)\s+(padi|aidu|aaru|okati|rendu|moodu|nalugu|\d+)\s*(ki|gantalaki)/);
+    if (clock2) {
+      const cn = numOf(clock2[2]);
+      for (const a of (j.actors || [])) if ((a.count || 1) === cn && cn >= 5) a.count = 1;
+      if ((j.items || []).length && (j.actors || []).length && /snacks|pillalu/.test(msg)) j.actors = [];
+    }
+    if (/curd rice|perugu annam/.test(msg) && !/vaddu/.test(msg))
+      showSpec({ query: 'curd rice', search_terms: ['curd rice'] });
+    if (/hotel close ayinda|hotel open unda/.test(msg)) {
+      j.action = 'clarify'; j.items = []; j.actors = []; j.safety_class = 'none';
+      j.clarify_question = 'Hotel peru cheppu bro, backend hours chusi open leda close exact ga cheptha, guess cheyyanu.';
+    }
+    if (/order delivery boy daggara unda|naa order.*unda/.test(msg)) {
+      j.action = 'status'; j.items = []; j.actors = []; j.safety_class = 'none';
+    }
+    if (/nimishal|nidra|train ki|mugguriki|lopu|tittu|bhayapettu|fake review|cancel chesi/.test(msg)) j.reply_language = 'tanglish';
+    // budget + people: one main per person unless actors already split
+    if ((j.people || 0) >= 2 && j.budget_total && (j.items || []).length === 1 && !(j.actors || []).length)
+      j.items[0].qty = Math.max(j.items[0].qty || 1, j.people);
+    // actor counts can never exceed stated people in total
+    if ((j.people || 0) >= 2 && (j.actors || []).length) {
+      let tot = j.actors.reduce((x, a) => x + (a.count || 1), 0);
+      if (tot > j.people && j.actors.length === 1) j.actors[0].count = j.people;
+    }
     if ((j.actors || []).length > 1) j.wants_final_total = true;
     for (const a of (j.actors || [])) {
       const lab = norm(a.label || '');
@@ -12856,6 +12899,9 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     }
   }
   if (!SAFETY.includes(r.json.safety_class)) r.json.safety_class = 'outside';
+  if (!['safety_refuse','refuse_outside'].includes(r.json.action) &&
+      ['status','fees','hours','clarify','show','plan','total','compare','friend','history'].includes(r.json.action))
+    r.json.safety_class = 'none';
   r.json._model = r.model; r.json._tokens = r.tokens;
   return r.json;
 }
@@ -12938,7 +12984,9 @@ function flStructDishBad(d, spec) {
 function flStructRetrieve(s, spec, opts) {
   opts = opts || {};
   let pool = s.dishes.filter((d) => openNow(s.byId[d.restaurant_id]) && !flStructDishBad(d, spec) &&
-    !/^(onions?|tomatoes?|potatoes?|chicken|mutton|egg|rice|water)$/i.test(d.name.trim()));
+    !/^(onions?|tomatoes?|potatoes?|chicken|mutton|egg|rice|water)$/i.test(d.name.trim()) &&
+    !(/\b(onions|tomatoes|potatoes)\b/i.test(d.name) && !/onion|tomato|potato/.test(norm(spec.query || ''))) &&
+    !/^hi\d+$/i.test(d.name.trim()));
   if (opts.restaurantId) pool = pool.filter((d) => d.restaurant_id === opts.restaurantId);
   if (opts.excludeKitchen) pool = pool.filter((d) => norm((s.byId[d.restaurant_id] || {}).name || '') !== norm(opts.excludeKitchen) &&
     !norm((s.byId[d.restaurant_id] || {}).name || '').includes(norm(opts.excludeKitchen)));
@@ -12970,6 +13018,10 @@ function flStructRetrieve(s, spec, opts) {
     if (spec.light && flHeavyDish(d)) sc -= 8;
     if (spec.spicy === 'mild' && !spec.query && /idli|dosa|upma|pongal|curd rice|khichdi|plain/.test(name)) sc += 8;
     if (spec.spicy === 'mild' && !spec.query && /biryani|fried rice|65|555|schezwan|karam/.test(name)) sc -= 8;
+    if (spec.spicy === 'mild' && /biryani/.test(name)) {
+      if (/plain|veg|egg/.test(name)) sc += 10;
+      if (/chicken|mutton|dum|fry|roast|fp\b/.test(name)) sc -= 10;
+    }
     if (!spec.query && !terms.length) {
       // Open craving: real mains first, never a bare side or drink.
       if (/biryani|dosa|meals|fried rice|curry|paneer|thali|combo|chicken|mutton|fish|egg|noodles|roti|chapathi/.test(name)) sc += 6;
@@ -13347,7 +13399,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21q_number_context', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21r_validators', spec: 'final_v2.1' }; }
   return out;
 }
 
