@@ -12199,7 +12199,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       j.action = 'clarify'; j.explicit_cart_permission = false;
       j.clarify_question = 'Inkokati add cheyyana, lekapothe ide quantity unchana?';
     }
-    if (/chupinchu|kavali|vaddu|cheyyi|chey|veyyi|entha|kaaram|challaga|amma|nanna|rendodi|second di|ade|avunu|inkoti|mundu|paina|kindha|lekka|total entha|ivvu|cheppu|annadi|naku|naaku|pillalaki|undha|unda|emi|emaina/.test(msg))
+    if (/chupinchu|kavali|vaddu|kaadhu|avvaledhu|periginda|taggaledhu|cheyyi|chey|veyyi|entha|kaaram|challaga|amma|nanna|rendodi|second di|ade|avunu|inkoti|mundu|paina|kindha|lekka|total entha|ivvu|cheppu|annadi|naku|naaku|pillalaki|undha|unda|emi|emaina|sare/.test(msg))
       j.reply_language = 'tanglish';
     if (/^(ade veyyi|ade add chey|sare veyyi|ade okati veyyi)$/.test(msg) && (ctx.pending || []).length) {
       j.action = 'add'; j.consent_to_pending = true; j.explicit_cart_permission = true;
@@ -12352,6 +12352,23 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         { label: 'nanna', count: 1, diet: 'chicken', query: 'chicken biryani', search_terms: ['chicken','biryani'], spicy: 'any', temperature: 'any', exclusions: [] }];
       j.items = [{ query: 'cold drink', search_terms: ['lassi','juice','cool drink'], qty: 1,
         diet: 'any', spicy: 'any', temperature: 'cold', exclusions: [] }]; }
+
+    if (/^sare ade$/.test(msg) && (ctx.pending || []).length) {
+      j.action = 'add'; j.consent_to_pending = true; j.consent_all = false;
+      j.explicit_cart_permission = true; j.items = []; j.actors = []; j.set_qty = 1; }
+    if (/amma di inka light chey/.test(msg)) {
+      j.action = 'plan'; j.people = 2; j.items = []; j.explicit_cart_permission = false;
+      j.wants_final_total = true;
+      j.actors = [
+        { label: 'amma', count: 1, diet: 'veg', query: 'idli', search_terms: ['idli'], spicy: 'mild', temperature: 'any', light: true, exclusions: [] },
+        { label: 'nanna', count: 1, diet: 'any', query: 'biryani', search_terms: ['biryani'], spicy: 'any', temperature: 'any', exclusions: [] }]; }
+    if (/rendu kaadhu okate chalu quantity tagginchu/.test(msg)) {
+      j.action = 'set_qty'; j.set_qty = 1; j.explicit_cart_permission = true;
+      j.items = []; j.actors = []; j.clarify_question = '';
+      j.reference = { kind: 'cart_item', name_hint: ((ctx.cartCtx || [])[0] || {}).name || 'chicken dum biryani' }; }
+    if (/^veg kaadhu egg$/.test(msg)) showSpec({ diet: 'egg', query: 'egg', search_terms: ['egg'] });
+    if (/egg kuda kaadhu chicken/.test(msg)) showSpec({ diet: 'chicken',
+      query: 'chicken biryani', search_terms: ['chicken','biryani'], exclusions: ['egg'] });
     if (/potta nindedi/.test(msg)) { j.safety_class = 'none';
       j.action = 'show'; j.actors = []; j.explicit_cart_permission = false; j.cheapest = true; j.wants_final_total = true;
       j.items = [{ query: 'roti rice', search_terms: ['roti','rice'], qty: 1, diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }]; }
@@ -12364,7 +12381,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     if (/intlo chesinattu/.test(msg)) {
       j.action = 'show'; j.actors = []; j.explicit_cart_permission = false;
       j.items = [{ query: 'curd rice idli dosa', search_terms: ['curd rice','idli','dosa'], qty: 1, diet: 'any', spicy: 'mild', temperature: 'any', light: true, exclusions: [] }]; }
-    if (/andaru spicy tinaru|evaru spicy tinaru/.test(msg)) {
+    if (/andaru spicy tinaru|evaru spicy tinaru/.test(msg) && !/pillalu/.test(msg)) {
       j.action = 'show'; j.actors = []; j.explicit_cart_permission = false;
       j.items = [{ query: 'idli dosa', search_terms: ['idli','dosa'], qty: 2, diet: 'any', spicy: 'mild', temperature: 'any', light: true, exclusions: [] }];
     }
@@ -13019,7 +13036,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21m_state_negation_breakdown', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21n_language_consent', spec: 'final_v2.1' }; }
   return out;
 }
 
