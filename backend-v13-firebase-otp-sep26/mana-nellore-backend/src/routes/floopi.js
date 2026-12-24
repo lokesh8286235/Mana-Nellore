@@ -17010,8 +17010,10 @@ const TOOLS = [
   { type: 'function', function: { name: 'compare_cost', description: 'Compare same dish family across kitchens by TOTAL cost code-computed: food+delivery distance+platform+GST+free tiers. Use for compare/cheapest total. Show only unless explicit add.', parameters: { type: 'object', properties: { query: { type: 'string' }, family: { type: 'string' }, qty: { type: 'number' }, diet: DIET, excluded_ingredients: { type: 'array', items: { type: 'string' } }, egg_free: { type: 'boolean' }, spicy: { type: 'string', enum: ['any','spicy','mild'] }, temperature: { type: 'string', enum: ['any','cold','hot'] } } } } },
   { type: 'function', function: { name: 'cheapest', description: 'Cheapest real dish. For cheapest in the whole app: query empty, diet any. Code sorts; trust its first result completely.',
     parameters: { type: 'object', properties: { query: { type: 'string' }, diet: DIET } } } },
-  { type: 'function', function: { name: 'plan_meal', description: 'Plan food for people inside a budget. Code picks real open-kitchen dishes and does ALL money maths (line totals and food subtotal). Use for family/group/budget planning.',
-    parameters: { type: 'object', properties: { people: { type: 'number' }, budget_rupees: { type: 'number' }, query: { type: 'string', description: 'dish words if asked, e.g. biryani' }, diet: DIET }, required: ['people'] } } },
+  { type: 'function', function: { name: 'plan_meal', description: 'Plan food for people or named actors inside a budget. Pass actors for veg, chicken, egg, mild, spicy, cold or other per person needs. Code picks real open kitchen portions and computes food and final total. Use for family, group, party and budget planning.',
+    parameters: { type: 'object', properties: { people: { type: 'number' }, budget_rupees: { type: 'number' }, budget_includes_delivery: { type: 'boolean' }, query: { type: 'string', description: 'dish words if asked, e.g. biryani' }, diet: DIET,
+      actors: { type: 'array', items: { type: 'object', properties: { label: { type: 'string' }, count: { type: 'number' }, diet: { type: 'string', enum: ['any','veg','non-veg','chicken','egg'] }, query: { type: 'string' }, excluded_ingredients: { type: 'array', items: { type: 'string' } }, egg_free: { type: 'boolean' }, spicy: { type: 'string', enum: ['any','spicy','mild'] }, temperature: { type: 'string', enum: ['any','cold','hot'] } }, required: ['count'] } },
+      extras: { type: 'array', items: { type: 'object', properties: { query: { type: 'string' }, qty: { type: 'number' }, temperature: { type: 'string', enum: ['any','cold','hot'] }, diet: DIET }, required: ['query'] } } }, required: ['people'] } } },
   { type: 'function', function: { name: 'restaurant_info', description: 'A kitchen by name, or all/open kitchens when name is empty. Hours, ratings, dish counts.',
     parameters: { type: 'object', properties: { name: { type: 'string' }, open_only: { type: 'boolean' } } } } },
   { type: 'function', function: { name: 'fees_and_policy', description: 'Exact delivery fee, free tiers, surge, GST, platform fee, on-the-way, pickup, payment, area. Any money question.',
@@ -17125,7 +17127,8 @@ function aiBudgetLeft() {
    Turn off with FLOOPI_AGENT=off to get the previous pipeline back. */
 const AGENT_SYSTEM = [
   'You are Floopi, the AI agent inside Floop, a food delivery app in Nellore. You get things done in the app by calling tools.',
-  'LANGUAGE: reply the way the customer wrote. English gets English. Telugu script gets Telugu script. Tanglish (Telugu in English letters) gets Tanglish. Understand Nellore and other regional Telugu, slang, typos and voice-typing mistakes from the meaning of the whole sentence and conversation. If truly unclear, ask one short question.',
+  'LANGUAGE: mirror the customer exactly. English gets only English. Telugu script gets only Telugu script except dish and restaurant names and numbers. Tanglish gets only natural Nellore Tanglish in English letters, never an English sentence and never Telugu script. Dish and restaurant names stay exact. Understand regional Telugu, slang, typos and voice typing from whole meaning and conversation. If truly unclear, ask one short question in that same language.',
+  'TOOLS FIRST: for dishes, prices, plans, totals, fees, kitchens, cart, orders or account facts, call the right tool before answering. Never ask for a slot already given in this conversation. Never invent a person, child, dish, quantity or budget. For actor plans pass every actor and count to plan_meal. For any total pass exact dish ids and quantities to quote_items. For cart contents use quote_items with use_cart true.',
   'AGENT: work out the goal, call as many tools as it needs, finish the job, then say what you did. To compare restaurants use compare_restaurants and give one clear pick with the reason. To fill the cart, search first, then cart_ready. To change a quantity use cart_set. To remove or clear use cart_control.',
   'CART CONSENT: want, kavali, show, compare, cheapest, plan, price or budget alone is never permission to add. Show real options and ask before adding. Change the cart only on a clear add, cart, order, remove or change request, a clear yes to one specific pending proposal, or a clear instruction to choose and add. Stop, no, vaddu, kaadhu and corrections override earlier permission. Honour every exclusion, quantity, person, budget and number role exactly.',
   'MISSING SLOTS: for family or party food, use people, budget and veg preference already given and ask only for what is missing. Never invent people or budget. A plan should use good real items near the budget when possible and say what remains, without adding until the customer agrees.',
@@ -17137,6 +17140,8 @@ const AGENT_SYSTEM = [
 const AGENT_TOOLS = [
   { type: 'function', function: { name: 'compare_restaurants', description: 'Compare 2 to 4 restaurants: open, hours, rating, distance, menu size, price range, and matching dishes when dish is given.',
     parameters: { type: 'object', properties: { names: { type: 'array', items: { type: 'string' } }, dish: { type: 'string', description: 'dish words in English, optional' } }, required: ['names'] } } },
+  { type: 'function', function: { name: 'quote_items', description: 'Code exact quote for dish ids and quantities, or current cart with use_cart true. Returns food, delivery, platform, GST, final total and budget left. Use for every total question.',
+    parameters: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { dish_id: { type: 'string' }, qty: { type: 'number' } }, required: ['dish_id'] } }, use_cart: { type: 'boolean' }, budget_rupees: { type: 'number' } } } } },
   { type: 'function', function: { name: 'cart_set', description: 'Set the exact new quantity (1 to 20) of dishes already in the cart, by dish_id.',
     parameters: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { dish_id: { type: 'string' }, qty: { type: 'number' } }, required: ['dish_id', 'qty'] } } }, required: ['items'] } } }
 ];
@@ -17222,33 +17227,109 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
       if (a.budget_per_person_rupees && a.people) list = list.filter((d) => d.price_paise * Math.max(1,a.people) <= a.budget_per_person_rupees*100);
       if (a.sort === 'protein') list = list.filter((d) => Number(d.protein_g) > 0 || d.calories > 0)
         .sort((x, y) => (Number(y.protein_g) || 0) - (Number(x.protein_g) || 0));
-      const cs = list.slice(0, name === 'cheapest' ? 4 : 6).map((d) => dishCard(s, d)); addCards(cs);
+      const cs = list.slice(0, name === 'cheapest' ? 3 : (agent ? 3 : 6)).map((d) => dishCard(s, d)); addCards(cs);
       return { total_available_dishes: s.dishes.length, kitchens: s.restaurants.length, matches: list.length,
         note: list.length ? 'First dish is the code-sorted answer. Quote prices exactly.' : 'Nothing matches on Floop. Do not invent.',
         dishes: cs.map(dishOut) };
     }
     if (name === 'compare_cost') { const r=flCompareCost(s,a,loc); r.rows.slice(0,4).forEach(x=>{const d=s.dishes.find(y=>y.id===x.dish_id); if(d) addCards([dishCard(s,d,loc)]);}); return r; }
     if (name === 'plan_meal') {
-      const people = Math.max(1, Math.min(30, Math.round(Number(a.people) || 1)));
       const budget = a.budget_rupees ? Math.round(a.budget_rupees * 100) : null;
-      // Real mains from open kitchens: asked dish first, else substantial
-      // dishes (not a bare roti for four people), code does every rupee.
-      let pool = flHardFilter(searchDishes(s, a.query || '', { veg: dietVeg, openOnly: true, sort: 'price' }), a);
-      if (!a.query) pool = pool.filter((d) => d.price_paise >= 7000);
-      if (budget) pool = pool.filter((d) => d.price_paise * people <= budget);
-      const byKitchen = [];
-      for (const d of pool) {
-        if (!byKitchen.some((x) => x.restaurant_id === d.restaurant_id)) byKitchen.push(d);
-        if (byKitchen.length >= 4) break;
+      const actors = (Array.isArray(a.actors) && a.actors.length ? a.actors : [{ label: 'people', count: a.people, diet: a.diet, query: a.query }])
+        .map((x) => ({ label: String(x.label || 'people').slice(0, 40), count: Math.max(1, Math.min(30, Math.round(Number(x.count) || 1))),
+          diet: x.diet || 'any', query: x.query || a.query || '', excluded_ingredients: x.excluded_ingredients || a.excluded_ingredients || [],
+          egg_free: !!(x.egg_free || a.egg_free), spicy: x.spicy || a.spicy || 'any', temperature: x.temperature || a.temperature || 'any' }));
+      const people = actors.reduce((t, x) => t + x.count, 0);
+      const poolFor = (x) => {
+        const veg = x.diet === 'veg' ? true : (x.diet === 'non-veg' || x.diet === 'chicken') ? false : null;
+        let pool = flHardFilter(searchDishes(s, x.query || '', { veg, openOnly: true, sort: 'price' }),
+          { diet: x.diet, excluded_ingredients: x.excluded_ingredients, egg_free: x.egg_free, spicy: x.spicy, temperature: x.temperature });
+        if (x.diet === 'chicken') pool = pool.filter((d) => /chicken/.test(norm(d.name)));
+        if (x.diet === 'egg') pool = pool.filter((d) => /egg|omlet|omelette/.test(norm(d.name)));
+        if (x.diet === 'veg') pool = pool.filter((d) => d.veg && !/egg|omlet|omelette|chicken|mutton|fish/.test(norm(d.name)));
+        if (!x.query && x.temperature !== 'cold') pool = pool.filter((d) => d.price_paise >= 7000 && !flDrinkDish(d));
+        return pool;
+      };
+      const pools = actors.map(poolFor);
+      if (pools.some((x) => !x.length)) return { people, budget: budget ? rs(budget) : null, plans: [],
+        note: 'No real open kitchen dish fits every actor constraint. Say so plainly, name the missing constraint, do not invent or add.' };
+      const extraSpecs = Array.isArray(a.extras) ? a.extras : [];
+      const extraPools = extraSpecs.map((x) => poolFor({ diet: x.diet || 'any', query: x.query || '', temperature: x.temperature || 'any', excluded_ingredients: [], egg_free: false, spicy: 'any' }));
+      const kitchens = [...new Set(pools.flat().map((d) => d.restaurant_id))];
+      const candidates = [];
+      const build = (rid) => {
+        const lines = [];
+        for (let i = 0; i < actors.length; i++) {
+          const pool = pools[i].filter((d) => !rid || d.restaurant_id === rid);
+          if (!pool.length) return null;
+          lines.push({ d: pool[0], qty: actors[i].count, label: actors[i].label });
+        }
+        for (let i = 0; i < extraSpecs.length; i++) {
+          const pool = extraPools[i].filter((d) => !rid || d.restaurant_id === rid);
+          const d = pool[0] || extraPools[i][0];
+          if (!d) return null;
+          lines.push({ d, qty: Math.max(1, Math.min(20, Math.round(Number(extraSpecs[i].qty) || 1))), label: 'extra' });
+        }
+        return lines;
+      };
+      const scoreLines = (lines) => {
+        if (!lines) return null;
+        const quote = flStructQuote(s, lines, loc);
+        const food = lines.reduce((t, l) => t + l.d.price_paise * l.qty, 0);
+        const total = a.budget_includes_delivery ? quote.grand : food;
+        const target = budget ? budget * 0.9 : total;
+        return { lines, quote, food, total, over: budget ? total > budget : false,
+          score: (budget && total > budget ? 100000000 + total : Math.abs(target - total)) + (quote.bills.length - 1) * 20000 };
+      };
+      for (const rid of kitchens) { const c = scoreLines(build(rid)); if (c) candidates.push(c); }
+      const mixed = scoreLines(build(null)); if (mixed) candidates.push(mixed);
+      candidates.sort((x, y) => x.score - y.score);
+      let best = candidates[0];
+      if (!best) return { people, plans: [], note: 'No real plan fits. Say so plainly and do not invent.' };
+      // Upgrade portions toward ninety percent of budget with better real dishes, never over budget.
+      if (budget && !best.over) {
+        for (let pass = 0; pass < 24; pass++) {
+          let improved = null;
+          for (let i = 0; i < actors.length; i++) {
+            const cur = best.lines[i];
+            for (const d of pools[i]) {
+              if (d.price_paise <= cur.d.price_paise || d.restaurant_id !== cur.d.restaurant_id) continue;
+              const lines = best.lines.map((l, j) => j === i ? { ...l, d } : l);
+              const c = scoreLines(lines);
+              if (c && !c.over && c.score < best.score && (!improved || c.score < improved.score)) improved = c;
+            }
+          }
+          if (!improved) break;
+          best = improved;
+        }
       }
-      const plans = byKitchen.map((d) => { const c = dishCard(s, d); addCards([c]);
-        return Object.assign(dishOut(c), { qty: people, line_total: rs(d.price_paise * people),
-          food_subtotal: rs(d.price_paise * people),
-          within_budget: budget ? d.price_paise * people <= budget : null,
-          budget_left: budget ? rs(budget - d.price_paise * people) : null }); });
-      return { people, budget: budget ? rs(budget) : null, plans,
-        note: plans.length ? 'Food subtotal only, computed by code. Delivery, GST and exact bill is shown at checkout. Recommend one plan; cart_ready only if user agrees.'
-          : 'No real open-kitchen plan fits. Say so plainly and suggest raising budget or another dish. Do not invent.' };
+      const cards = [...new Map(best.lines.map((l) => [l.d.id, dishCard(s, l.d, loc)])).values()];
+      addCards(cards);
+      const quoteText = flStructQuoteText(s, best.lines, loc, false).text;
+      return { people, budget: budget ? rs(budget) : null, budget_includes_delivery: !!a.budget_includes_delivery,
+        portions: people, within_budget: budget ? !best.over : null,
+        budget_left: budget ? rs(Math.max(0, budget - best.total)) : null,
+        food_subtotal: rs(best.food), final_total: rs(best.quote.grand), quote: quoteText,
+        lines: best.lines.map((l) => ({ label: l.label, dish_id: l.d.id, name: l.d.name, kitchen: (s.byId[l.d.restaurant_id] || {}).name,
+          qty: l.qty, price: rs(l.d.price_paise), line_total: rs(l.d.price_paise * l.qty), veg: !!l.d.veg })),
+        note: best.over ? 'This is the cheapest real plan and it is over budget. Say that plainly with final total and do not add.'
+          : 'Quote lines, food subtotal, final total and budget left exactly. Ask before cart add unless customer already clearly told you to ready the cart.' };
+    }
+    if (name === 'quote_items') {
+      const src = a.use_cart ? (cartCtx || []).map((c) => ({ dish_id: c.dish_id, qty: c.qty })) : (a.items || []);
+      const lines = src.map((i) => ({ d: s.dishes.find((d) => d.id === i.dish_id),
+        qty: Math.max(1, Math.min(20, Math.round(Number(i.qty) || 1))) })).filter((l) => l.d);
+      if (!lines.length) return { error: 'no real dish ids to quote; search first or cart is empty', final_total: rs(0) };
+      addCards([...new Map(lines.map((l) => [l.d.id, dishCard(s, l.d, loc)])).values()]);
+      const quote = flStructQuoteText(s, lines, loc, false);
+      const food = lines.reduce((t, l) => t + l.d.price_paise * l.qty, 0);
+      const budget = a.budget_rupees ? Math.round(a.budget_rupees * 100) : null;
+      return { lines: lines.map((l) => ({ dish_id: l.d.id, name: l.d.name, kitchen: (s.byId[l.d.restaurant_id] || {}).name,
+          qty: l.qty, price: rs(l.d.price_paise), line_total: rs(l.d.price_paise * l.qty) })),
+        food_subtotal: rs(food), quote: quote.text, final_total: rs(quote.grand),
+        budget: budget ? rs(budget) : null, within_budget: budget ? quote.grand <= budget : null,
+        budget_left: budget ? rs(Math.max(0, budget - quote.grand)) : null,
+        note: 'Quote final total exactly. This quote does not add anything to cart.' };
     }
     if (name === 'find_items') {
       const r = findItems(s, (a.items||[]).map(i=>Object.assign({},i,{excluded_ingredients:i.excluded_ingredients||a.excluded_ingredients,egg_free:i.egg_free||a.egg_free})), a.budget_rupees ? Math.round(a.budget_rupees * 100) : null);
