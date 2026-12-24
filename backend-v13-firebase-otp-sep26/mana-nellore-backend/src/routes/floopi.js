@@ -18167,6 +18167,113 @@ async function flTranslateOut(out, lang) {
   return out;
 }
 
+/* Lokesh: prathi question ki screenshot-lanti radio options.
+   UI only, answers/brain unchanged: selecting + CTA sends the values
+   as one ordinary message. Real backend cards become the variant
+   options (chicken biryani -> dum / fry piece / ... with real
+   prices). People-plan context (party / family / 10 mandi) gets
+   people/budget/veg slot options ONLY, never an exact-dish pick,
+   so a plan can never be confused into adding one dish. */
+function flAttachChoices(out, qRaw, hist) {
+  try {
+    if (!out || out.choices) return out;
+    const q = ' ' + norm(qRaw || '') + ' ';
+    const histQ = ' ' + (hist || []).filter((h) => h.role === 'user')
+      .map((h) => norm(h.text || '')).join(' ') + ' ';
+    const tang = /(kavali|chupinchu|cheppu|vaddu|kaadhu|mandi|lopu|entha|amma|nanna|avunu|sare|inkoti|challaga|kaaram|aakali)/.test(q + histQ) ||
+      /[ఀ-౿]/.test(String(qRaw || ''));
+    const reply = String(out.reply || '');
+    const cards = Array.isArray(out.cards) ? out.cards : [];
+    const dishes = cards.filter((c) => c && c.type === 'dish' && c.name);
+    const rests = cards.filter((c) => c && c.type === 'restaurant' && c.name);
+    const safety = /\b(otp|card number|bank|aadhaar|aadhar|beer|wine|whisky|alcohol|refund|allergy|allergic)\b/.test(q);
+    const peopleM = (q + histQ).match(/\b(\d{1,2})\s*(mandi|mandiki|people|persons|members|guests)\b/);
+    const people = peopleM ? Number(peopleM[1]) : null;
+    const budgetM = (q + histQ).replace(/(\d),(\d)/g, '$1$2')
+      .match(/\b(?:budget\s*)?(\d{3,5})\s*(?:lopu|budget|rupees|rs|under|within)\b/) ||
+      (q + histQ).match(/\bbudget\s*(\d{3,5})\b/);
+    const budget = budgetM ? Number(budgetM[1]) : null;
+    const groupAsk = /\b(party|function|family|andariki|andaru|mothaniki|friends|office|hostel|guests|celebration|birthday)\b/.test(q + histQ) ||
+      /కుటుంబం|అందరికి|పార్టీ/.test(String(qRaw || ''));
+    const planReply = /\b(plan|final total|food ₹|budget ₹)/i.test(reply) &&
+      (groupAsk || (people && people >= 3));
+    if (!safety && (groupAsk || planReply || (people && people >= 3 && budget))) {
+      const ppl = [2, 4, 6, 8, 10, 12];
+      if (people && !ppl.includes(people)) ppl.push(people);
+      ppl.sort((a, b) => a - b);
+      const buds = [500, 1000, 1500, 2000, 3000];
+      if (budget && !buds.includes(budget)) buds.push(budget);
+      buds.sort((a, b) => a - b);
+      const vegSel = /\bnon[ -]?veg\b/.test(q) ? 'non veg'
+        : (/\bveg\b/.test(q) && !/\brendu\b|\bboth\b/.test(q)) ? 'veg' : 'rendu';
+      out.choices = { cta: tang ? 'Plan chey' : 'Make my plan', groups: [
+        { id: 'people', title: tang ? 'Yentha mandhi?' : 'How many people?',
+          options: ppl.map((n) => ({ label: tang ? n + ' mandi' : n + ' people',
+            value: tang ? n + ' mandi' : n + ' people',
+            selected: people ? n === people : n === 4 })) },
+        { id: 'budget', title: tang ? 'Budget entha?' : 'What is the budget?',
+          options: buds.map((n) => ({ label: '₹' + n, value: 'budget ' + n,
+            selected: budget ? n === budget : n === 1000 })) },
+        { id: 'veg', title: tang ? 'Veg na, non veg na?' : 'Veg or non-veg?',
+          options: [
+            { label: tang ? 'Rendu' : 'Both', value: tang ? 'rendu' : 'both', selected: vegSel === 'rendu' },
+            { label: 'Veg', value: 'veg', selected: vegSel === 'veg' },
+            { label: 'Non veg', value: 'non veg', selected: vegSel === 'non veg' }] }
+      ] };
+      return out;
+    }
+    if (safety) return out;
+    const seen = new Set();
+    const variants = dishes.filter((d) => {
+      const k = norm(d.name) + '|' + (d.restaurant_name || '');
+      if (seen.has(k)) return false; seen.add(k); return true;
+    }).slice(0, 6);
+    if (variants.length >= 2) {
+      out.choices = { cta: tang ? 'Idi kavali' : 'Choose this', groups: [
+        { id: 'dish', title: tang ? 'Edi kavali?' : 'Which one?',
+          options: variants.map((d, i) => ({
+            label: d.name + ' ₹' + Math.round((d.price_paise || 0) / 100) +
+              (d.restaurant_name ? ' · ' + d.restaurant_name : ''),
+            value: d.name, selected: i === 0 })) },
+        { id: 'qty', title: tang ? 'Yenni?' : 'How many?',
+          options: [1, 2, 3, 4].map((n) => ({
+            label: tang ? n + ' plate' : n + (n === 1 ? ' portion' : ' portions'),
+            value: tang ? n + ' plate' : n + (n === 1 ? ' portion' : ' portions'),
+            selected: n === 1 })) }
+      ] };
+      return out;
+    }
+    if (rests.length >= 2) {
+      out.choices = { cta: tang ? 'Idi chupinchu' : 'Show this', groups: [
+        { id: 'kitchen', title: tang ? 'E kitchen?' : 'Which kitchen?',
+          options: rests.slice(0, 6).map((r, i) => ({
+            label: r.name, value: r.name, selected: i === 0 })) }
+      ] };
+      return out;
+    }
+    if (/cart lo add cheyyana|shall i add/i.test(reply) && dishes.length === 1) {
+      out.choices = { cta: tang ? 'Sare' : 'Continue', groups: [
+        { id: 'add', title: tang ? 'Cart lo add cheyyana?' : 'Add it to your cart?',
+          options: [
+            { label: tang ? 'Avunu, add chey' : 'Yes, add it',
+              value: tang ? 'avunu add chey' : 'yes add it', selected: true },
+            { label: tang ? 'Vaddu' : 'Not now',
+              value: tang ? 'vaddu add cheyyaku' : 'no do not add' }] }
+      ] };
+      return out;
+    }
+    const sugg = (Array.isArray(out.suggestions) ? out.suggestions : [])
+      .filter((x) => x && String(x).length <= 42).slice(0, 4);
+    if (sugg.length >= 2 && !cards.length) {
+      out.choices = { cta: tang ? 'Sare' : 'Continue', groups: [
+        { id: 'next', title: tang ? 'Em kavali?' : 'What would you like?',
+          options: sugg.map((x, i) => ({ label: String(x), value: String(x), selected: i === 0 })) }
+      ] };
+    }
+  } catch (e) { /* options are UI sugar, never break the answer */ }
+  return out;
+}
+
 /* ---------------- caps (per user or IP; in-memory, single instance) ---------------- */
 const hits = new Map();
 let lastAi = 'not tried yet'; let aiDead = false; let aiCoolUntil = 0; // a 429 means stop knocking for a minute; the fallback answers instantly instead of every user waiting on a refusal // sanitized reason only — never a key, never a question
@@ -19732,6 +19839,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       }
     }
   } catch (e) {}
+  flAttachChoices(out, qRaw, hist);
   if (flLang) out.language = flLang;
   out.reaction = flReaction(qRaw, out, hist);
   out.meta = { layer: flLayer==='model-first' ? (out.brain||flLayer) : flLayer, structured: !!flStruct, intent: out._intent || null, confidence: out._confidence != null ? out._confidence : null, struct_model: out._struct_model || null, struct_tokens: out._struct_tokens || null, struct_items: out._struct_items || null, struct_actors: out._struct_actors || null, struct_safety: out._struct_safety || null, model_first: !!flModelFirst, latency_ms: Date.now()-flT0, cap_source: flCapSource, provider_status: flProviderStatus, provider_note: String(lastAi||'').slice(0,80), reply_language: flLang ? 'tanglish' : 'english' };
@@ -20296,3 +20404,5 @@ router.post('/photo', optionalAuth,
 
 module.exports = router;
 module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flReportedNeg, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flCheapestGuard, flBudgetGuard, flBatch1Guard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flPerfect3Intent, flPerfect4Intent, flRetractParse, flRetractIntent, flRetractGuard, flBatch1Intent, flBatch1Guard, flB1Seg, flFinalValidator, flHoursAsk, flHoursIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, flPureGreeting, isFloopQuestion, flTeachParse, flTaughtWords, flObserveLearning, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flStructuredIntent, flStructExecute, flStructQuote, flStructRetrieve, flTierFor, flHardCap, aiDayNow };
+
+/* v71 choices live trigger */
