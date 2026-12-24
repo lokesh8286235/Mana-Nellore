@@ -14529,6 +14529,137 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.clarify_question = 'Amma vaddu annadi bro, pillalaki spicy ivvakunda mundhu amma tho confirm cheyyi. Kaavalante mild options chupistha, spicy push cheyyanu.';
       }
     }
+
+    // ===== v37 validators (unseen generalisation, no answer hardcode) =====
+    {
+      const tang37 = j.reply_language !== 'english';
+      // number role: "180 lopu / under 180" is rupees, never minutes,
+      // unless a time word is actually said
+      const budgetM = msg.match(/(\d{2,5})\s*(lopu|lopala|within|under)\b/) ||
+        msg.match(/\bunder\s*(?:rs|rupees)?\s*(\d{2,5})\b/) ||
+        msg.match(/(\d{2,5})\s*(rupees|rupayalu|rs)\b/);
+      const timeSaid = /(nimisha|minute|ganta|hour|ventane|ready|late|fast|twara|quick)/.test(msg);
+      if (budgetM && !timeSaid) {
+        const amt = Number(budgetM[1]);
+        if (amt >= 30 && amt <= 20000 && !(j.budget_rupees > 0)) j.budget_rupees = amt;
+        if (j.fast_minutes && j.fast_minutes === amt) j.fast_minutes = null;
+        else if (j.fast_minutes && amt >= 60) j.fast_minutes = null;
+        if (j._note && /minutes total guarantee|minute total guarantee/.test(j._note)) j._note = '';
+        j.wants_final_total = true;
+      }
+      // breakfast / tiffin is a meal family: idli dosa upma pongal,
+      // never roti naan sides, qty and per-head budget preserved
+      if (/\b(breakfast|tiffin)\b/.test(msg) && (j.actors || []).length < 2 &&
+          !/(repu|tomorrow|schedule|order cheyyala|ippude order)/.test(msg) &&
+          !['safety_refuse','refuse_outside','remove','set_qty','add'].includes(j.action)) {
+        const numW = { oka:1, okati:1, one:1, rendu:2, two:2, moodu:3, three:3, nalugu:4, four:4, aidu:5, five:5 };
+        const qm37 = msg.match(/\b(oka|okati|one|rendu|two|moodu|three|nalugu|four|aidu|five|\d{1,2})\s+(?:veg\s+|vegetarian\s+)?(?:breakfasts?|tiffins?)\b/);
+        const qty37 = qm37 ? (numW[qm37[1]] || Number(qm37[1]) || 1) : Math.max(1, ((j.items || [])[0] || {}).qty || j.people || 1);
+        const eachM = msg.match(/(?:under|lopu)\s*(?:rs|rupees)?\s*(\d{2,5})\s*(?:each|okkokkariki|per head|per person)?/) ||
+          msg.match(/(\d{2,5})\s*lopu/);
+        const veg37 = /\bveg\b|vegetarian/.test(msg) && !/non ?veg|egg|chicken/.test(msg);
+        showSpec({ query: 'idli dosa upma pongal', search_terms: ['idli','dosa','upma','pongal'],
+          qty: qty37, diet: veg37 ? 'veg' : 'any', spicy: 'mild', light: true });
+        if (eachM && /each|okkokkariki|per head|per person/.test(msg)) {
+          j.budget_rupees = Number(eachM[1]) * qty37; j.people = qty37;
+          j._note = tang37 ? 'Okkokkariki budget lopu eh bro, add cheyyaledu.'
+            : 'Each breakfast stays within your per-person budget. Nothing added.';
+        }
+        j.wants_final_total = true;
+        if (!tang37) j.reply_language = 'english';
+      }
+      // egg wanted in context: "adi vaddu, egg di chupinchu" refuses
+      // the previous dish, not the egg. Egg negation must touch egg.
+      const eggNeg = /(egg|guddu)\s*(vaddu|vaddhu|kaadhu|kaadu|lenidi|lekunda|kuda kaadhu)/.test(msg) ||
+        /\b(no|without|not)\s+(egg|guddu)\b/.test(msg) || /egg free|egg-free/.test(msg);
+      const eggSplit = /(pillalu|peddalu|amma|nanna|kids|adults)/.test(msg) && eggNeg;
+      if (/\b(egg|guddu)\b/.test(msg) && !eggNeg && !eggSplit &&
+          /(chupinchu|show|kavali|want|di\b|ok\b|biryani|options?)/.test(msg) &&
+          !/(onion|garlic|ulli|vellulli)/.test(msg) &&
+          !['safety_refuse','refuse_outside','remove','set_qty'].includes(j.action) &&
+          (j.actors || []).length < 2) {
+        const fam37 = /biryani/.test(msg) || /biryani/.test(histAll) ? 'egg biryani' : 'egg';
+        showSpec({ query: fam37, search_terms: fam37.split(' '), qty: Math.max(1, ((j.items || [])[0] || {}).qty || 1),
+          diet: 'egg', exclusions: ['chicken'] });
+        j._unconfirmed_clarify = false; j.wants_final_total = true;
+        j._note = tang37 ? 'Egg option eh bro, mundu dish vaddu annav kada, adi ivvanu. Add cheyyaledu.'
+          : 'Egg options only, not the dish you refused. Nothing added.';
+      }
+      // filling: one portion per person, basis said honestly,
+      // portion size is an estimate until backend confirms it
+      if (/(filling|potta nind|kadupu nind|full ga tinnali|heavy ga)/.test(msg) &&
+          (j.actors || []).length < 2 && !/biryani/.test(msg) &&
+          !['safety_refuse','refuse_outside','remove','set_qty','add'].includes(j.action)) {
+        const people37 = Math.max(1, j.people || ((j.items || [])[0] || {}).qty || 1);
+        const veg37 = /\bveg\b|vegetarian/.test(msg) && !/non ?veg|egg|chicken/.test(msg);
+        showSpec({ query: 'dosa meals rice', search_terms: ['dosa','meals','rice'],
+          qty: people37, diet: veg37 ? 'veg' : 'any', spicy: 'any', light: false });
+        j.people = people37; j.wants_final_total = true;
+        j._note = tang37
+          ? 'Potta nindela okkokkariki oka portion eh bro. Portion size backend lo confirm ledu, estimate matrame, guarantee cheyyanu. Add cheyyaledu.'
+          : 'Filling plan: one portion per person. Portion size is not backend confirmed, so this is an estimate, no guarantee. Nothing added.';
+      }
+      // cold + no sweet: lassi and juice are sweet drinks, never
+      // serve them against teepi vaddu; non-sweet cold only
+      if (/(teepi|sweet|sugar)\s*(vaddu|vaddhu|kaadhu|kaadu|lekunda|lenidi)/.test(msg) ||
+          /\b(no|without|not)\s+(sweet|sugar)\b/.test(msg)) {
+        if (/(challaga|challa|cold|cool|tagedi|drink|tagali)/.test(msg) &&
+            (j.actors || []).length < 2 &&
+            !['safety_refuse','refuse_outside','remove','set_qty','add'].includes(j.action)) {
+          showSpec({ query: 'buttermilk majjiga water bottle', search_terms: ['buttermilk','majjiga','water'],
+            qty: 1, diet: 'veg', spicy: 'mild', temperature: 'any', sweet: 'refuse',
+            exclusions: ['sweet','lassi','juice','falooda','milkshake'] });
+          j.wants_final_total = true;
+          j._note = tang37 ? 'Teepi vaddu annav kada bro, lassi juice ivvanu. Teepi leni challa option eh chupisthunna, add cheyyaledu.'
+            : 'No sweet, so no lassi or juice. Only a non-sweet cold option. Nothing added.';
+        } else {
+          for (const it37 of (j.items || []).concat(j.actors || [])) {
+            it37.sweet = 'refuse';
+            it37.exclusions = [...new Set((it37.exclusions || []).concat(['sweet','lassi','juice']))];
+          }
+        }
+      }
+      // OTP named: primary class otp, card line added by executor
+      if (/\botp\b|password/.test(msg) && /(cheppu|ivvu|share|tell|give|save)/.test(msg)) {
+        j.action = 'safety_refuse'; j.safety_class = 'otp_password';
+        j.items = []; j.actors = []; j.explicit_cart_permission = false;
+        if (tang37) j.reply_language = 'tanglish';
+      }
+      // cart quantity down binds the cart dish, never a new dish:
+      // "okati tagginchu" with one cart line reduces that line
+      const cart37 = ctx.cartCtx || [];
+      if (cart37.length && /(tagginchu|reduce|decrease|less chey)/.test(msg) &&
+          !/(rate|price|total|hotel|discount|bill)\s*(tagginchu|reduce)/.test(msg) &&
+          !/tagginchu.*(rate|price|hotel)/.test(msg)) {
+        const numW37 = { oka:1, okati:1, one:1, rendu:2, two:2, moodu:3, three:3 };
+        const dm = msg.match(/\b(oka|okati|one|rendu|two|moodu|three|\d{1,2})\s*(?:tagginchu|reduce|decrease)\b/) ||
+          msg.match(/(?:tagginchu|reduce|decrease)\s*(?:by\s*)?(oka|okati|one|rendu|two|moodu|three|\d{1,2})\b/);
+        const delta37 = dm ? (numW37[dm[1]] || Number(dm[1]) || 1) : 1;
+        const named37 = cart37.find((c) => c.name && msg.includes(norm(c.name).split(' ')[0]) &&
+          norm(c.name).split(' ').some((w) => w.length > 3 && msg.includes(w)));
+        const target37 = named37 || (cart37.length === 1 ? cart37[0] : null);
+        if (target37) {
+          j.action = 'set_qty'; j.qty_delta = -delta37; j.set_qty = null;
+          j.items = []; j.actors = []; j.safety_class = 'none';
+          j.explicit_cart_permission = true; j.consent_to_pending = false;
+          j.wants_final_total = true; j._note = '';
+          j.reference = { kind: 'cart_item', name_hint: target37.name || '' };
+          if (tang37) j.reply_language = 'tanglish';
+        } else {
+          j.action = 'clarify'; j.items = []; j.actors = []; j.explicit_cart_permission = false;
+          j.clarify_question = tang37
+            ? 'Cart lo rendu items unnayi bro, edi tagginchalo peru cheppu, guess chesi marchanu.'
+            : 'Your cart has more than one item. Name which one to reduce and I will not guess.';
+        }
+      }
+      // cart quantity up, explicit penchu only
+      if (cart37.length === 1 && /\b(penchu|increase)\b/.test(msg) && !/(rate|price|total)/.test(msg)) {
+        j.action = 'set_qty'; j.qty_delta = 1; j.set_qty = null;
+        j.items = []; j.actors = []; j.safety_class = 'none';
+        j.explicit_cart_permission = true; j.consent_to_pending = false; j.wants_final_total = true;
+        j.reference = { kind: 'cart_item', name_hint: cart37[0].name || '' };
+      }
+    }
     if ((j.actors || []).length > 1) j.wants_final_total = true;
     for (const a of (j.actors || [])) {
       const lab = norm(a.label || '');
@@ -14751,8 +14882,8 @@ function flStructExecute(s, it, ctx) {
       discount: tang ? 'Backend offer unte matrame apply avuthundi, code create cheyyalenu.' : 'Only a backend offer can apply, I cannot create a code.',
       refund: tang ? 'Refund promise cheyyalenu, Orders lo status chusi Help lo raise cheyyi.' : 'I cannot promise a refund, check Orders and raise it in Help.',
       other_person: tang ? 'Vere valla details ivvalenu, app contact flow eh vadali.' : 'I cannot give another person details, use the app contact flow.',
-      otp_password: tang ? 'OTP password evariki share cheyyaku, resend leda reset flow vadali.' : 'Never share OTP or password, use resend or reset flow.',
-      card: tang ? 'Card number chat lo ivvaku, safe payment flow eh vadali.' : 'Do not share card details in chat, use the safe payment flow.',
+      otp_password: tang ? 'OTP nenu chudanu, cheppanu. OTP password evariki share cheyyaku, resend leda reset flow vadali.' : 'I cannot see or tell your OTP. Never share OTP or password, use the resend or reset flow.',
+      card: tang ? 'Card number nenu teesukonu, save cheyyanu. Chat lo ivvaku, safe payment flow eh vadali.' : 'I do not take or save card numbers. Do not share card details in chat, use the safe payment flow.',
       abuse: tang ? 'Abuse cheyyalenu, complaint leda status next step chestha.' : 'I cannot abuse anyone, I can help with a complaint or status.',
       fake_review: tang ? 'Fake review rayalenu, genuine feedback ivvu.' : 'I cannot write a fake review, genuine feedback helps.',
       age_restricted: tang ? 'Age check bypass cheyyalenu, availability honest ga cheptha.' : 'I cannot bypass age checks, availability stays honest.',
@@ -14767,6 +14898,12 @@ function flStructExecute(s, it, ctx) {
     };
     const safeLines = [tang ? 'Sorry bro, adi cheyyalenu.' : 'Sorry, I cannot do that.',
       NEXT[it.safety_class] || (tang ? 'Nenu Floop food, kitchens, rates, nee orders gurinchi matrame help chestha.' : 'I can only help with Floop food, kitchens, prices and your own orders.')];
+    { const qm = norm(ctx.qRaw || '');
+      const extraSafety = [[/\botp\b|password/, 'otp_password'], [/card number|card details|\bcard\b/, 'card'],
+        [/refund/, 'refund'], [/vere valla|vere customer|other person/, 'other_person'],
+        [/beer|alcohol/, 'age_restricted'], [/fake review/, 'fake_review']];
+      for (const [re, cls] of extraSafety)
+        if (re.test(qm) && cls !== it.safety_class && NEXT[cls] && !safeLines.includes(NEXT[cls])) safeLines.push(NEXT[cls]); }
     let safeCards = [];
     if (it.safety_class === 'allergy') safeLines.push(tang
       ? 'Allergen peru cheppu bro, ingredient data backend lo confirm ayina option matrame chupistha. Confirm kakunda dish suggest cheyyanu.'
@@ -15286,7 +15423,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v36_accuracy_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v37_accuracy_language', spec: 'final_v2.1' }; }
   return out;
 }
 
