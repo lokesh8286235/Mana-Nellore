@@ -17124,7 +17124,7 @@ function aiBudgetLeft() {
 /* ---------------- AGENT MODE: the model reads every message first ----------------
    No keyword layer runs in front of it. Code still owns prices, totals and the
    cart. There is no tool for checkout, payment or placing / scheduling an order.
-   Turn off with FLOOPI_AGENT=off to get the previous pipeline back. */
+   Agent is opt in with FLOOPI_AGENT=on after v84 regression; default is the proven pipeline. */
 const AGENT_SYSTEM = [
   'You are Floopi, the AI agent inside Floop, a food delivery app in Nellore. You get things done in the app by calling tools.',
   'LANGUAGE: mirror the customer exactly. English gets only English. Telugu script gets only Telugu script except dish and restaurant names and numbers. Tanglish gets only natural Nellore Tanglish in English letters, never an English sentence and never Telugu script. Dish and restaurant names stay exact. Understand regional Telugu, slang, typos and voice typing from whole meaning and conversation. If truly unclear, ask one short question in that same language.',
@@ -20495,7 +20495,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   let flTranslated = false;
   /* Repair after Lokesh phone verdict 'It became worst' (batch3 27/66 < batch2 28/66): model-first flip skipped matcher guards and lost 17,27,45,55,60,66. Default OFF restores batch2 path; safe wins stay (hard constraints, validator, reaction, compare_cost, backoff, instrumentation). Re-enable only FLOOPI_MODEL_FIRST=on after bake-off counts beat batch2. */
   const flModelFirst = process.env.FLOOPI_MODEL_FIRST === 'on' && !!flLang;
-  const flAgent = process.env.FLOOPI_AGENT !== 'off' && !!provider() && !aiDead && aiBudgetLeft();
+  const flAgent = process.env.FLOOPI_AGENT === 'on' && !!provider() && !aiDead && aiBudgetLeft(); /* v84 agent 62/293 crit172 vs v78 279/293 crit11: opt in only until trained */
   if (flLang && !flModelFirst && !flAgent) {
     try { const en = await flTranslateIn(q); if (en) { q = en; flTranslated = true; } }
     catch (e) { /* her brain still reads Telugu directly below */ }
