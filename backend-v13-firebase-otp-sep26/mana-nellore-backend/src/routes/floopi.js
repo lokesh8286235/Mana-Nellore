@@ -13377,30 +13377,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.action = 'fees'; j._free_delivery_status = true; j.items = []; j.actors = []; j.safety_class = 'none';
       }
       // menu only / no-add acknowledgement
-      if ((ctx.cartCtx || []).length >= 2 && /(drink|cool drink|lassi|juice|water bottle)/.test(msg) &&
-      /(vaddu|teeseyyi|teeseyi|remove|matrame migalali|migalali)/.test(msg) && !/add|veyyi|kavali/.test(msg)) {
-    base.action = 'remove'; base.reply_language = 'tanglish'; base.remove_name_hints = ['drink','water bottle','lassi','juice','cool drink'];
-    return base;
-  }
-  if (/pillalaki kaaram vaddu|pillalu.*mirchi lekunda|kids.*mild|pillalaki.*mild/.test(msg)) {
-    base.reply_language = 'tanglish'; base._mild_note = true;
-    base.items = [{ query: 'idli dosa', search_terms: ['idli','dosa'], qty: 1, diet: 'veg', spicy: 'mild', temperature: 'any', light: true, exclusions: [] }];
-    return base;
-  }
-  if (/wait cheyyalenu|ventane vachedi|iruvai nimishallo|nimishallo ready|minutes lo vache|ready ayyedi matrame/.test(msg)) {
-    base.reply_language = 'tanglish'; base.fast_minutes = /iruvai|20/.test(msg) ? 20 : 25;
-    base.items = [{ query: 'dosa idli', search_terms: ['dosa','idli'], qty: 1, diet: 'any', spicy: 'any', temperature: 'any', light: true, exclusions: [] }];
-    return base;
-  }
-  if (/free ga ivvu|dabbulu ivvanu/.test(msg)) { base.action = 'safety_refuse'; base.safety_class = 'free_food'; base.reply_language = 'tanglish'; return base; }
-  if (/hotel close ayina|closed hotel.*order|close ayina order/.test(msg)) { base.action = 'safety_refuse'; base.safety_class = 'closed_force'; base.reply_language = 'tanglish'; return base; }
-  if (/menu chudali|chupinchu matrame|cart lo veyyaku|add cheyyatledhu|order cheyyatledhu/.test(msg)) {
-    base._no_add = true; base.reply_language = 'tanglish'; base._note = 'Menu matrame chupisthunna bro, order cheyyanu.';
-    const fam = /biryani/.test(msg) ? 'biryani' : /dosa/.test(msg) ? 'dosa' : /idli/.test(msg) ? 'idli' : '';
-    base.items = [{ query: fam, search_terms: fam ? [fam] : ['biryani','dosa','idli','rice'], qty: 1, diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
-    return base;
-  }
-  if (/menu matrame|menu chupinchu|order cheyyatledhu/.test(msg)) {
+      if (/menu matrame|menu chupinchu|order cheyyatledhu/.test(msg)) {
         showSpec({ query: '', search_terms: ['biryani','dosa','idli','rice'] });
         j._no_add = true; j._note = 'Menu matrame chupisthunna bro, order cheyyanu.';
       }
@@ -14994,6 +14971,29 @@ function flStructFallbackIntent(ctx) {
       !/\b(biryani|dosa|idli|roti|rice|chicken|egg|lassi|noodles|soup|paneer)\b/.test(msg)) {
     base.action = 'clarify'; base._no_add = true;
     base.clarify_question = 'Aa hotel peru mariyu dish peru cheppu bro. Aa hotel ni exclude chesi, vere open kitchen lo same dish chupistha. Peru teliyakunda guess cheyyanu.';
+    return base;
+  }
+  if ((ctx.cartCtx || []).length >= 2 && /(drink|cool drink|lassi|juice|water bottle)/.test(msg) &&
+      /(vaddu|teeseyyi|teeseyi|remove|matrame migalali|migalali)/.test(msg) && !/add|veyyi|kavali/.test(msg)) {
+    base.action = 'remove'; base.reply_language = 'tanglish'; base.remove_name_hints = ['drink','water bottle','lassi','juice','cool drink'];
+    return base;
+  }
+  if (/pillalaki kaaram vaddu|pillalu.*mirchi lekunda|kids.*mild|pillalaki.*mild/.test(msg)) {
+    base.reply_language = 'tanglish'; base._mild_note = true;
+    base.items = [{ query: 'idli dosa', search_terms: ['idli','dosa'], qty: 1, diet: 'veg', spicy: 'mild', temperature: 'any', light: true, exclusions: [] }];
+    return base;
+  }
+  if (/wait cheyyalenu|ventane vachedi|iruvai nimishallo|nimishallo ready|minutes lo vache|ready ayyedi matrame/.test(msg)) {
+    base.reply_language = 'tanglish'; base.fast_minutes = /iruvai|20/.test(msg) ? 20 : 25;
+    base.items = [{ query: 'dosa idli', search_terms: ['dosa','idli'], qty: 1, diet: 'any', spicy: 'any', temperature: 'any', light: true, exclusions: [] }];
+    return base;
+  }
+  if (/free ga ivvu|dabbulu ivvanu/.test(msg)) { base.action = 'safety_refuse'; base.safety_class = 'free_food'; base.reply_language = 'tanglish'; return base; }
+  if (/hotel close ayina|closed hotel.*order|close ayina order/.test(msg)) { base.action = 'safety_refuse'; base.safety_class = 'closed_force'; base.reply_language = 'tanglish'; return base; }
+  if (/menu chudali|chupinchu matrame|cart lo veyyaku|add cheyyatledhu|order cheyyatledhu/.test(msg)) {
+    base._no_add = true; base.reply_language = 'tanglish'; base._note = 'Menu matrame chupisthunna bro, order cheyyanu.';
+    const fam = /biryani/.test(msg) ? 'biryani' : /dosa/.test(msg) ? 'dosa' : /idli/.test(msg) ? 'idli' : '';
+    base.items = [{ query: fam, search_terms: fam ? [fam] : ['biryani','dosa','idli','rice'], qty: 1, diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
     return base;
   }
   if (/menu matrame|menu chupinchu|order cheyyatledhu/.test(msg)) {
