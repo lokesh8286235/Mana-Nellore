@@ -14675,7 +14675,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       }
       // cheapest family: cheapest flag owns the pick, headline is min
       if (/(cheapest|cheap|takkuva rate|rate takkuva)/.test(msg) &&
-          !['safety_refuse','refuse_outside','remove','set_qty','add'].includes(j.action)) {
+          !['safety_refuse','refuse_outside','remove','set_qty'].includes(j.action) && !/(cart lo veyyi)/.test(msg)) {
         j.cheapest = true; j.wants_final_total = true;
         const fam40 = (msg.match(/\b(biryani|dosa|idli|roti|rice|lassi|coffee|noodles|soup)\b/) || [])[1];
         if (fam40 && (j.actors || []).length < 2) {
@@ -14691,8 +14691,8 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       // light ask: light family only, never a curry headline
       if (/\blight\b|baruvu leni|telika/.test(msg) && (j.actors || []).length < 2 &&
           !/(biryani|roti|chicken|egg|rice item|curry)/.test(msg) &&
-          !/(cart lo veyyi|add chey)/.test(msg) &&
-          !['safety_refuse','refuse_outside','remove','set_qty','add'].includes(j.action)) {
+          !/(cart lo veyyi)/.test(msg) &&
+          !['safety_refuse','refuse_outside','remove','set_qty'].includes(j.action)) {
         const veg40 = /\bveg\b|vegetarian/.test(msg) && !/non ?veg|egg|chicken/.test(msg);
         showSpec({ query: 'idli dosa soup curd rice', search_terms: ['idli','dosa','soup','curd rice'],
           qty: Math.max(1, j.people || 1), diet: veg40 ? 'veg' : 'any',
@@ -14702,8 +14702,8 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       }
       // filling diet scope: nonveg stays nonveg, veg stays veg
       if (/(filling|potta nind|kadupu nind)/.test(msg) && (j.actors || []).length < 2 &&
-          !/(cart lo veyyi|add chey)/.test(msg) &&
-          !['safety_refuse','refuse_outside','remove','set_qty','add'].includes(j.action)) {
+          !/(cart lo veyyi)/.test(msg) &&
+          !['safety_refuse','refuse_outside','remove','set_qty'].includes(j.action)) {
         const people40 = Math.max(1, j.people || 1);
         if (/non ?veg|maamsam|chicken|mutton/.test(msg) && !/non ?veg vaddu|chicken vaddu/.test(msg)) {
           showSpec({ query: 'biryani meals chicken rice', search_terms: ['biryani','meals','chicken','rice'],
@@ -15200,7 +15200,7 @@ function flStructExecute(s, it, ctx) {
         const mains = perSpec[0].filter((d) => !flDrinkDish(d) && !/^(roti|chapathi|naan|butter naan|plain rice)/i.test(d.name.trim()));
         const pool2 = mains.length ? mains : perSpec[0];
         const within = pool2.filter((d) => flStructQuote(s, [{ d, qty: q1 }], ctx.loc).grand <= budgetPaise);
-        if (within.length) pick = it.cheapest && q1 === 1 && budgetPaise < 25000
+        if (within.length) pick = it.cheapest && q1 === 1
           ? within.sort((a, b) => a.price_paise - b.price_paise)[0]
           : within.sort((a, b) => Math.abs(budgetPaise * 0.8 - flStructQuote(s, [{ d: a, qty: q1 }], ctx.loc).grand) -
               Math.abs(budgetPaise * 0.8 - flStructQuote(s, [{ d: b, qty: q1 }], ctx.loc).grand))[0];
@@ -15496,7 +15496,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v40_accuracy_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v41_accuracy_language', spec: 'final_v2.1' }; }
   return out;
 }
 
