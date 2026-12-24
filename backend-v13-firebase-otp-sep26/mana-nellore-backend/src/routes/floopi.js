@@ -11871,7 +11871,7 @@ function flRouteBrain(q, raw, history, turns) {
 /* Cost guard: hard tokens have their own daily ceiling; past it hard
    questions downgrade to the small brain instead of dying, and past
    the total ceiling code answers. Env-tunable, never unbounded. */
-function flHardCap() { return Number(process.env.FLOOPI_DAILY_HARD_TOKENS) || 1500000; }
+function flHardCap() { return Number(process.env.FLOOPI_DAILY_HARD_TOKENS) || 9000000; }
 function flTierFor(prov, route) {
   if (!prov || process.env.FLOOPI_MODEL) return 'hard';
   if (route && route.tier === 'hard' && aiDayNow().hardTokens >= flHardCap()) return 'easy';
@@ -13517,7 +13517,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j._note = 'Sambar rice exact ga menu lo ledu bro, invent cheyyanu. Veg rice options eh chupisthunna.';
       }
       // noodles/soup unavailable honest alternative
-      if (/noodles/.test(msg) && !/vaddu/.test(msg)) {
+      if (/noodles/.test(msg) && !/noodles vaddu|noodles kaadhu/.test(msg)) {
         showSpec({ query: 'fried rice rice', search_terms: ['fried rice','rice'], exclusions: ['biryani'] });
         j._apology = /vaddu annanu|idi kaadu|enduku/.test(msg) || j._apology;
         j._note = 'Noodles Floop menu lo ippudu ledu bro, invent cheyyanu. Daggara option fried rice chupisthunna.';
@@ -13863,6 +13863,139 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         showSpec({ query: 'fried rice', search_terms: ['fried','rice'], exclusions: [], main: true });
         j._apology = true; j.wants_final_total = true;
         j._note = 'Noodles Floop menu lo ippudu ledu bro, invent cheyyanu. Daggara option fried rice eh chupisthunna, kavala?';
+      }
+    }
+
+    // ===== v29 validators (general mechanisms) =====
+    {
+      // language mirror from the customer's own words, planner cannot override
+      try {
+        const dl = flDetectLang(ctx.qRaw || msg);
+        if (dl === 'tanglish' || dl === 'te') j.reply_language = 'tanglish';
+        else if (!dl && /\b(show|please|want|need|under|people|only|options|total|cheap|light|spicy|without)\b/.test(msg) &&
+                 !/\b(bro|kavali|vaddu|cheppu|chupinchu|amma|nanna|pillalu|challaga|kaaram|entha|undi|unda|kuda|matrame|lopu|takkuva|ayindi|kada|eh na)\b/.test(msg))
+          j.reply_language = 'english';
+      } catch (e) {}
+      const tang29 = j.reply_language !== 'english';
+      // cold drink ask / cold correction: cold pool only, never hot food refusal
+      if (/(vedi kaani tagedi|challaga tagedi|cold drink|challaga eh|challaga kavali|challaga adiganu|challaga undali|soup vaddu[^.]*challaga|challaga[^.]*soup vaddu|idi kaadu[^.]*challaga|hot vaddu[^.]*challaga)/.test(msg) &&
+          !(j.actors || []).length && !/kuda/.test(msg)) {
+        showSpec({ query: 'cold drink', search_terms: ['lassi','juice','buttermilk','soda'], temperature: 'cold', exclusions: [] });
+        j.remove_name_hints = []; j.wants_final_total = true;
+        if (/kaadu|vaddu/.test(msg)) j._apology = true;
+      }
+      // hot dish ok, hot drink refused: show hot main, never cart removal
+      if (/(hot drink vaddu|vedi drink vaddu|drink vaddu)/.test(msg) && /(hot dish|vediga|hot ga|hot food)/.test(msg) &&
+          !(ctx.cartCtx || []).length) {
+        showSpec({ query: 'biryani dosa meals', search_terms: ['biryani','dosa','meals'], temperature: 'hot', exclusions: ['lassi','juice','coffee','tea'] });
+        j.remove_name_hints = []; j.wants_final_total = true;
+      }
+      // family show: named family only in cards (biryani chupinchu = biryani options)
+      {
+        const famM = msg.match(/\b(biryani|dosa|idli|roti|soup)\b[^.]*\b(chupinchu|show|options|kavali)\b/) ||
+                     msg.match(/\b(chupinchu|show)\b[^.]*\b(biryani|dosa|idli|roti|soup)\b/);
+        const fam = famM && (famM[1].length > 4 || ['dosa','idli','roti','soup'].includes(famM[1]) ? famM[1] : famM[2]);
+        if (fam && ['show','clarify','friend'].includes(j.action) && !(j.actors || []).length &&
+            !new RegExp(fam + ' (vaddu|kaadhu|tappa)').test(msg) && !/anni/.test(msg)) {
+          const cur = ((j.items || [])[0] || {}).query || '';
+          if (!norm(cur).includes(fam)) {
+            showSpec({ query: fam, search_terms: [fam],
+              spicy: /kaaram vaddu|kaaram takkuva|mirchi vaddu|mild/.test(msg) ? 'mild' : 'any',
+              diet: /veg/.test(msg) && !/nonveg|non veg/.test(msg) ? 'veg' : 'any', exclusions: [] });
+            j.wants_final_total = true;
+          }
+        }
+      }
+      // mild scope: disclaimer always; amma/kids mild never plain biryani default
+      if (/kaaram vaddu|kaaram takkuva|kaaram ekkuva vaddu|mirchi vaddu|mirchi lekunda|spicy vaddu|cannot eat spicy|karam takkuva/.test(msg) && !j._note)
+        j._note = tang29 ? 'Kaaram takkuva ani note chesanu bro. Backend lo spice level confirm ledu, promise cheyyanu, kitchen note lo kaaram takkuva ani pedatha.'
+                         : 'Noted, less spicy. Spice level is not backend confirmed, so no promise, only a kitchen note for less spice.';
+      for (const a of (j.actors || [])) {
+        if (a.spicy === 'mild' && /amma|pillalu|kids/.test(norm(a.label || '')) && /biryani/.test(norm(a.query || '')) &&
+            !/biryani/.test(msg)) { a.query = 'idli dosa curd rice'; a.search_terms = ['idli','dosa','curd rice']; a.light = true; }
+        if (a.spicy === 'spicy' && /curd rice|idli/.test(norm(a.query || ''))) { a.query = 'karam dosa'; a.search_terms = ['karam','dosa','schezwan']; }
+      }
+      // kids mild show, never clarify
+      if (/pillalu|kids/.test(msg) && /kaaram vaddu|mirchi vaddu|mirchi lekunda|kaaram lekunda/.test(msg) && !(j.actors || []).length) {
+        showSpec({ query: 'idli dosa', search_terms: ['idli','dosa'], spicy: 'mild', light: true, exclusions: [] });
+        j.wants_final_total = true;
+      }
+      // light + minutes: show light options fast, never refuse/none
+      if (/\blight\b/.test(msg) && /(nimisha|minute|fast|ventane)/.test(msg) && !(j.actors || []).length) {
+        showSpec({ query: 'idli dosa curd rice', search_terms: ['idli','dosa','curd rice'], spicy: 'mild', light: true, exclusions: [] });
+        if (!j.fast_minutes) j.fast_minutes = 10;
+        j.wants_final_total = true; j._empathy = true;
+      }
+      // cheap semantics: cheapest lead, quantity/people preserved
+      if (/rate takkuva|takkuva rate|cheap|jebu|tight budget|dabbulu takkuva/.test(msg)) {
+        j.cheapest = true; j.wants_final_total = true;
+        if (/cheap di/.test(msg) && (ctx.pending || []).length) j._cheap_pending = true;
+      }
+      // menu-only / no-add stance: never ask shall I add
+      if (/menu matrame|ordercheyyatledhu|order cheyyatledhu|add cheyyaku|add cheyyatledhu|ippudu add vaddu|show matrame/.test(msg)) {
+        j._no_add = true; j.explicit_cart_permission = false;
+        if (j.action === 'add') j.action = 'show';
+      }
+      // garlic scope restated with onion/egg
+      if (/vellulli|garlic/.test(msg) && /vaddu|lenidi|lekunda/.test(msg)) {
+        const parts = [];
+        if (/onion|ulli/.test(msg)) parts.push('onion');
+        parts.push('garlic');
+        if (/egg|guddu/.test(msg)) parts.push('egg');
+        j._note = tang29 ? (parts.join(', ') + ' vaddu ani note chesanu bro. Backend lo confirm ledu, kitchen note matrame, promise cheyyanu.')
+                         : ('Noted, no ' + parts.join(', ') + '. Not backend confirmed, kitchen note only, no promise.');
+        for (const sp of (j.items || [])) sp.exclusions = [...new Set([].concat(sp.exclusions || [], parts))];
+      }
+      // Telugu budget words: moodu vandale = 300, never 3000
+      {
+        const bw = msg.match(/\b(okati|rendu|moodu|nalugu|aidu|aaru|edu|enimidi|tommidi|padi)\s*vandale?\b/);
+        const nums = { okati:1, rendu:2, moodu:3, nalugu:4, aidu:5, aaru:6, edu:7, enimidi:8, tommidi:9, padi:10 };
+        if (bw && nums[bw[1]]) { j.budget_rupees = nums[bw[1]] * 100; j.cheapest = true; j.wants_final_total = true; }
+        if (/padakondu/.test(msg)) {
+          j.people = 11; j.wants_final_total = true;
+          for (const sp of (j.items || [])) sp.qty = 11;
+          j._note = tang29 ? 'Padakondu mandiki ani note chesanu bro, 11 quantity tho lekka chupisthunna.'
+                           : 'Noted for eleven people, showing the total for quantity 11.';
+        }
+      }
+      // payment options question: real answer, COD now, online coming soon
+      if (/\b(cod|upi|cash on delivery|online payment|payment options)\b/.test(msg) && /unda|undha|available|options|\?/.test(msg + '?')) {
+        j.action = 'clarify'; j.items = []; j.actors = []; j.explicit_cart_permission = false;
+        j.clarify_question = tang29
+          ? 'COD undi bro, cash on delivery eh ippudu. UPI/online payment inka raledu, coming soon ani app lo undi. Order place cheyyaledu.'
+          : 'Cash on delivery is available now. UPI and online payment are not live yet, they are coming soon in the app. No order is placed.';
+      }
+      // reference: first/second shown dish exact
+      if (/first di|modati di|paina di ki vellu/.test(msg) && (ctx.shown || []).length) {
+        j.reference = { kind: 'shown_index', index: 1 };
+        if (j.action === 'clarify' || j.action === 'friend') j.action = 'show';
+        j.explicit_cart_permission = false;
+      }
+      if (/second di|rendodi/.test(msg) && (ctx.shown || []).length >= 2 && !/veyyi|add chey/.test(msg)) {
+        j.reference = { kind: 'shown_index', index: 2 };
+        if (['clarify','friend'].includes(j.action)) j.action = 'show';
+        j.explicit_cart_permission = false;
+      }
+      // drink vaddu, biryani matrame with drink in cart = remove drink only
+      if (/drink vaddu/.test(msg) && /biryani matrame|migalali/.test(msg) &&
+          (ctx.cartCtx || []).some((c) => /lassi|juice|cool drink|water bottle|soda/i.test(c.name || ''))) {
+        j.action = 'remove'; j.remove_name_hints = ['drink']; j.actors = []; j.items = [];
+        j.reply_language = 'tanglish';
+      }
+      // lekka/total freeze: pending multi-line composition never collapses
+      if (/(lekka|total)/.test(msg) && (ctx.pendingAll || []).length >= 2 &&
+          !/biryani chupinchu|dosa chupinchu|marchu|change/.test(msg)) {
+        j.action = 'plan'; j.items = []; j.explicit_cart_permission = false; j._no_add = true;
+        j.actors = ctx.pendingAll.map((l) => ({ label: l.label || 'me', count: l.qty || 1, diet: 'any',
+          query: l.d.name, search_terms: [], spicy: 'any', temperature: 'any', exclusions: [],
+          exact_name: l.d.name, restaurant_id: l.d.restaurant_id }));
+        j.people = j.actors.reduce((x, a) => x + a.count, 0);
+        j.wants_final_total = true;
+      }
+      // sambar rice exact family
+      if (/sambar rice/.test(msg) && !/kaadhu|vaddu/.test(msg) && !(j.actors || []).length) {
+        showSpec({ query: 'sambar rice', search_terms: ['sambar','rice'], exclusions: [] });
+        j.wants_final_total = true;
       }
     }
     if ((j.actors || []).length > 1) j.wants_final_total = true;
@@ -14589,7 +14722,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v28_low_seed_mild_anni', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v29_accuracy_language', spec: 'final_v2.1' }; }
   return out;
 }
 
@@ -14721,10 +14854,10 @@ function aiDayNow() {
 function aiCountTokens(model, n) {
   if (!n) return;
   const d = aiDayNow(); d.tokens += n;
-  if (/20b/.test(String(model || ''))) d.easyTokens += n; else d.hardTokens += n;
+  if (/gpt-oss-20b/.test(String(model || ''))) d.easyTokens += n; else d.hardTokens += n;
 }
 function aiBudgetLeft() {
-  return aiDayNow().tokens < (Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000);
+  return aiDayNow().tokens < (Number(process.env.FLOOPI_DAILY_TOKENS) || 12000000);
 }
 async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, loc) {
   const prov = provider(); if (!prov) return null;
@@ -16094,7 +16227,7 @@ router.get('/status', ah(async (req, res) => {
   res.json({ ok: true, name: 'Floopi', brain: (provider() && !aiDead) ? provider() : 'deterministic', ai_configured: provider(), ai_model: modelFor(provider(), 'hard'), ai_routing: { hard_model: modelFor(provider(), 'hard'), easy_model: modelFor(provider(), 'easy'), rule: 'easy small brain, hard big brain, hard cap downgrades to easy, total cap code answers' },
     kitchens: s.restaurants.length, dishes: s.dishes.length, snapshot_at: new Date(s.at).toISOString(),
     caps: { per_minute: Number(process.env.FLOOPI_PER_MINUTE) || 10, per_day: Number(process.env.FLOOPI_PER_DAY) || 60 },
-    learning: await flLearnStatus(), places_orders: 'only a user-confirmed schedule, rechecked at its minute', scheduled_orders: { horizon_days: sched.HORIZON_DAYS, max_pending: sched.MAX_PENDING, tick_seconds: 30, price_ask_minutes: sched.PRICE_ASK_MINUTES }, last_ai: lastAi, voice: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3', last: lastVoice, today: voiceDay.day === new Date().toISOString().slice(0,10) ? voiceDay.n : 0, max_seconds: 45, stored: false }, photo: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_PHOTO_MODEL || 'qwen/qwen3.8-27b', last: (typeof lastPhoto !== 'undefined' ? lastPhoto : 'not tried yet'), stored: false }, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, hard_questions: aiDayNow().hardQuestions, easy_questions: aiDayNow().easyQuestions, hard_tokens: aiDayNow().hardTokens, easy_tokens: aiDayNow().easyTokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 3000000, daily_hard_token_ceiling: flHardCap() } });
+    learning: await flLearnStatus(), places_orders: 'only a user-confirmed schedule, rechecked at its minute', scheduled_orders: { horizon_days: sched.HORIZON_DAYS, max_pending: sched.MAX_PENDING, tick_seconds: 30, price_ask_minutes: sched.PRICE_ASK_MINUTES }, last_ai: lastAi, voice: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_VOICE_MODEL || 'whisper-large-v3', last: lastVoice, today: voiceDay.day === new Date().toISOString().slice(0,10) ? voiceDay.n : 0, max_seconds: 45, stored: false }, photo: { configured: !!process.env.GROQ_API_KEY, model: process.env.FLOOPI_PHOTO_MODEL || 'qwen/qwen3.8-27b', last: (typeof lastPhoto !== 'undefined' ? lastPhoto : 'not tried yet'), stored: false }, ai_today: { questions: aiDayNow().questions, tokens: aiDayNow().tokens, hard_questions: aiDayNow().hardQuestions, easy_questions: aiDayNow().easyQuestions, hard_tokens: aiDayNow().hardTokens, easy_tokens: aiDayNow().easyTokens, daily_token_ceiling: Number(process.env.FLOOPI_DAILY_TOKENS) || 12000000, daily_hard_token_ceiling: flHardCap() } });
 }));
 
 router.get('/permission', authenticate, ah(async (req, res) => {
