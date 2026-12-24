@@ -16587,7 +16587,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v56_general_solver', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v57_general_solver', spec: 'final_v2.1' }; }
   return out;
 }
 
@@ -19272,7 +19272,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
      "inkonchem takkuva di chupinchu" (show me a cheaper one) came back
      as a REMOVE card from the brain. Code has the last word. */
   if ((out.actions || []).some((a) => a && (a.type === 'cart_remove' || a.type === 'cart_clear')) &&
-      !/\b(remove|delete|take out|drop|clear|empty|cancel|teseyi|teeseyi|khali|vaddu|migalali)\b|matrame unch|cancel that/.test(norm(q) + ' ' + qRaw.toLowerCase())) {
+      !/\b(remove|delete|take out|drop|clear|empty|cancel|teseyi|teeseyi|khali|vaddu|migalali|badulu|marchu|instead|swap)\b|matrame unch|cancel that/.test(norm(q) + ' ' + qRaw.toLowerCase())) {
     const det = await deterministic(s, q, req.user, hist, cartCtx, turns).catch(() => null);
     out = det ? Object.assign(det, { brain: 'deterministic' })
       : Object.assign(reply('I have not changed your cart. Tell me a dish, a budget, or say “cheaper” and I will show real options.'), { brain: 'deterministic' });
