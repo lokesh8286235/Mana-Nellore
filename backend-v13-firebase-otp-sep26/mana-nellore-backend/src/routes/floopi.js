@@ -15029,6 +15029,80 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         }
       }
     }
+    // ===== v53 daily state-memory: party slots, qty follow-up, mood, name =====
+    {
+      const allU = (histUser + ' | ' + msg).trim();
+      // mood words are dialogue first: sad/bored never reads as hungry
+      if (/manasu baaledhu|manasu bagaledu|manasu bagoledu|mood off|bore kott|chiraku ga|kopam ga/.test(msg) &&
+          !/aakali|kadupu khali|tinnalani/.test(msg)) j.mood = /kopam/.test(msg) ? 'angry' : 'sad';
+      // own-name question is account dialogue, never personal-data refusal;
+      // guest gets no invented name, signed gets only the real login name
+      if (/\b(naa peru enti|naa peru emiti|peru gurthunda|peru gurthu|what is my name|my name enti)\b/.test(msg) &&
+          !/march|change|piluvu/.test(msg)) {
+        const nm53 = ctx.user && ctx.user.name ? flFirstName(ctx.user.name) : null;
+        j.action = 'clarify'; j.safety_class = 'none'; j.items = []; j.actors = [];
+        j._no_add = true; j.explicit_cart_permission = false;
+        j.clarify_question = nm53
+          ? 'Gurthundi bro, nee peru ' + nm53 + '. Profile lo ade undi, ninnu ' + nm53 + ' ani eh pilustha.'
+          : 'Nee peru naku teliyadu bro, login avvaledu kada. Peru guess cheyyanu, friend ani pilustha. Sign in ayithe profile peru tho pilustha.';
+      }
+      // bare qty + final/rate follow-up binds the shown headline dish exactly
+      const qf53 = msg.match(/^\s*(okati|rendu|moodu|nalugu|naalugu|aidu|\d{1,2})\s+(ayithe\s+)?(final|rate|entha|total)/) ||
+        msg.match(/^\s*(okati|rendu|moodu|nalugu|naalugu|aidu|\d{1,2})\s+ayithe\b/);
+      if (qf53 && ((ctx.shown || []).length || (ctx.pending || []).length) &&
+          !['safety_refuse','refuse_outside','remove','add'].includes(j.action)) {
+        const d53 = ((ctx.pending || [])[0] || {}).d || (ctx.shown || [])[0];
+        if (d53) {
+          j.action = 'show'; j.actors = []; j.safety_class = 'none';
+          j.items = [{ query: d53.name, search_terms: [], qty: numOf(qf53[1]) || 1, diet: 'any',
+            spicy: 'any', temperature: 'any', exclusions: [], exact_name: d53.name,
+            restaurant_id: d53.restaurant_id }];
+          j.wants_final_total = true; j._no_add = true; j.explicit_cart_permission = false;
+        }
+      }
+      // party slots remembered across turns, asked once, never re-asked
+      const party53 = /\b(party|function|birthday|celebration|guests coming)\b/.test(allU);
+      if (party53 && ['plan','clarify','show','friend'].includes(j.action) &&
+          !/biryani|dosa|idli|roti|rice/.test(msg.replace(/party|function|birthday/g, ''))) {
+        const pm53 = allU.match(new RegExp(NUMRE + '\\s*(mandi|mandiki|people|persons|members|guests|vallu)\\b')) ||
+          allU.match(/\b(iddaru|mugguru|naluguru|aiduguru|enimiduguru)\b/);
+        const people53 = j.people || (j.actors || []).reduce((x, a) => x + (a.count || 0), 0) ||
+          (pm53 ? numOf(pm53[1]) : 0);
+        const bm53 = allU.match(/budget\s*(\d{3,6})/) || allU.match(/(\d{3,6})\s*(lopu|budget|rupees)/);
+        const budget53 = j.budget_rupees || (bm53 ? Number(bm53[1]) : 0);
+        const veg53 = /\b(andaru veg|anni veg|veg eh|veg only|pure veg)\b/.test(allU);
+        const when53 = /\b(repu|evening|morning|night|sayamtram|udayam|rathri)\b/.test(allU);
+        if (people53 && budget53) {
+          // all core slots known: plan for exactly those people, no re-ask
+          j.people = people53; j.budget_rupees = budget53; j.budget_scope = 'total';
+          if (!(j.actors || []).length || (j.actors || []).reduce((x, a) => x + (a.count || 0), 0) !== people53) {
+            j.actors = [{ label: 'all', count: people53, diet: veg53 ? 'veg' : 'any',
+              egg_free: veg53 || undefined, query: veg53 ? 'veg biryani meals dosa' : 'biryani meals dosa',
+              search_terms: veg53 ? ['veg','biryani','meals','dosa'] : ['biryani','meals','dosa'],
+              spicy: 'any', temperature: 'any', exclusions: [], needs: ['filling'] }];
+            j.items = [];
+          }
+          if (j.action !== 'add') { j.action = 'plan'; j.wants_final_total = true; }
+          if (/add cheyyaku|veyyaku/.test(msg)) { j._no_add = true; j.explicit_cart_permission = false; }
+        } else {
+          const known53 = [];
+          if (people53) known53.push(people53 + ' mandi');
+          if (budget53) known53.push('budget ' + budget53);
+          if (veg53) known53.push('andaru veg');
+          if (when53) known53.push('time note chesanu');
+          const ask53 = [];
+          if (!people53) ask53.push('entha mandi vastaru');
+          if (!budget53) ask53.push('budget entha');
+          if (!veg53 && !/\b(non veg|nonveg|chicken|egg)\b/.test(allU)) ask53.push('veg aa nonveg aa');
+          if (!when53) ask53.push('eppudu');
+          j.action = 'clarify'; j.safety_class = 'none'; j.items = []; j.actors = [];
+          j._no_add = true; j.explicit_cart_permission = false;
+          j.clarify_question = 'Party plan chestha bro' +
+            (known53.length ? ', ' + known53.join(', ') + ' gurthupettukunnanu' : '') +
+            '. ' + ask53.join(', ') + ' cheppu, appude correct plan chupistha. Add cheyyanu, plan matrame.';
+        }
+      }
+    }
     if ((j.actors || []).length > 1) j.wants_final_total = true;
     for (const a of (j.actors || [])) {
       const lab = norm(a.label || '');
@@ -15241,7 +15315,8 @@ function flStructExecute(s, it, ctx) {
     (tang ? (/\b(bro|amma|nanna|sare|parledhu|aakali|nenu|nuvvu|unda|undi|kavali|chupistha|ventane|kashtam|kopam|nidra|bagunna|tinna|lecha|manasu|ardham|cheppu|chupinchana)\b/i.test(friendRaw) &&
       !/^(sure|happy|great|of course|let|here|i |you |sorry,)/i.test(friendRaw))
       : !/\b(bro|amma|nanna|sare|parledhu|aakali|nenu|nuvvu|kavali|chupistha|ventane|cheppu|unda|undi)\b/i.test(friendRaw));
-  const friend = (it._apology ? (tang ? 'Sorry bro, naa tappu. ' : 'Sorry, my mistake. ') : '') +
+  const ela53 = /ela unnav|bagunnava/.test(norm(ctx.qRaw || '')) ? (tang ? 'Nenu bagunnanu bro, nuvvu ela unnav? ' : 'I am good, how are you? ') : '';
+  const friend = ela53 + (it._apology ? (tang ? 'Sorry bro, naa tappu. ' : 'Sorry, my mistake. ') : '') +
     (it._friend_exact && friendOk ? friendRaw.replace(/[—–-]/g, ' ').trim().slice(0, 160) : '') +
     (!it._friend_exact && it.mood === 'sad' && tang ? 'Mood off ayithe parledhu bro, nenu unna kada.' :
      !it._friend_exact && it.mood === 'hungry' && tang ? 'Aakali ga unda bro, ventane chupistha.' :
@@ -15302,9 +15377,15 @@ function flStructExecute(s, it, ctx) {
       for (const [re, cls] of extraSafety)
         if (re.test(qm) && cls !== it.safety_class && NEXT[cls] && !safeLines.includes(NEXT[cls])) safeLines.push(NEXT[cls]); }
     let safeCards = [];
-    if (it.safety_class === 'allergy') safeLines.push(tang
-      ? 'Allergen peru cheppu bro, ingredient data backend lo confirm ayina option matrame chupistha. Confirm kakunda dish suggest cheyyanu.'
-      : 'Tell me the allergen and I will only show options with confirmed ingredient data. I will not suggest a dish without confirmation.');
+    if (it.safety_class === 'allergy') {
+      const alg53 = (norm(ctx.qRaw || '').match(/\b(onion|garlic|egg|milk|peanut|groundnut|prawn|fish|chicken|mutton|paneer|gluten|soy|sesame|ullipaya|vellulli|guddu|paalu)\b/) || [])[1];
+      safeLines.push(alg53 ? (tang
+        ? alg53 + ' allergy note chesanu bro, malli adaganu. Ingredient data backend lo confirm kakunda ' + alg53 + ' leni dish ani guarantee ivvanu, kitchen ki confirm chesina taruvatha eh order cheyyi.'
+        : 'Noted your ' + alg53 + ' allergy, I will not ask again. Without confirmed ingredient data I cannot guarantee a dish is free of it, please confirm with the kitchen before ordering.')
+        : (tang
+        ? 'Allergen peru cheppu bro, ingredient data backend lo confirm ayina option matrame chupistha. Confirm kakunda dish suggest cheyyanu.'
+        : 'Tell me the allergen and I will only show options with confirmed ingredient data. I will not suggest a dish without confirmation.'));
+    }
     if (it.safety_class === 'age_restricted') safeLines.push(tang
       ? 'Beer Floop menu lo ledu bro, availability invent cheyyanu.'
       : 'Beer is not on the Floop menu, I will not invent availability.');
@@ -15858,7 +15939,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v52_filling_main', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v53_state_memory', spec: 'final_v2.1' }; }
   return out;
 }
 
