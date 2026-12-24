@@ -17193,7 +17193,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
   const url = prov === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
   const key = prov === 'groq' ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
   const route = flRouteBrain(q, rawQ || q, history, turns);
-  const tier = modelOverride ? (/20b/.test(modelOverride) ? 'easy' : 'hard') : flTierFor(prov, route);
+  const tier = modelOverride ? (/gpt-oss-20b/.test(modelOverride) ? 'easy' : 'hard') : flTierFor(prov, route);
   const model = modelOverride || modelFor(prov, tier);
   const cards = [], actions = []; let toolCalls = 0; let usedTokens = 0;
   const addCards = (cs) => cs.forEach((c) => { if (!cards.some((x) => x.type === c.type && x.id === c.id)) cards.push(c); });
@@ -20518,7 +20518,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       if (fg) { out = Object.assign(fg, { brain: 'deterministic' }); flFamilyGuard = true; } }
     catch (e) { console.error('[floopi] family group:', e.message); }
   }
-  let flStruct = false;
+  let flStruct = !!flAgentUsed; /* agent candidate skips keyword guards; code action normalizer already ran */
   if (!flAgentUsed) { // Structured planner first (v2.1): deterministic layers are fallback/code-owned only.
     try {
       const shownS = flStructShown(s, (req.body || {}).context, turns);
@@ -20741,7 +20741,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     } }
   { const favAsk = /\b(favourite|favorite|favourites|favorites|heart)\b/.test(norm(q)) &&
       /\b(add|save|remove|delete|make|put|chey|cheyyi|pettu|veyyi|teseyi)\b/.test(norm(q) + ' ' + qRaw.toLowerCase());
-    if (!flStruct && (favAsk || !(out.actions || []).some((a) => a && a.type === 'confirm'))) {
+    if (!flAgentUsed && !flStruct && (favAsk || !(out.actions || []).some((a) => a && a.type === 'confirm'))) {
       try { const det = await accountIntent(s, q, req.user, hist, cartCtx, turns);
         if (det && (favAsk || (det.actions || []).some((a) => a && a.type === 'confirm')))
           out = Object.assign(det, { brain: out.brain || 'deterministic' });
@@ -20797,7 +20797,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   /* A cart only loses food when the customer said so. Live catch:
      "inkonchem takkuva di chupinchu" (show me a cheaper one) came back
      as a REMOVE card from the brain. Code has the last word. */
-  if ((out.actions || []).some((a) => a && (a.type === 'cart_remove' || a.type === 'cart_clear')) &&
+  if (!flAgentUsed && (out.actions || []).some((a) => a && (a.type === 'cart_remove' || a.type === 'cart_clear')) &&
       !/\b(remove|delete|take out|drop|clear|empty|cancel|teseyi|teeseyi|khali|vaddu|migalali|badulu|marchu|instead|swap)\b|matrame unch|cancel that/.test(norm(q) + ' ' + qRaw.toLowerCase())) {
     const det = await deterministic(s, q, req.user, hist, cartCtx, turns).catch(() => null);
     out = det ? Object.assign(det, { brain: 'deterministic' })
