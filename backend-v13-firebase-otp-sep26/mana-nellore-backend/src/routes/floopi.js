@@ -2173,7 +2173,7 @@ function flPeopleBudgetIntent(s, q, original, explicit) {
         for(const c of combos){
           const total=c.reduce((x,i)=>x+i.d.price_paise*i.qty,0);
           if(total>cap)continue;
-          const score=total+Math.min(20000,c.reduce((x,i)=>x+(i.d.ordered_count||0),0)*100)+(bothMix&&c.length>1?50000:0)+c.reduce((x,i)=>x+(/biryani|rice|meals|dosa|idli|roti|naan|paratha|pongal|upma/i.test(i.d.name)?40000:0),0);
+          const target70=Math.round(cap*0.9);const score=-Math.abs(total-target70)*3-Math.max(0,Math.round(cap*0.8)-total)*4+Math.min(3000,c.reduce((x,i)=>x+(i.d.ordered_count||0),0)*10)+(bothMix&&c.length>1?2000:0);
           if(!bestPlan||score>bestPlan.score)bestPlan={rid,items:c,total,score};
         }
       }
@@ -3648,6 +3648,24 @@ function flNegationGuard(s, out, original, translated) {
    answer is remembered: people + budget plan for exactly them.
    Named roles (amma, nanna...) are a headcount; a family pack or a
    restaurant name is not a group ask. */
+/* Radio choice groups for slot questions (members / budget / veg).
+   UI only: reply text and brain are unchanged; the app sends the
+   selected values back as one ordinary message. */
+function flFamilyChoices(tang, people, budget, veg, bothMix) {
+  const groups = [];
+  if (!people) groups.push({ id: 'people', title: tang ? 'Yentha mandhi?' : 'How many people?',
+    options: [2,3,4,5,6].map((n) => ({ label: tang ? n + ' mandi' : n + ' people',
+      value: tang ? n + ' mandi' : n + ' people', selected: n === 4 })) });
+  if (!budget) groups.push({ id: 'budget', title: tang ? 'Budget entha?' : 'What is the budget?',
+    options: [500,1000,1500,2000].map((n) => ({ label: '₹' + n,
+      value: 'budget ' + n, selected: n === 1000 })) });
+  if (veg == null && !bothMix) groups.push({ id: 'veg', title: tang ? 'Veg na, non veg na?' : 'Veg or non-veg?',
+    options: [
+      { label: tang ? 'Rendu' : 'Both', value: tang ? 'rendu' : 'both', selected: true },
+      { label: 'Veg', value: 'veg' },
+      { label: 'Non veg', value: 'non veg' }] });
+  return groups.length ? { groups, cta: tang ? 'Plan chey' : 'Make my plan' } : null;
+}
 function flFamilyGroupIntent(s, q, original, hist, turns) {
   const raw = String(original || q || '');
   const cur = (' ' + norm(q) + ' ' + raw.toLowerCase() + ' ').replace(/(\d),(\d)/g, '$1$2');
@@ -3715,7 +3733,8 @@ function flFamilyGroupIntent(s, q, original, hist, turns) {
       return reply('Sare, family ki ' + (budget ? rs(budget * 100) + ' lopu ' : '') +
         'ready chestha. ' + bits.join(', ') + '?',
         { suggestions: people ? ['Budget 1000, rendu', 'Budget 1000, veg']
-          : ['4 mandi, rendu', '5 mandi, veg', '6 mandi, non veg'] });
+          : ['4 mandi, rendu', '5 mandi, veg', '6 mandi, non veg'],
+          choices: flFamilyChoices(true, people, budget, veg, bothMix) });
     }
     const bits = [];
     if (!people) bits.push('how many people');
@@ -3725,7 +3744,8 @@ function flFamilyGroupIntent(s, q, original, hist, turns) {
       (budget ? ' under ' + rs(budget * 100) : '') + '. ' +
       bits.join(', ').replace(/^./, (c) => c.toUpperCase()) + '?',
       { suggestions: people ? ['Budget 1000, both', 'Budget 1000, veg']
-        : ['4 people, both', '5 people, veg', '6 people, non-veg'] });
+        : ['4 people, both', '5 people, veg', '6 people, non-veg'],
+        choices: flFamilyChoices(false, people, budget, veg, bothMix) });
   }
   const plan = flPeopleBudgetIntent(s,
     people + ' people under ' + budget + (bothMix ? ' veg non veg mix plan'
@@ -18183,7 +18203,7 @@ async function flSaveTurn(user, q, out) {
     await db.query('INSERT INTO floopi_messages (user_id, role, body) VALUES ($1, $2, $3)',
       [user.id, 'assistant', JSON.stringify({
         reply: out.reply || '', cards: out.cards || [],
-        actions: out.actions || [], suggestions: out.suggestions || []
+        actions: out.actions || [], suggestions: out.suggestions || [], choices: out.choices || null
       })]);
     await db.query(
       `DELETE FROM floopi_messages WHERE user_id = $1 AND id NOT IN
