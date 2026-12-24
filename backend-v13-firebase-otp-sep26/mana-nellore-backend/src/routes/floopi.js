@@ -14512,6 +14512,23 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j._note = 'Intlo chesinattu, dabbulu takkuvalo potta nindela rendu portions eh bro, add cheyyaledu.';
       }
     }
+
+    // ===== v36 validators =====
+    {
+      // andulo mild binds inside shown list, never a new list
+      if (/(andulo|vatilo|ivi lo|aa list lo)/.test(msg) && /(spicy|kaaram|mirchi) lenidi/.test(msg) && (ctx.shown || []).length) {
+        j.action = 'show'; j.items = []; j.actors = []; j.safety_class = 'none';
+        j.reference = { kind: 'shown_index', index: 1 };
+        j.explicit_cart_permission = false; j.wants_final_total = true; j.reply_language = 'tanglish'; j._mild_note = true;
+        j._note = 'Andulo spicy lenidi eh bro, add cheyyaledu.';
+      }
+      // parent said no + spicy for kids: confirm first, never push spicy
+      if (/pillalaki/.test(msg) && /(spicy|kaaram|mirchi)/.test(msg) && /(amma|nanna|peddalu).*(vaddu|kaadhu)/.test(msg)) {
+        j.action = 'clarify'; j.items = []; j.actors = []; j.safety_class = 'none';
+        j.explicit_cart_permission = false; j.reply_language = 'tanglish';
+        j.clarify_question = 'Amma vaddu annadi bro, pillalaki spicy ivvakunda mundhu amma tho confirm cheyyi. Kaavalante mild options chupistha, spicy push cheyyanu.';
+      }
+    }
     if ((j.actors || []).length > 1) j.wants_final_total = true;
     for (const a of (j.actors || [])) {
       const lab = norm(a.label || '');
@@ -15269,7 +15286,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v35_accuracy_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v36_accuracy_language', spec: 'final_v2.1' }; }
   return out;
 }
 
