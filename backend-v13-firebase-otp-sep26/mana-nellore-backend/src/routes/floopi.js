@@ -11949,7 +11949,7 @@ async function flStructModel(system, user, modelOverride) {
           response_format: { type: 'json_object' },
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
         }, /gpt-oss/.test(model)
-          ? { reasoning_effort: 'low', include_reasoning: false, max_completion_tokens: 3000 }
+          ? { reasoning_effort: 'medium', include_reasoning: false, max_completion_tokens: 6000, seed: 42 }
           : { max_tokens: 1600 })) });
       clearTimeout(timer);
       if (res.status === 429 || res.status >= 500) {
@@ -13948,7 +13948,8 @@ function flStructDishBad(d, spec) {
     if (e === 'sweet' && flSweetDish(d)) return true;
     if (name.includes(e) || text.includes(' ' + e + ' ')) return true;
   }
-  if (spec.spicy === 'mild' && (flSpicyDish(d) || /masala dosa|dum biryani|fry piece|schezwan|karam/.test(name))) return true;
+  if (spec.spicy === 'mild' && (flSpicyDish(d) || /masala dosa|dum biryani|fry piece|schezwan|karam|podi|mirchi|chilli|chili|pepper|guntur|\b65\b|\b555\b/.test(name))) return true;
+  if (spec.spicy === 'mild' && /biryani/.test(name) && !/biryani/.test(norm(spec.query || '')) && spec.diet !== 'chicken') return true;
   if (spec.spicy === 'mild' && /biryani/.test(name) && /dum|fry|roast|schezwan|spl|\bfp\b/.test(name)) return true;
   { const q = norm(spec.query || '');
     const fam = ['biryani','dosa','idli','roti','rice','noodles','soup','lassi','juice'].find((f) => q.split(' ').includes(f));
@@ -14207,9 +14208,13 @@ function flStructExecute(s, it, ctx) {
       cartDishes.length ? flStructQuoteText(s, cartDishes, ctx.loc, tang).text : '']) });
     const rest = cartDishes.filter((x) => !targets.some((t) => t.d.id === x.d.id));
     const lines = [friend,
-      (tang ? 'Teesesthunna bro: ' : 'Removing: ') + targets.map((x) => x.d.name).join(', ') + '.'];
-    if (rest.length) lines.push(flStructQuoteText(s, rest, ctx.loc, tang).text);
-    else lines.push(tang ? 'Cart khali avuthundi, final total ₹0.' : 'Your cart will be empty, final total ₹0.');
+      (tang ? 'Remove card chupisthunna bro: ' : 'Here is the remove card: ') + targets.map((x) => x.d.name).join(', ') +
+      (tang ? '. Remove tap cheyyi, appude cart nunchi teestha, migilina anni untayi.' : '. Tap Remove and only that leaves your cart, everything else stays.')];
+    if (rest.length) lines.push((tang ? 'Remove chesaka migilina lekka: ' : 'After removal, the remaining total: ') +
+      flStructQuoteText(s, rest, ctx.loc, tang).text);
+    else lines.push(tang ? 'Remove chesaka cart khali avuthundi, final total ₹0.' : 'After removal your cart will be empty, final total ₹0.');
+    lines.push((tang ? 'Ippudu cart lekka: ' : 'Your cart total right now: ') +
+      flStructQuoteText(s, cartDishes, ctx.loc, tang).text);
     return Object.assign(base, { cards: targets.map((x) => dishCard(s, x.d, ctx.loc)),
       actions: [{ type: 'cart_remove', dish_ids: targets.map((x) => x.d.id), applied: true }],
       reply: flStructReply(lines) });
@@ -14381,13 +14386,19 @@ function flStructExecute(s, it, ctx) {
   const cards = [];
   for (const l of lines) if (!cards.some((c) => c.id === l.d.id)) cards.push(dishCard(s, l.d, ctx.loc));
   // Show asks get alternatives too, same constraints, distinct names.
-  if (it.action === 'show' && specs.length === 1 && cards.length < 3 && !specs[0].spec.exact_name) {
+  const browseRest = it.action === 'show' && specs.length === 1 && !specs[0].spec.query &&
+    (specs[0].spec.exclusions || []).length > 0;
+  if (it.action === 'show' && specs.length === 1 && cards.length < (browseRest ? 8 : 3) && !specs[0].spec.exact_name) {
     const alt = flStructRetrieve(s, specs[0].spec, { cheapest: it.cheapest, excludeKitchen: it.excluded_kitchen_hint, kitchenHint: it.kitchen_hint, fastMinutes: it.fast_minutes || null });
-    for (const d of alt) {
-      if (cards.length >= 3) break;
+    const famOf = (n) => (['idli','dosa','biryani','rice','roti','chapathi','noodle','soup','lassi','juice','curry','meals','upma','pongal','vada','pakoda','sweet','egg','chicken'].find((f) => norm(n).includes(f)) || norm(n).split(' ')[0]);
+    const famSeen = new Set(cards.map((c) => famOf(c.name)));
+    const ordered = browseRest ? alt.slice().sort((a, b) => (famSeen.has(famOf(a.name)) ? 1 : 0) - (famSeen.has(famOf(b.name)) ? 1 : 0)) : alt;
+    for (const d of ordered) {
+      if (cards.length >= (browseRest ? 8 : 3)) break;
+      if (browseRest && cards.length >= 3 && famSeen.has(famOf(d.name))) continue;
       if (it._hotel_unknown && cards.some((c) => c.restaurant_id === d.restaurant_id)) continue;
       if (budgetPaise && flStructQuote(s, [{ d, qty: lines[0].qty }], ctx.loc).grand > budgetPaise) continue;
-      if (!cards.some((c) => norm(c.name) === norm(d.name))) cards.push(dishCard(s, d, ctx.loc));
+      if (!cards.some((c) => norm(c.name) === norm(d.name))) { cards.push(dishCard(s, d, ctx.loc)); famSeen.add(famOf(d.name)); }
     }
   }
   const lineText = lines.map((l) => (l.label ? l.label + ': ' : '') +
@@ -14578,7 +14589,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v25_accuracy_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v27_reasoning_mild_anni', spec: 'final_v2.1' }; }
   return out;
 }
 
