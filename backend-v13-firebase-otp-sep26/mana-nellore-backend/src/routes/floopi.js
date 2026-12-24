@@ -14549,7 +14549,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       }
       // breakfast / tiffin is a meal family: idli dosa upma pongal,
       // never roti naan sides, qty and per-head budget preserved
-      if (/\b(breakfast|tiffin)\b/.test(msg) && (j.actors || []).length < 2 &&
+      if (/\b(breakfasts?|tiffins?)\b/.test(msg) && (j.actors || []).length < 2 &&
           !/(repu|tomorrow|schedule|order cheyyala|ippude order)/.test(msg) &&
           !['safety_refuse','refuse_outside','remove','set_qty','add'].includes(j.action)) {
         const numW = { oka:1, okati:1, one:1, rendu:2, two:2, moodu:3, three:3, nalugu:4, four:4, aidu:5, five:5 };
@@ -14606,7 +14606,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         if (/(challaga|challa|cold|cool|tagedi|drink|tagali)/.test(msg) &&
             (j.actors || []).length < 2 &&
             !['safety_refuse','refuse_outside','remove','set_qty','add'].includes(j.action)) {
-          showSpec({ query: 'buttermilk majjiga water bottle', search_terms: ['buttermilk','majjiga','water'],
+          showSpec({ query: 'cold drink buttermilk majjiga water bottle', search_terms: ['buttermilk','majjiga','water'],
             qty: 1, diet: 'veg', spicy: 'mild', temperature: 'any', sweet: 'refuse',
             exclusions: ['sweet','lassi','juice','falooda','milkshake'] });
           j.wants_final_total = true;
@@ -15423,7 +15423,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v37_accuracy_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v38_accuracy_language', spec: 'final_v2.1' }; }
   return out;
 }
 
