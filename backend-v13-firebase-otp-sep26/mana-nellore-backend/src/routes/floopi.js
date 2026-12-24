@@ -15136,8 +15136,8 @@ function flStructDishBad(d, spec) {
   if (spec.sweet === 'refuse' && flSweetDish(d)) return true;
   if (spec.sweet === 'want' && !flSweetDish(d)) return true;
   const needs = spec.needs || [];
-  if (needs.includes('filling') && !/biryani|dosa|rice|meals|curry|combo|noodles|paneer|chicken|egg/.test(norm(spec.query || '')) &&
-      (flDrinkDish(d) || /mini|naan|kulcha|idly/.test(name) || /^(roti|punga roti|butter roti|chapathi|plain rice|idli|plain idli|ragi idli|vegetable idli)$/.test(name) || d.price_paise < 5000)) return true;
+  if (needs.includes('filling') && !/^(roti|idli|naan|chapathi)$/.test(norm(spec.query || '')) &&
+      (flDrinkDish(d) || /mini|naan|kulcha|idly|roti|chapathi/.test(name) || /^(plain rice|idli|plain idli|ragi idli|vegetable idli)$/.test(name) || d.price_paise < 5000)) return true;
   if ((needs.includes('homely') || needs.includes('low_oil')) &&
       (!/idli|idly|dosa|upma|pongal|curd rice|khichdi|dal|soup|rasam|sambar|meals/.test(name) ||
        ((spec.diet === 'any' || spec.diet === 'veg' || !spec.diet) && /egg|chicken|mutton|fish/.test(name)))) return true;
@@ -15858,7 +15858,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v51_filling_budget_telugu', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v52_filling_main', spec: 'final_v2.1' }; }
   return out;
 }
 
