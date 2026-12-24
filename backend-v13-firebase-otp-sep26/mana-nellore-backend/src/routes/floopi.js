@@ -8796,6 +8796,42 @@ const FL_INTRO_EXACT = "Hi I am Floopi. You can ask me anything to order or abou
 
 /* The app always sends context+history; both explicitly empty is a
    brand-new chat. Older apps send neither field — backstop stands. */
+/* Pure greeting is social, not a food search: answer instantly in code.
+   It must never wait on the provider, consume the question cap, or show
+   dishes the user never asked for. Any food/action/constraint word makes
+   it not pure, so the normal brain path still owns that message. */
+function flPureGreeting(raw, name) {
+  const original = String(raw || '').trim();
+  const teluguScript = /[\u0C00-\u0C7F]/.test(original);
+  const clean = original.toLowerCase().replace(/[!?.…,]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const core = clean
+    .replace(/\b(floopi|friend|bro|andi|ra|amma|nanna)\b/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+  const pure = /^(hi+|hello+|hey+|namaste|namaskaram|good morning|good afternoon|good evening|good night|subhodayam|subha ratri|subha raatri|ela unnav|ela unnavu|ela unnaru|bagunnava|bagunnara|tinnava|tinnara|tinnaava|how are you|hi ela unnav|hello ela unnav|hey ela unnav|hi how are you|hello how are you|hey how are you)$/.test(core) ||
+    /^(హాయ్|హలో|నమస్తే|నమస్కారం|శుభోదయం|శుభ రాత్రి|ఎలా ఉన్నావ్|ఎలా ఉన్నారు|బాగున్నావా|బాగున్నారు|తిన్నావా|తిన్నారా)$/.test(core);
+  if (!pure) return null;
+  const who = name || 'friend';
+  const tang = /ela unnav|bagunna|tinnava|tinnara|subhodayam|subha ra/.test(core);
+  const chips = ['Cheapest biryani', 'Veg under ₹200', 'Something spicy'];
+  if (/good night|subha ra|శుభ రాత్రి/.test(core))
+    return reply('Good night, ' + who + '. Rest well. Aakali vesthe eppudaina lepu, nenu vastanu.',
+      { suggestions: chips });
+  if (/tinnava|tinnara|tinnaava|తిన్నా/.test(core))
+    return reply('Nenu tinnaledu, ' + who + ', nenu AI kada. Nuvvu tinnava? Aakali vesthe cheppu, manchi pick chesthanu.',
+      { suggestions: chips });
+  if (teluguScript)
+    return reply('నమస్తే ' + who + '! నేను బాగున్నాను. ఏం తినాలని ఉంది, చెప్పు?',
+      { suggestions: chips });
+  if (tang)
+    return reply('Hi ' + who + '! Nenu bagunnanu, nuvvu ela unnav? ' + FL_INTRO_EXACT +
+      ' Em tinali anipistundi, cheppu?', { suggestions: chips });
+  const h = Math.floor(istMinutes() / 60);
+  const g = /good (morning|afternoon|evening)/.test(core)
+    ? core.replace(/\b\w/g, (c) => c.toUpperCase())
+    : (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
+  return reply(g + ', ' + who + '! ' + FL_INTRO_EXACT +
+    ' What are you craving?', { suggestions: chips });
+}
 function flFreshChat(body) {
   const b = body || {};
   return Array.isArray(b.context) && !b.context.length &&
@@ -17782,6 +17818,20 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   const qRaw = String((req.body || {}).message || '').trim().slice(0, 500);
   let q = qRaw;
   if (!q) return res.status(400).json({ error: 'Ask Floopi something first' });
+  { /* Greeting before cap/provider/snapshot: hi always answers. */
+    let greetName = null;
+    if (req.user && req.user.role === 'customer') {
+      try {
+        if (await flAllowed(req.user).catch(() => false)) {
+          const { rows } = await db.query('SELECT name FROM users WHERE id=$1', [req.user.id]);
+          greetName = flFirstName(rows[0] && rows[0].name);
+        }
+      } catch (e) { /* greeting never blocks on name/permission */ }
+    }
+    const greet = flPureGreeting(qRaw, greetName);
+    if (greet) return res.json(Object.assign({ ok: true, brain: 'deterministic',
+      meta: { layer: 'greeting', structured: false, latency_ms: Date.now() - flT0 } }, greet));
+  }
   const who = req.user && req.user.id ? 'u:' + req.user.id : 'ip:' + (req.headers['x-forwarded-for'] || req.ip || 'unknown').toString().split(',')[0].trim();
   const cap = capped(who); if(cap) flCapSource='own-'+cap;
   if (cap) return res.status(429).json({ error: cap === 'day'
@@ -18798,4 +18848,4 @@ router.post('/photo', optionalAuth,
   }));
 
 module.exports = router;
-module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flReportedNeg, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flCheapestGuard, flBudgetGuard, flBatch1Guard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flPerfect3Intent, flPerfect4Intent, flRetractParse, flRetractIntent, flRetractGuard, flBatch1Intent, flBatch1Guard, flB1Seg, flFinalValidator, flHoursAsk, flHoursIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, isFloopQuestion, flTeachParse, flTaughtWords, flObserveLearning, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flStructuredIntent, flStructExecute, flStructQuote, flStructRetrieve, flTierFor, flHardCap, aiDayNow };
+module.exports._test = { flDetectLang, flTePrepare, followupIntent, flContextTurns, flFollowupLike, flSleepyIST, FL_SLEEP_LINE, scheduleIntent, scheduleAsk, cleanScheduleText, deterministic, flExplicitCartIntent, flCartGuard, flShowManyIntent, flTop10, searchDishes, openNow, feesText, norm, priceCap, provider, parseItems, parseItem, findItems, accountIntent, cartReply, flTrainIntent, flNegationIntent, flNegParse, flReportedNeg, flNegationGuard, flLearnRegression, flLearnScrub, flDeepIntent, flMemory, flMemoryLine, flConversational, flNearIntent, flPeopleBudgetIntent, flPeopleBudgetParse, flValidLoc, flRestDistKm, flCleanDishQuery, flSeeAll, dishCard, restCard, flDialogueShape, flNoSearchingWords, flOrganizeReply, flBrainWordsSafe, flAllShownAsk, flAllShownIntent, flAllExcluded, flFollowIntent, flQuoteAsk, flCompareAsk, flQuoteIntent, flDelegateAddAsk, flCompareAddIntent, flNamedKitchens, flSpicyDish, flSpicyPool, flSpicyGuard, flSpicyAsk, flQualityKind, flQualityPool, flQualityGuard, flCheapestGuard, flBudgetGuard, flBatch1Guard, flBudgetGuard, flColdDish, flDrinkDish, flFamilyOf, flCheapestAsk, flFamilyPool, flCheapestGuard, flCorrectionParse, flCorrectionIntent, flCornerIntent, flPerfect3Intent, flPerfect4Intent, flRetractParse, flRetractIntent, flRetractGuard, flBatch1Intent, flBatch1Guard, flB1Seg, flFinalValidator, flHoursAsk, flHoursIntent, flAddressSlots, flSlots, flSlotIntent, flSlotGuard, flLocality, flFirstName, flNameGuard, flNelloreWords, flSpicyDish, flSpicyPool, flMorphNormalize, flSkeleton, FL_INTRO_EXACT, flSuggestGuard, flFreshChat, flPureGreeting, isFloopQuestion, flTeachParse, flTaughtWords, flObserveLearning, flApplyTaught, flApplyVocab, FL_TE_VOCAB, flRouteBrain, modelFor, flStructuredIntent, flStructExecute, flStructQuote, flStructRetrieve, flTierFor, flHardCap, aiDayNow };
