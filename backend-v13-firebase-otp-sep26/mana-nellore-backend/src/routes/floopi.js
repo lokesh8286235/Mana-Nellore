@@ -16554,6 +16554,21 @@ function flStructFallbackIntent(ctx) {
       : 'Last order dish naa daggara confirm ga ledu, invent cheyyanu.';
     return base;
   }
+  const corrFams62 = ['masala dosa','mushroom','paneer','noodles','biryani','dosa','idli','roti','curry','rice','lassi','juice','soup'];
+  if (/(aagu|agu|sorry|kadhu kadhu|kaadhu kaadhu)/.test(msg) && /(eh tintanu|eh kavali|options chupinchu|chupinchu)/.test(msg)) {
+    const pos62 = corrFams62.filter((f) => msg.includes(f) &&
+      !new RegExp(f.replace(/ /g, '\\s+') + '\\s+(kuda\\s+)?(kadhu|kaadhu|vaddu)').test(msg));
+    const ref62 = corrFams62.filter((f) => msg.includes(f) &&
+      new RegExp(f.replace(/ /g, '\\s+') + '\\s+(kuda\\s+)?(kadhu|kaadhu|vaddu)').test(msg));
+    if (pos62.length) {
+      const fam62 = pos62.sort((a, b) => b.length - a.length)[0];
+      base.action = 'show'; base._apology = true; base.stop = false;
+      base.items = [{ query: fam62, search_terms: fam62.split(' '), qty: 1, diet: 'any',
+        spicy: 'any', temperature: 'any', exclusions: ref62, needs: [] }];
+      if (/(add cheyyaku|veyyaku|do not add)/.test(msg)) { base._no_add = true; base.explicit_cart_permission = false; }
+      return base;
+    }
+  }
   const swapFams56 = ['masala dosa','veg biryani','chicken biryani','egg biryani','fried rice',
     'paneer','lassi','dosa','idli','roti','biryani','curry','rice','juice','soup','noodles'];
   if (/(badulu|instead|swap|marchu)/.test(msg) && (ctx.cartCtx || []).length) {
@@ -16656,7 +16671,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v61_general_solver', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v62_general_solver', spec: 'final_v2.1' }; }
   return out;
 }
 
