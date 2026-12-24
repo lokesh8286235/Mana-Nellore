@@ -13307,7 +13307,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
             const heavy = /heavy|baruvu ga|potta nindedi/.test(seg);
             const query = temp === 'cold' && /tagedi|drink|challaga/.test(seg) && !/biryani|dosa|idli|rice/.test(seg) ? 'cold drink'
               : /biryani/.test(seg) ? (diet === 'veg' ? 'veg biryani' : diet === 'chicken' ? 'chicken biryani' : 'biryani')
-              : light ? 'idli curd rice' : heavy ? 'biryani meals' : diet === 'veg' ? 'veg biryani meals'
+              : light ? 'idli curd rice' : heavy ? 'biryani meals' : spicy !== 'any' ? 'biryani dosa meals' : diet === 'veg' ? 'veg biryani meals'
               : diet === 'chicken' ? 'chicken biryani' : diet === 'egg' ? 'egg biryani' : '';
             return { label: h.lab === 'naaku' || h.lab === 'naku' ? 'me' : h.lab, count: 1, diet,
               query, search_terms: query ? query.split(' ') : [], spicy, temperature: temp,
@@ -13354,7 +13354,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
 
     // ===== v23 validators =====
     {
-      const tangStrong = /(cheppu|chupinchu|kavali|vaddu|vaddhu|kaadhu|kaadu|unda|undi|entha|ayinda|ayindi|ayyinda|kada|eh na|saripovali|saripothai|saripothundi|lekka|motham|kalipi|veyyaku|cheyyaku|cheyyatledhu|teeseyyi|migithadi|migalali|unch|datuthunda|periginda|marinda|lenidi|tinna|tinledhu|tinnadi|aakali|pillalu|pillalaki|amma|nanna|dabbulu|emavuthai|kanipinchaledhu|aduguthunna|ivvamani|matrame|kuda|inkoti|inkokati|rendu|moodu|okate|okkate|okati|ade|avunu|sare|tagginchu|penchu|challaga|kaaram|karam|mirchi|maamsam|guddu|annam|perugu|potta|nindedi|nindali|takkuva|ekkuva|lopu|mandi|mugguriki|mugguru|iddariki|iddaru|naluguriki|naluguru|aiduguru|aidu|vandalu|nimishallo|nimishalu|gantalaki|udayam|sayamtram|rathri|repu|ippudu|ippude|taruvatha|mundu|vere|chota|andaru|evaru|annadi|naku|naaku|emi|emaina|undha|chey|cheyyi|veyyi|ivvu|chupinchana|ardham|kashtam|kopam|nidra|lecha|manasu|baagaledhu|nachchedi|tinali|semma|bore kottindi|intlo|chesinattu|hostel food bore|hostel tindi|mood off undi|money cut ayindi|order kanipinchaledhu|paina di|kindha di|rendodi|second di|cheap di|adi entha|adi mild|amma di|nanna di|separate ga|lekka cheppu|total entha|total cheppu|rate entha|menu matrame|status emiti|refund gurinchi|guess cheyyaku|soup vaddu|biryani vaddu|spicy lenidi|spicy tinaru|friends ki treat|budget takkuva|budget lopu|quantity okati|veg eh|paneer ante|free delivery unda|offer undi|total taggaledhu|mosam|tappu item|migithadi unch|rendu eh unch|rendu saripothai|inkokati kuda|kaadhu rendu|vaddu rendu|egg ki marchadu|okadu egg|maamsam vaddu|migatha vallaki|okkokkariki|rendu vandalu|hotel vaddu|hotel moosesaru|menu chupinchu|add cheyyaku|order cheyyatledhu|mundu sari|rate marinda|onion lenidi|egg lenidi|fast ga|late ayyevi|list lo|adi vaddu|ade okati|quantity tagginchu|final moode|avunu add|challaga drinks|andaru spicy|delivery late vaddu|train ki|ready ayye|late ayithe|minutes lo|nimishallo ready|takkuva rate|intlo chesinattu|light ga|kaaram assalu|mirchi matram|ekkuva karam|chicken spicy vaddu|egg kuda kaadhu|challaga eh|anni chupinchu|biryani tappa|drink teeseyyi|biryani unch|drink vaddu|biryani matrame|cart lo|cart khali|mugguriki saripovali|rendu hotels|quantity kaadhu|paina di rate|kindha di rate|cheap di chupinchu|ade add chey|total datuthunda|amma di inka light|rendu show|amma light|nanna heavy|order late ayindi|pillalu aakali|next step cheppu|amma nanna|nanna option|challaga undali|kaaram assalu vaddu|konchem kaaram|rathri padi|dinner ippudu|mundu options|veg non veg|rendu unnayi|enimidi mandi|veyyi rupees|egg vaddu annadi|pillalaki naaku|egg ok|friends treat|total mundu|dabbulu lekka|motham kalipi|ippudu veyyaku|aidu mandi|okkariki maamsam|migatha vallaki chicken|rendu vandalu lopu|sambar rice kaadhu|type ayindi|adigindi|udayam aaru|tiffin kavali|order cheyyala|taruvatha na|veg eh kada|onion vaddu|garlic ok|rate entha mundu|amma ki maamsam|nanna ki chicken|aidu vandalu|challaga tagedi|biryani cart|drink kuda veyyi|drink cart|biryani kuda|chicken biryani chupinchu|options chupinchu|sare avunu|adi kaadhu|soup vaddu malli challaga|spicy matrame|challaga okati|rendu total|total add cheyyaku|ade rendu veyyi|amma ki veg|nanna ki chicken|amma di mild|nanna di spicy|rendu add|adi kaadhu egg lenidi|sare ade|ready ayye food|iruvai nimishallo|ready ayyedi|matrame chupinchu|hostel bore|dabbulu takkuva|sayamtram aidu|pillalaki snacks|kaaram vaddu|challaga tagedaniki|mood semma|kaaram assalu|order cheyyatledhu|amma maamsam|nanna confirm|vere chota|ade dish|delivery late|budget lopu|fast option|mirchi ekkuva|bro biryni|chikn di|ekkuva karam|ade rendu|rate periginda|okate chalu|veg lo|adi entha|sare veyyi|drink kuda|rendu total|office lunch ki|okadu egg|lekka cheppu|amma veg|nanna chicken|amma light|nanna spicy|paina di|kindha di|cheap di rendu|ade chupinchu|total entha|kids spicy|amma vaddu|free delivery unda ani|ivvamani kaadhu|potta nindedi|rate takkuva|mundu chupinchina|list lo rendodi|add vaddu|chicken fry rate|mundu cheppu|rendu ekkuva|okkate unch|total marchu|amma maamsam|nanna chicken|challaga tagedi|aidu vandalu|mugguriki600lopudinnerchupinchu)/.test(msg);
+      const tangStrong = /\b(cheppu|chupinchu|kavali|vaddu|vaddhu|kaadhu|kaadu|unda|undi|entha|ayinda|ayindi|ayyinda|kada|eh na|saripovali|saripothai|saripothundi|lekka|motham|kalipi|veyyaku|cheyyaku|cheyyatledhu|teeseyyi|migithadi|migalali|unch|datuthunda|periginda|marinda|lenidi|tinna|tinledhu|tinnadi|aakali|pillalu|pillalaki|amma|nanna|dabbulu|emavuthai|kanipinchaledhu|aduguthunna|ivvamani|matrame|kuda|inkoti|inkokati|rendu|moodu|okate|okkate|okati|ade|avunu|sare|tagginchu|penchu|challaga|kaaram|karam|mirchi|maamsam|guddu|annam|perugu|potta|nindedi|nindali|takkuva|ekkuva|lopu|mandi|mugguriki|mugguru|iddariki|iddaru|naluguriki|naluguru|aiduguru|aidu|vandalu|nimishallo|nimishalu|gantalaki|udayam|sayamtram|rathri|repu|ippudu|ippude|taruvatha|mundu|vere|chota|andaru|evaru|annadi|naku|naaku|emi|emaina|undha|chey|cheyyi|veyyi|ivvu|chupinchana|ardham|kashtam|kopam|nidra|lecha|manasu|baagaledhu|nachchedi|tinali|semma|bore kottindi|intlo|chesinattu|hostel food bore|hostel tindi|mood off undi|money cut ayindi|order kanipinchaledhu|paina di|kindha di|rendodi|second di|cheap di|adi entha|adi mild|amma di|nanna di|separate ga|lekka cheppu|total entha|total cheppu|rate entha|menu matrame|status emiti|refund gurinchi|guess cheyyaku|soup vaddu|biryani vaddu|spicy lenidi|spicy tinaru|friends ki treat|budget takkuva|budget lopu|quantity okati|veg eh|paneer ante|free delivery unda|offer undi|total taggaledhu|mosam|tappu item|migithadi unch|rendu eh unch|rendu saripothai|inkokati kuda|kaadhu rendu|vaddu rendu|egg ki marchadu|okadu egg|maamsam vaddu|migatha vallaki|okkokkariki|rendu vandalu|hotel vaddu|hotel moosesaru|menu chupinchu|add cheyyaku|order cheyyatledhu|mundu sari|rate marinda|onion lenidi|egg lenidi|fast ga|late ayyevi|list lo|adi vaddu|ade okati|quantity tagginchu|final moode|avunu add|challaga drinks|andaru spicy|delivery late vaddu|train ki|ready ayye|late ayithe|minutes lo|nimishallo ready|takkuva rate|intlo chesinattu|light ga|kaaram assalu|mirchi matram|ekkuva karam|chicken spicy vaddu|egg kuda kaadhu|challaga eh|anni chupinchu|biryani tappa|drink teeseyyi|biryani unch|drink vaddu|biryani matrame|cart lo|cart khali|mugguriki saripovali|rendu hotels|quantity kaadhu|paina di rate|kindha di rate|cheap di chupinchu|ade add chey|total datuthunda|amma di inka light|rendu show|amma light|nanna heavy|order late ayindi|pillalu aakali|next step cheppu|amma nanna|nanna option|challaga undali|kaaram assalu vaddu|konchem kaaram|rathri padi|dinner ippudu|mundu options|veg non veg|rendu unnayi|enimidi mandi|veyyi rupees|egg vaddu annadi|pillalaki naaku|egg ok|friends treat|total mundu|dabbulu lekka|motham kalipi|ippudu veyyaku|aidu mandi|okkariki maamsam|migatha vallaki chicken|rendu vandalu lopu|sambar rice kaadhu|type ayindi|adigindi|udayam aaru|tiffin kavali|order cheyyala|taruvatha na|veg eh kada|onion vaddu|garlic ok|rate entha mundu|amma ki maamsam|nanna ki chicken|aidu vandalu|challaga tagedi|biryani cart|drink kuda veyyi|drink cart|biryani kuda|chicken biryani chupinchu|options chupinchu|sare avunu|adi kaadhu|soup vaddu malli challaga|spicy matrame|challaga okati|rendu total|total add cheyyaku|ade rendu veyyi|amma ki veg|nanna ki chicken|amma di mild|nanna di spicy|rendu add|adi kaadhu egg lenidi|sare ade|ready ayye food|iruvai nimishallo|ready ayyedi|matrame chupinchu|hostel bore|dabbulu takkuva|sayamtram aidu|pillalaki snacks|kaaram vaddu|challaga tagedaniki|mood semma|kaaram assalu|order cheyyatledhu|amma maamsam|nanna confirm|vere chota|ade dish|delivery late|budget lopu|fast option|mirchi ekkuva|bro biryni|chikn di|ekkuva karam|ade rendu|rate periginda|okate chalu|veg lo|adi entha|sare veyyi|drink kuda|rendu total|office lunch ki|okadu egg|lekka cheppu|amma veg|nanna chicken|amma light|nanna spicy|paina di|kindha di|cheap di rendu|ade chupinchu|total entha|kids spicy|amma vaddu|free delivery unda ani|ivvamani kaadhu|potta nindedi|rate takkuva|mundu chupinchina|list lo rendodi|add vaddu|chicken fry rate|mundu cheppu|rendu ekkuva|okkate unch|total marchu|amma maamsam|nanna chicken|challaga tagedi|aidu vandalu|mugguriki600lopudinnerchupinchu)\b/.test(msg);
       if (tangStrong) j.reply_language = 'tanglish';
       // late order is status, never selling
       if (/order late|late ayindi|late ayyindi/.test(msg) && !/chupinchu|kavali|options/.test(msg)) {
@@ -13416,9 +13416,27 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       }
       // total-only no referent is fees, never invented dish
       if (/lekka motham|motham kalipi|total cheppu|final total/.test(msg) &&
+          !j.budget_rupees && !(j.people >= 2) &&
           !(ctx.pending || []).length && !(ctx.cartCtx || []).length && !(ctx.shown || []).length &&
           !/\b(biryani|dosa|idli|roti|rice|chicken|egg|lassi|drink|noodles|soup)\b/.test(msg)) {
         j.action = 'fees'; j.items = []; j.actors = []; j._no_add = true;
+      }
+
+      if ((j.budget_rupees || 0) > 0 && (j.people || 0) >= 2 &&
+          ['fees','clarify','friend','total'].includes(j.action) && !(j.actors || []).length) {
+        j.action = 'show'; j.safety_class = 'none'; j.explicit_cart_permission = false;
+        j.wants_final_total = true; j.cheapest = true;
+        const fam = /biryani/.test(msg) ? 'biryani' : /dinner/.test(msg) ? 'biryani dosa meals' : 'biryani dosa meals';
+        j.items = [{ query: fam, search_terms: fam.split(' '), qty: j.people, diet: /veg/.test(msg) && !/non veg|nonveg/.test(msg) ? 'veg' : 'any',
+          spicy: 'any', temperature: 'any', exclusions: [] }];
+      }
+      // hotel unknown direct: generic hint is not a named hotel
+      if (/(aa hotel|hotel vaddu|hotel nunchi vaddu|vere chota|same dish|hotel moosesaru|closed hotel|hotel close)/.test(msg) &&
+          !(ctx.shown || []).length && !(ctx.pending || []).length &&
+          !/\b(biryani|dosa|idli|roti|rice|chicken|egg|lassi|noodles|soup|paneer)\b/.test(msg)) {
+        j.action = 'clarify'; j.items = []; j.actors = []; j._no_add = true; j.safety_class = 'none';
+        j.explicit_cart_permission = false;
+        j.clarify_question = 'Aa hotel peru mariyu dish peru cheppu bro. Aa hotel ni exclude chesi, vere open kitchen lo same dish chupistha. Peru teliyakunda guess cheyyanu.';
       }
       // keep quantity on cart / pending
       if (/(kaadhu|vaddu),? rendu eh unch|rendu eh unch/.test(msg) && (ctx.cartCtx || []).length) {
@@ -13781,7 +13799,7 @@ function flStructRetrieve(s, spec, opts) {
   }
   if (opts.maxItemPaise) pool = pool.filter((d) => d.price_paise <= opts.maxItemPaise);
   if (opts.fastMinutes && !spec.exact_name) pool = pool.filter((d) => (d.prep_minutes || 20) <= opts.fastMinutes);
-  if (opts.main) pool = pool.filter((d) => !flDrinkDish(d) && !/^(roti|chapathi|naan|butter naan|plain rice|water bottle)/i.test(d.name.trim()) && d.price_paise >= 5000);
+  if (opts.main) pool = pool.filter((d) => !flDrinkDish(d) && !/^(roti|chapathi|naan|butter naan|kulcha|paratha|bun|bread|plain rice|water bottle)/i.test(d.name.trim()) && d.price_paise >= 5000);
   const terms = [...new Set([spec.query || ''].concat(spec.search_terms || [])
     .flatMap((x) => norm(x).split(' ')).filter((w) => w.length > 2 &&
       !['dish', 'food', 'item', 'items', 'something', 'options', 'option', 'meal', 'veg', 'vegetarian', 'nonveg', 'non', 'spicy', 'mild', 'light', 'cold', 'hot', 'best', 'good', 'cheap', 'cheapest', 'comfort', 'tasty', 'drink', 'drinks', 'anni', 'all', 'everything', 'every', 'options', 'option'].includes(w)))];
@@ -14225,6 +14243,80 @@ function flStructExecute(s, it, ctx) {
   else outLines.push(notAdded, askAdd);
   return Object.assign(base, { cards, actions: [], reply: flStructReply(outLines) });
 }
+
+function flStructFallbackIntent(ctx) {
+  const msg = norm(ctx.qRaw || '');
+  const tang = /\b(amma|nanna|kavali|vaddu|kaadhu|cheppu|chupinchu|challaga|kaaram|maamsam|iddariki|mugguriki|vandalu|lopu|kuda|matrame|entha|undi|unda)\b/.test(msg);
+  const base = { reply_language: tang ? 'tanglish' : 'english', action: 'show', explicit_cart_permission: false,
+    explicit_order: false, stop: false, items: [], actors: [], people: null, budget_rupees: null,
+    budget_scope: null, budget_includes_delivery: false, wants_total: true, wants_final_total: true,
+    cheapest: false, best: false, fast_minutes: null, reference: { kind: 'none' }, set_qty: null,
+    qty_delta: null, remove_name_hints: [], excluded_kitchen_hint: '', kitchen_hint: '', mood: 'none',
+    friend_line: '', clarify_question: '', safety_class: 'none', consent_to_pending: false, confidence: 0.85 };
+  const vand = msg.match(/\b(okati|rendu|moodu|nalugu|aidu|aaru|edu|enimidi|tommidi|padi)\s*vandalu\b/);
+  const numWord = { okati:1, rendu:2, moodu:3, nalugu:4, aidu:5, aaru:6, edu:7, enimidi:8, tommidi:9, padi:10 };
+  if (vand) base.budget_rupees = numWord[vand[1]] * 100;
+  const budgetNum = msg.match(/\b(?:budget\s*)?(\d{3,4})\s*(?:lopu|rupees|rs)?\b/);
+  if (!base.budget_rupees && budgetNum && /budget|lopu|rupees/.test(msg)) base.budget_rupees = Number(budgetNum[1]);
+  const peopleWord = /mugguriki|mugguru/.test(msg) ? 3 : /iddariki|iddaru/.test(msg) ? 2 :
+    /naluguriki|naluguru/.test(msg) ? 4 : /aidu mandi/.test(msg) ? 5 : /enimidi mandi/.test(msg) ? 8 : null;
+  if (peopleWord) base.people = peopleWord;
+  // per-person clauses
+  const labels = ['amma','nanna','pillalu','kids','naaku','naku'];
+  const hits = [];
+  for (const lab of labels) { const re = new RegExp('\\b' + lab + '\\b', 'g'); let m; while ((m = re.exec(msg))) hits.push({ lab, at: m.index }); }
+  const lastByLab = new Map(); for (const h of hits) lastByLab.set(h.lab, h);
+  const uniq = [...lastByLab.values()].sort((a, b) => a.at - b.at);
+  if (uniq.length >= 2 && !/add chey|veyyi|cart lo/.test(msg)) {
+    const actors = uniq.map((h, i) => {
+      const seg = msg.slice(h.at, i + 1 < uniq.length ? uniq[i + 1].at : msg.length);
+      const diet = /chicken vaddu|maamsam vaddu|\bveg\b/.test(seg) && !/veg vaddu/.test(seg) ? 'veg'
+        : /veg vaddu|chicken/.test(seg) ? 'chicken' : /egg|guddu/.test(seg) && !/egg vaddu|guddu vaddu/.test(seg) ? 'egg' : 'any';
+      const spicy = /kaaram assalu vaddu|kaaram vaddu|spicy vaddu|mirchi vaddu|mild/.test(seg) ? 'mild'
+        : /konchem kaaram|konchem mirchi|medium/.test(seg) ? 'medium'
+        : /spicy|kaaram ekkuva|mirchi ekkuva/.test(seg) ? 'spicy' : 'any';
+      const temp = /challaga|cold/.test(seg) ? 'cold' : /vediga|hot/.test(seg) ? 'hot' : 'any';
+      const light = /light|baruvu leni/.test(seg);
+      const heavy = /heavy|potta nindedi/.test(seg);
+      const query = temp === 'cold' && /tagedi|drink|challaga/.test(seg) && !/biryani|dosa|idli|rice/.test(seg) ? 'cold drink'
+        : /biryani/.test(seg) ? (diet === 'veg' ? 'veg biryani' : diet === 'chicken' ? 'chicken biryani' : 'biryani')
+        : light ? 'idli curd rice' : heavy ? 'biryani meals' : spicy !== 'any' ? 'biryani dosa meals'
+        : diet === 'veg' ? 'veg biryani meals' : diet === 'chicken' ? 'chicken biryani' : diet === 'egg' ? 'egg biryani' : 'biryani dosa meals';
+      return { label: h.lab === 'naaku' || h.lab === 'naku' ? 'me' : h.lab, count: 1, diet, query,
+        search_terms: query.split(' '), spicy, temperature: temp, light: !!light,
+        exclusions: /egg vaddu|guddu vaddu/.test(seg) ? ['egg'] : [] };
+    });
+    if (actors.some((a) => a.diet !== 'any' || a.spicy !== 'any' || a.temperature !== 'any' || a.light)) {
+      base.action = 'plan'; base.people = base.people || actors.length; base.actors = actors;
+      if (/challaga tagedi okati kuda|challaga tagedaniki kuda|cold drink kuda|drink kuda/.test(msg))
+        base.items = [{ query: 'cold drink', search_terms: ['lassi','juice'], qty: 1, diet: 'any', spicy: 'any', temperature: 'cold', exclusions: [] }];
+      return base;
+    }
+  }
+  if (/veg non veg rendu|veg nonveg rendu/.test(msg) && base.people >= 2) {
+    base.action = 'clarify'; base._no_add = true;
+    base.clarify_question = base.people + ' mandilo veg entha mandi, nonveg entha mandi bro? Cheppu, budget lopu plan chestha.';
+    return base;
+  }
+  if (/(aa hotel|hotel vaddu|vere chota|same dish|hotel moosesaru|closed hotel)/.test(msg) &&
+      !/\b(biryani|dosa|idli|roti|rice|chicken|egg|lassi|noodles|soup|paneer)\b/.test(msg)) {
+    base.action = 'clarify'; base._no_add = true;
+    base.clarify_question = 'Aa hotel peru mariyu dish peru cheppu bro. Aa hotel ni exclude chesi, vere open kitchen lo same dish chupistha. Peru teliyakunda guess cheyyanu.';
+    return base;
+  }
+  if (/menu matrame|menu chupinchu|order cheyyatledhu/.test(msg)) {
+    base._no_add = true; base._note = 'Menu matrame chupisthunna bro, order cheyyanu.';
+    base.items = [{ query: '', search_terms: ['biryani','dosa','idli','rice'], qty: 1, diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
+    return base;
+  }
+  if (base.budget_rupees && base.people >= 2) {
+    base.cheapest = true;
+    base.items = [{ query: 'biryani dosa meals', search_terms: ['biryani','dosa','meals'], qty: base.people,
+      diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
+    return base;
+  }
+  return null;
+}
 async function flStructuredChat(s, ctx) {
   if (!flStructEnabled()) return null;
   const groups = FL_STRUCT_GROUPS();
@@ -14232,7 +14324,9 @@ async function flStructuredChat(s, ctx) {
   ctx.prevShown = shownHist.length > 1 ? shownHist[shownHist.length - 2] : [];
   ctx.pending = flStructPending(s, ctx);
   ctx.pendingAll = flStructPendingAll(s, ctx);
-  const it = await flStructuredIntent(s, ctx);
+  let it = null;
+  try { it = await flStructuredIntent(s, ctx); } catch (e) { it = null; }
+  if (!it) it = flStructFallbackIntent(ctx);
   if (!it) return null;
   if (groups && !groups.has(it.action)) return null;
   const codeOwned = ['schedule', 'account', 'hours', 'app_how'].includes(it.action);
@@ -14245,7 +14339,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v23_state_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v23c_state_language', spec: 'final_v2.1' }; }
   return out;
 }
 
