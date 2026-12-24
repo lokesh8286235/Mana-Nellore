@@ -3641,6 +3641,102 @@ function flNegationGuard(s, out, original, translated) {
    questions, never guesses; Floop passport/account answers come from
    the real account; photo asks point at the camera; dishes Floop does
    not have get honest words plus real alternative cards. */
+
+/* Lokesh phone bug: "family mothaniki 1000 lopu order pettu" planned
+   one portion and never asked how many people. A group ask with no
+   headcount asks first, short and friendly, and adds nothing. The
+   answer is remembered: people + budget plan for exactly them.
+   Named roles (amma, nanna...) are a headcount; a family pack or a
+   restaurant name is not a group ask. */
+function flFamilyGroupIntent(s, q, original, hist, turns) {
+  const raw = String(original || q || '');
+  const cur = ' ' + norm(q) + ' ' + raw.toLowerCase() + ' ';
+  const histUser = (hist || []).filter((h) => h.role === 'user')
+    .map((h) => String(h.text || '')).join(' ').toLowerCase();
+  const histAll = (hist || []).map((h) => String(h.text || '')).join(' ').toLowerCase();
+  const groupRe = /\b(family|andariki|andaru|andariki|intlo andaru|all of us|whole family|entire family|mothaniki|mothamiki)\b|కుటుంబం|అందరికి|అందరూ/;
+  const intentRe = /\b(order|plan|kavali|food|dinner|lunch|breakfast|budget|lopu|under|within|chupinchu|show|pettu|ready|tinnali|eat|meal)\b|లోపు|కావాలి/;
+  const notGroup = /\b(family pack|family dhaba|family restaurant)\b/.test(cur) &&
+    !/\b(andariki|mothaniki|all of us)\b/.test(cur);
+  const safety = /\b(beer|wine|whisky|whiskey|alcohol|otp|card number|bank|aadhaar|aadhar)\b/.test(cur);
+  const prevAsked = /(y?entha mandh?i|how many people)/.test(histAll) &&
+    groupRe.test(histAll + ' ' + histUser);
+  const answerLike = /\b(\d{1,3}\s*(mandi|mandiki|people|persons|members|guests|vallu)|iddaru|mugguru|naluguru|aiduguru|aaruguru|eduguru|veg|non[ -]?veg|rendu|budget|\d{3,6}\s*(lopu|budget|rupees))\b/.test(cur) ||
+    /^\s*\d{1,2}\s*$/.test(raw) ||
+    /^\s*(rendu|moodu|nalugu|naalugu|aidu|aaru|edu|enimidi|tommidi|padi)\s*(mandi)?\s*$/i.test(raw.trim());
+  const curAsk = groupRe.test(cur) && intentRe.test(cur) && !notGroup && !safety;
+  const follow = prevAsked && answerLike && !safety;
+  if (!curAsk && !follow) return null;
+  const all = ((follow ? histUser + ' ' : '') + cur).replace(/(\d),(\d)/g, '$1$2').replace(/\b(\d{1,2}) (\d{3})\b/g, '$1$2')
+    .replace(/ఇద్దరు/g, ' iddaru ').replace(/ముగ్గురు/g, ' mugguru ')
+    .replace(/నలుగురు/g, ' naluguru ').replace(/ఐదుగురు/g, ' aiduguru ')
+    .replace(/మందికి/g, ' mandiki ').replace(/మంది/g, ' mandi ')
+    .replace(/లోపు/g, ' lopu ').replace(/వెజ్/g, ' veg ');
+  const numWord = { rendu:2, moodu:3, nalugu:4, naalugu:4, aidu:5, aaru:6, edu:7,
+    enimidi:8, tommidi:9, padi:10, two:2, three:3, four:4, five:5, six:6,
+    seven:7, eight:8, nine:9, ten:10, iddaru:2, mugguru:3, naluguru:4,
+    aiduguru:5, aaruguru:6, eduguru:7 };
+  let people = null;
+  const pm = all.match(/\b(\d{1,3}|rendu|moodu|nalugu|naalugu|aidu|aaru|edu|enimidi|tommidi|padi|two|three|four|five|six|seven|eight|nine|ten)\s*(mandiki|mandi|people|persons|members|guests|vallu)\b/) ||
+    all.match(/\b(iddaru|mugguru|naluguru|aiduguru|aaruguru|eduguru)\b/);
+  if (pm) people = numWord[pm[1]] || Number(pm[1]);
+  if (!people && follow && /^\s*(\d{1,2}|rendu|moodu|nalugu|naalugu|aidu|aaru|edu|enimidi|tommidi|padi)\s*$/i.test(raw.trim())) {
+    const w = raw.trim().toLowerCase(); people = numWord[w] || Number(w);
+  }
+  if (!people) {
+    const roles = [['amma','mother'],['nanna','father'],['akka'],['anna'],['chelli'],['tammudu']]
+      .filter((g) => g.some((w) => new RegExp('\\b' + w + '\\b').test(all)));
+    if (roles.length >= 2) people = roles.length + (/\b(nenu|myself)\b/.test(all) ? 1 : 0);
+  }
+  if (people && (people < 1 || people > 200)) people = null;
+  const thousandM = all.match(/\b(rendu|moodu|nalugu|naalugu|aidu|two|three|four|five)?\s*(?:thousand|veyyi|veyi|velu|vela|velaki)\b/);
+  const capM = all.match(/\b(?:budget|under|within|lopu)\D{0,12}(\d{3,6})\b/) ||
+    all.match(/₹\s*(\d{3,6})\b/) ||
+    all.match(/\b(\d{3,6})\s*(?:budget|lopu|rupees|rupayalu|rupayalaki|ki|ku)\b/);
+  const bareM = !capM && !thousandM && all.match(/\b(\d{3,6})\b/);
+  let budget = capM ? Number(capM[1])
+    : thousandM ? ((numWord[String(thousandM[1] || '').toLowerCase()] || 1) * 1000)
+    : (bareM ? Number(bareM[1]) : null);
+  if (budget && budget < 100) budget = null;
+  if (people && budget && /\b(okkokkariki|okkokkari|per person|per head|each person|per member)\b/.test(all))
+    budget = budget * people;
+  const veg = /\bnon[ -]?veg\b/.test(all) && !/\bveg\b.*\brendu\b|\brendu\b/.test(all) ? false
+    : (/^\s*(veg|pure veg|andaru veg)\b/.test(cur.trim()) || /\b(andaru veg|pure veg|veg eh|veg only)\b/.test(all) ? true : null);
+  const bothMix = /\brendu\b/.test(all) || (/\bveg\b/.test(all) && /\bnon[ -]?veg\b/.test(all));
+  const tang = /\b(mothaniki|andariki|lopu|kavali|pettu|mandi|cheppu|family ki|intlo)\b/.test(cur + ' ' + histUser) ||
+    /[ఀ-౿]/.test(raw);
+  if (!people || !budget) {
+    if (tang) {
+      const bits = [];
+      if (!people) bits.push('yentha mandhi unnaru');
+      if (!budget) bits.push('budget entha');
+      if (veg == null && !bothMix) bits.push('veg, non veg, rendu na');
+      return reply('Sare, family ki ' + (budget ? rs(budget * 100) + ' lopu ' : '') +
+        'ready chestha. ' + bits.join(', ') + '?',
+        { suggestions: people ? ['Budget 1000, rendu', 'Budget 1000, veg']
+          : ['4 mandi, rendu', '5 mandi, veg', '6 mandi, non veg'] });
+    }
+    const bits = [];
+    if (!people) bits.push('how many people');
+    if (!budget) bits.push('what budget');
+    if (veg == null && !bothMix) bits.push('veg, non-veg, or both');
+    return reply('Sure, I will plan it for your family' +
+      (budget ? ' under ' + rs(budget * 100) : '') + '. ' +
+      bits.join(', ').replace(/^./, (c) => c.toUpperCase()) + '?',
+      { suggestions: people ? ['Budget 1000, both', 'Budget 1000, veg']
+        : ['4 people, both', '5 people, veg', '6 people, non-veg'] });
+  }
+  const plan = flPeopleBudgetIntent(s,
+    people + ' people under ' + budget + (bothMix ? ' veg non veg mix plan'
+      : veg === true ? ' veg plan' : veg === false ? ' non veg plan' : ' plan'),
+    original, false);
+  if (plan) return plan;
+  return reply(tang
+    ? people + ' mandiki ' + rs(budget * 100) + ' lopu saripoye plan ippudu dorakaledhu. Budget konchem penchithe chupistha.'
+    : 'I could not find a plan for ' + people + ' people under ' + rs(budget * 100) +
+      ' right now. A little more budget and I will show one.');
+}
+
 async function flTrainIntent(s, q, original, user, hist, turns, cartCtx) {
   const neg = flNegationIntent(s, q, original, turns, cartCtx);
   if (neg) return neg;
@@ -19350,6 +19446,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     try { const sc = (await everythingIntent(s, q, req.user)) || (gated ? null : await scheduleIntent(s, q, req.user, turns));
       if (sc) out = Object.assign(sc, { brain: 'deterministic' }); }
     catch (e) { console.error('[floopi] schedule-first:', e.message); }
+  }
+  if (!out && !gated) {
+    try { const fg = flFamilyGroupIntent(s, q, qRaw, hist, turns);
+      if (fg) out = Object.assign(fg, { brain: 'deterministic' }); }
+    catch (e) { console.error('[floopi] family group:', e.message); }
   }
   if (!out && !gated && !flModelFirst) {
     try { const pb = flPeopleBudgetIntent(s, q, qRaw, flExplicitCartIntent(qRaw, q, turns));
