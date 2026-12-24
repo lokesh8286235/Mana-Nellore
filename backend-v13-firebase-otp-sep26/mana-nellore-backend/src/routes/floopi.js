@@ -17836,7 +17836,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
      "inkonchem takkuva di chupinchu" (show me a cheaper one) came back
      as a REMOVE card from the brain. Code has the last word. */
   if ((out.actions || []).some((a) => a && (a.type === 'cart_remove' || a.type === 'cart_clear')) &&
-      !/\b(remove|delete|take out|drop|clear|empty|cancel|teseyi|teeseyi|khali|vaddu|migalali)\\b|matrame unch|cancel that/.test(norm(q) + ' ' + qRaw.toLowerCase())) {
+      !/\b(remove|delete|take out|drop|clear|empty|cancel|teseyi|teeseyi|khali|vaddu|migalali)\b|matrame unch|cancel that/.test(norm(q) + ' ' + qRaw.toLowerCase())) {
     const det = await deterministic(s, q, req.user, hist, cartCtx, turns).catch(() => null);
     out = det ? Object.assign(det, { brain: 'deterministic' })
       : Object.assign(reply('I have not changed your cart. Tell me a dish, a budget, or say “cheaper” and I will show real options.'), { brain: 'deterministic' });
