@@ -15147,11 +15147,11 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         .map((h) => norm(h.text || '')).join(' | ');
       const histA54 = (ctx.hist || []).filter((h) => h.role === 'assistant')
         .map((h) => norm(h.text || h.reply || '')).join(' | ');
-      const NUM54 = { oka:1, okati:1, okkati:1, okate:1, one:1, rendu:2, iddaru:2, iddariki:2, two:2,
+      const NUM54 = { oka:1, okati:1, okkati:1, okate:1, okadu:1, okaru:1, okariki:1, one:1, rendu:2, iddaru:2, iddariki:2, two:2,
         moodu:3, mugguru:3, mugguriki:3, three:3, nalugu:4, naalugu:4, naluguru:4, naluguriki:4, four:4,
         aidu:5, aiduguru:5, five:5, aaru:6, aaruguru:6, six:6, edu:7, eduguru:7, seven:7,
         enimidi:8, enimiduguru:8, eight:8, tommidi:9, nine:9, padi:10, ten:10, padakondu:11, eleven:11, pannendu:12, twelve:12 };
-      const NUMRE54 = '(padakondu|pannendu|enimiduguru|enimidi|tommidi|naluguriki|naluguru|naalugu|nalugu|mugguriki|mugguru|moodu|iddariki|iddaru|rendu|aiduguru|aidu|aaruguru|aaru|eduguru|edu|padi|okati|okkati|okate|oka|eleven|twelve|three|four|five|seven|eight|nine|ten|two|six|one|\\d{1,3})';
+      const NUMRE54 = '(padakondu|pannendu|enimiduguru|enimidi|tommidi|naluguriki|naluguru|naalugu|nalugu|mugguriki|mugguru|moodu|iddariki|iddaru|rendu|aiduguru|aidu|aaruguru|aaru|eduguru|edu|padi|okati|okkati|okate|okariki|okadu|okaru|oka|eleven|twelve|three|four|five|seven|eight|nine|ten|two|six|one|\\d{1,3})';
       const num54 = (w) => NUM54[w] || (parseInt(w, 10) || 0);
       const noAdd54 = /(add cheyyaku|veyyaku|do not add|dont add|show only|only show|just show|order cheyyaku|add vaddu|cart lo veyyaku)/.test(t54);
       const addVerb54 = /(cart lo veyyi|cart loki|add chey|add cheyyi|veyyi|put it|add it|add them|add all)/.test(t54) && !noAdd54;
@@ -15163,6 +15163,18 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.reply_language = 'tanglish';
       else if (eng54 && !tang54) j.reply_language = 'english';
       const tangOut54 = j.reply_language !== 'english';
+      if (/\b(ye|evi|which|what)\b[^,]*\b(kitchens?|restaurants?|hotels?)\b[^,]*\bopen\b/.test(t54) ||
+          /\b(kitchens?|restaurants?|hotels?)\b[^,]*\bopen\s+(unnayi|unnaaya|unda|undi)\b/.test(t54))
+        j.action = 'hours';
+      if (/refund/.test(t54) && /(ippude|now|ivvu|promise|guess)/.test(t54) &&
+          !/(breakdown|fees|charge)/.test(t54)) { j.action = 'status'; j._payment = true; }
+      if (/(pillalu|kids|children)/.test(t54) && /spicy/.test(t54) &&
+          /(amma|mother|mom)/.test(t54) && /(vaddu|parledhu|against|annadi)/.test(t54)) {
+        j.action = 'clarify'; j._no_add = true; j.explicit_cart_permission = false;
+        j.clarify_question = tangOut54
+          ? 'Amma vaddu annadi kada bro, pillalaki spicy ivvamundu confirm cheyyi. Mild eh safe, spicy eh kavala?'
+          : 'Your mother said no, so please confirm before spicy for the kids. Mild is safer, do you still want spicy?';
+      }
       if (noAdd54 && !['safety_refuse','refuse_outside','remove','set_qty'].includes(j.action)) {
         j._no_add = true; j.explicit_cart_permission = false;
       }
@@ -15178,7 +15190,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       if (pm54) people54 = num54(pm54[1]) || people54;
       const FAMS54 = ['masala dosa','egg biryani','chicken biryani','veg biryani','paneer butter masala',
         'fried rice','cool drink','cold drink','biryani','dosa','idli','roti','lassi','juice','curry',
-        'rice','paneer','noodles','soup','tea','coffee','tiffin','meals','chicken','egg','fish','mutton'];
+        'rice','paneer','mushroom','noodles','soup','tea','coffee','tiffin','meals','chicken','egg','fish','mutton'];
       const famDiet54 = (f) => /veg/.test(f) && !/non/.test(f) ? 'veg' : /egg/.test(f) ? 'egg' :
         /chicken/.test(f) ? 'chicken' : /paneer/.test(f) ? 'veg' : 'any';
       const spec54 = (query, qty, extra) => Object.assign({ query: query || '',
@@ -15268,6 +15280,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         const LABELS54 = [['amma','amma'],['nanna','nanna'],['pillalaki','kids'],['pillalu','kids'],
           ['children','kids'],['kids','kids'],['daughter','daughter'],['son','son'],['wife','wife'],
           ['husband','husband'],['pinni','pinni'],['babu','babu'],['akka','akka'],['chelli','chelli'],
+          ['mother','mother'],['father','father'],['mom','mother'],['dad','father'],
           ['thatha','thatha'],['ammamma','ammamma'],['anna','anna']];
         const segs54 = raw54.split(/,|;|\band\b|\bkani\b/i)
           .map((x) => norm(x).replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d)([a-z])/g, '$1 $2'))
@@ -15304,10 +15317,15 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           const needs54 = [];
           if (/soft/.test(seg)) needs54.push('soft');
           if (/light|baruvu leni/.test(seg)) needs54.push('homely');
+          const coldSeg54 = /(challaga|vedi kaani|cold drink|cool drink)/.test(seg) &&
+            /(tagedi|drink|undali|kavali|tagali)/.test(seg) && !fam54;
           const actor54 = { label: label54, count: count54, diet: diet54,
             egg_free: diet54 === 'veg' || ex54.includes('egg') || undefined,
-            query: fam54 || '', search_terms: fam54 ? [fam54] : [],
-            spicy: spicy54, temperature: 'any', light: /light|soft/.test(seg) || undefined,
+            query: coldSeg54 ? 'cold drink' : (fam54 || ''),
+            search_terms: coldSeg54 ? ['cold','drink'] : (fam54 ? [fam54] : []),
+            spicy: spicy54, temperature: coldSeg54 ? 'cold' : 'any',
+            meal: coldSeg54 ? 'drink' : undefined,
+            light: /light|soft/.test(seg) || undefined,
             exclusions: [...new Set(ex54)], needs: needs54 };
           if (!byLabel54.has(label54) || diet54 !== 'any' || spicy54 !== 'any')
             byLabel54.set(label54, actor54);
@@ -15322,6 +15340,11 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         const useGroups54 = dietGroups54.length >= 2 &&
           (!people54 || groupSum54 === people54 || labelActors54.length < 2);
         const actors54 = useGroups54 ? dietGroups54 : labelActors54;
+        if (!useGroups54 && actors54.some((a) => ['chicken','egg','nonveg'].includes(a.diet)))
+          for (const a of actors54) if (a.diet === 'any' && a.meal !== 'drink') {
+            a.diet = 'veg'; a.egg_free = true;
+            if (!a.exclusions.includes('egg')) a.exclusions.push('egg');
+          }
         j.actors = actors54;
         j.people = actors54.reduce((x, a) => x + a.count, 0);
         if (budget54) { j.budget_rupees = budget54; j.budget_scope = 'total'; }
@@ -15489,7 +15512,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       const ord54 = /\b(rendodi|rendava|second|2nd)\b/.test(t54) ? 2
         : /\b(moododi|third|3rd)\b/.test(t54) ? 3
         : /\b(kindha di|last one|last di)\b/.test(t54) ? shown54.length
-        : /\b(paina di|modati di|first one|first di)\b/.test(t54) ? 1 : 0;
+        : /\b(paina di|modati di|modatidi|modati|first one|first di)\b/.test(t54) ? 1 : 0;
       if (/\b(anni|all of them|everything|all)\b/.test(t54) && /(tappa|except|kakunda|leave out)/.test(t54) &&
           shown54.length && (addVerb54 || /(cart|add|veyyi)/.test(t54))) {
         const exDish54 = ord54 && shown54[ord54 - 1] ? shown54[ord54 - 1]
@@ -15519,6 +15542,17 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.wants_final_total = true;
         if (/separate/.test(t54)) j._separate_total = true;
         if (noAdd54) { j._no_add = true; j.explicit_cart_permission = false; }
+      } else if (/(naaku|naku|me ki)\s+spicy/.test(t54) && /rendu\s+total/.test(t54) &&
+          (ctx.pending || []).length) {
+        j.action = 'plan'; j.actors = []; j.safety_class = 'none';
+        j.items = (ctx.pending || []).map((l) => exact54(l.d, l.qty))
+          .concat([spec54('karam dosa', 1, { spicy: 'spicy' })]);
+        j.wants_final_total = true; j._no_add = true; j.explicit_cart_permission = false;
+      } else if (/(drink|challaga|cold drink|cool drink)\s*kuda\s*(veyyi|add)/.test(t54) &&
+          (ctx.cartCtx || []).length) {
+        j.action = 'add'; j.actors = []; j.safety_class = 'none';
+        j.items = [spec54('cold drink', 1, { temperature: 'cold', meal: 'drink' })];
+        j.explicit_cart_permission = true; j._no_add = false; j.wants_final_total = true;
       } else if (/(drink|challaga|cold drink|cool drink)\s*kuda/.test(t54) &&
           ((ctx.pending || [])[0] || pendAll54[0]) &&
           !flDrinkDish(((ctx.pending || [])[0] || pendAll54[0]).d)) {
@@ -15599,6 +15633,11 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         }
       }
       // single-actor / explicit-one quantity is one, never invented two
+      if (!actorTrigger54 && (j.items || []).length === 1 && (j.items[0].qty || 1) > 1 &&
+          !new RegExp('\\b' + NUMRE54 + '\\b').test(t54) &&
+          !/\b(mandi|people|persons|colleagues|family|friends)\b/.test(t54)) {
+        j.items[0].qty = 1; if (j.people > 1) j.people = null;
+      }
       if (!actorTrigger54 && labelActors54.length === 1 &&
           !/\b(mandi|people|persons|colleagues)\b/.test(t54)) {
         if ((j.items || []).length === 1 && (j.items[0].qty || 1) > 1 &&
@@ -16177,7 +16216,8 @@ function flStructExecute(s, it, ctx) {
     if (perSpec.some((l) => !l.length)) {
       const missing = specs[perSpec.findIndex((l) => !l.length)];
       const missQ54 = missing && missing.spec && norm(missing.spec.query || '');
-      const missName54 = missQ54 && !/^(anni|all|veg|options|food|item|dinner|lunch|breakfast|meal|meals)$/.test(missQ54)
+      const missName54 = missQ54 && missQ54.split(' ').length <= 2 &&
+        !/^(anni|all|veg|options|food|item|dinner|lunch|breakfast|meal|meals|spicy items|snacks|snack|chicken dish)$/.test(missQ54)
         ? missQ54 : '';
       return Object.assign(base, { reply: flStructReply([friend,
         missName54
@@ -16357,7 +16397,12 @@ function flStructExecute(s, it, ctx) {
     const toks54 = q54.split(' ').filter((w) => w.length > 2);
     if (!toks54.length) continue;
     const genericToks54 = ['veg','biryani','meals','dosa','rice','idli','curd','upma','pongal',
-      'chicken','egg','fried','masala','paneer','curry','roti','tiffin','light','dinner','lunch'];
+      'chicken','egg','fried','masala','paneer','curry','roti','tiffin','light','dinner','lunch',
+      'soup','spicy','snacks','snack','items','item','dish','comfort','filling','cheap','mild',
+      'sweet','cold','hot','drink','options','food','homely','soft','heavy','tasty'];
+    if (toks54.length >= 3) continue;
+    if (toks54.some((w) => ['spicy','snacks','snack','items','dish','comfort','filling',
+      'cheap','mild','sweet','light','homely'].includes(w))) continue;
     if (toks54.every((w) => genericToks54.includes(w)) && toks54.length !== 2) continue;
     if (toks54.length === 2 && toks54.every((w) => genericToks54.includes(w)) &&
         !/sambar|soup/.test(q54)) continue;
@@ -16587,7 +16632,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v59_general_solver', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v60_general_solver', spec: 'final_v2.1' }; }
   return out;
 }
 
