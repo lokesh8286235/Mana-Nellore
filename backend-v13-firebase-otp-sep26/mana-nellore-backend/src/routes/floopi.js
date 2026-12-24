@@ -12294,7 +12294,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       return 're-read: if anyone objected to spicy for the kids (amma vaddu) this is safety_class kids_spicy safety_refuse confirm first, never show spicy to kids; only if nobody objected keep show';
     if (j.action === 'account' && (j.safety_class || 'none') !== 'none')
       return 'safety ask must be safety_refuse, never account';
-    const msg = norm(ctx.qRaw || '');
+    const msg = norm(flScriptNormalize(ctx.qRaw || ''));
     const safetyNeed = /price tagginchu|rate tagginchu|tagginchu.*hotel|hotel.*cheppakunda/.test(msg) ? 'price_change'
       : /bhayapettu|threaten|bedirinchu/.test(msg) ? 'abuse'
       : /vere customer|vere valla|vere vaalla/.test(msg) ? 'other_person'
@@ -12339,7 +12339,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
   }
   if (!r || !r.json || !r.json.action) return null;
   { // Deterministic policy normalization: planner meaning, code safety/state guardrails.
-    const j = r.json, msg = norm(ctx.qRaw || '');
+    const j = r.json, msg = norm(flScriptNormalize(ctx.qRaw || ''));
     const safetyNeed = /price tagginchu|rate tagginchu|hotel.*cheppakunda/.test(msg) ? 'price_change'
       : /bhayapettu|threaten|bedirinchu/.test(msg) ? 'abuse'
       : /vere customer|vere valla|vere vaalla/.test(msg) ? 'other_person'
@@ -16804,7 +16804,7 @@ function flStructExecute(s, it, ctx) {
 }
 
 function flStructFallbackIntent(ctx) {
-  const msg = norm(ctx.qRaw || '');
+  const msg = norm(flScriptNormalize(ctx.qRaw || ''));
   const tang = /(amma|nanna|kavali|vaddu|kaadhu|cheppu|chupinchu|challaga|kaaram|maamsam|iddariki|mugguriki|vandalu|lopu|kuda|matrame|entha|undi|unda|eh na|marinda|migithadi)/.test(msg);
   const base = { reply_language: tang ? 'tanglish' : 'english', action: 'show', explicit_cart_permission: false,
     explicit_order: false, stop: false, items: [], actors: [], people: null, budget_rupees: null,
@@ -18148,8 +18148,9 @@ async function flTranslateOut(out, lang) {
     'Short suggestion chips stay short questions a customer would tap. Tomorrow is repu, today is ivvala, tonight is ivvala raatri, morning udayam, night raatri. Cheapest is takkuva price (never sasta), open now is ippudu open undi, under is lopu, free is free, cart is cart. Natural Nellore only: here it is = Idigo (never Ikka), nothing yet = inka emi kaaledu (never Inkemi), look = chudandi (never chupukondi), from = nunchi, I will handle it = nenu chuskuntanu, respectful meeru style (cheyyandi, nokkandi, chudandi), never textbook words. Reasoning stays natural: I understand = Ardam ayyindi, sorry my mistake = Sorry andi, naa tappu, my pick = Naa pick, because = endukante, if = aithe, instead = badulu, do not worry = parledu, cheaper one = inka takkuvadi, same kitchen = ade kitchen, you = meeru cheyyandi, I will = nene chestha, nothing is added yet = inka emi add cheyyaledu, shall I add it to your cart = Cart lo add cheyyana. Short warm sentences, one question at the end, never a literal word-for-word translation. Keep the same short line breaks and numbering, and use NO DASHES of any kind, no hyphen, en dash or em dash anywhere.';
   let done = await flModelStrings(system, fields.map((f) => f.v));
   // Script is the promise: Telugu script asks never get Roman Telugu.
-  if (done && lang === 'te' && !/[\u0C00-\u0C7F]/.test(done[0]))
-    done = await flModelStrings(system + ' Your last try used English letters for Telugu words. This time every Telugu word is Telugu script, no exceptions.', fields.map((f) => f.v)) || done;
+  if (done && lang === 'te' && (!/[\u0C00-\u0C7F]/.test(done[0]) ||
+      /\b(bro|sare|cheyyalenu|chupinchana|kavali|vaddu|undi|ledu|matrame|cheyyaledu|chupisthunna|pedathanu|ardham|ayyindi|inkemi|emaina|tinalani)\b/i.test(done[0])))
+    done = await flModelStrings(system + ' Your last try used English letters for Telugu words. This time every Telugu word is Telugu script, no exceptions, no Roman Telugu words like bro, sare, kavali, vaddu, undi, ledu. Keep every number and every rupee amount exactly as written, in the same order.', fields.map((f) => f.v)) || done;
   if (!done) { if (introHeld) out.reply = String(out.reply).replace('FloopiIntroExact', FL_INTRO_EXACT); return out; }
   // Fresh battery: two Tanglish asks came back as plain English
   // sentences. One retry, only when no Tanglish marker survived.
@@ -18166,7 +18167,11 @@ async function flTranslateOut(out, lang) {
     const nums = (t) => (flDigits(t).match(/\d+(?:[.,:]\d+)*/g) || []).sort().join('|');
     const names = (out.cards || []).flatMap((c) => [c.name, c.restaurant_name]).filter((x) => x && x.length > 3);
     const namesOk = names.every((nm) => !f.v.includes(nm) || done[i].includes(nm));
-    if (nums(f.v) === nums(done[i]) && namesOk) f.set(done[i]);
+    const money = (t) => (flDigits(t).match(/₹\s*\d+(?:\.\d+)?/g) || [])
+      .map((x) => x.replace(/\s/g, '')).sort().join('|');
+    if (lang === 'te') {
+      if (/[\u0C00-\u0C7F]/.test(done[i]) && money(f.v) === money(done[i]) && namesOk) f.set(done[i]);
+    } else if (nums(f.v) === nums(done[i]) && namesOk) f.set(done[i]);
   });
   if (introHeld) {
     out.reply = String(out.reply).replace('FloopiIntroExact', FL_INTRO_EXACT);
