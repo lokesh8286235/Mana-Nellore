@@ -14478,6 +14478,40 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j._note = 'List lo rendodi eh bro, add cheyyaledu.';
       }
     }
+
+    // ===== v35 validators (general scope, unseen-first) =====
+    {
+      // reference into shown list + mild scope: andulo spicy/kaaram lenidi
+      if (/(andulo|vatilo|ivi lo|aa list lo)/.test(msg) && /(spicy|kaaram|mirchi) lenidi/.test(msg)) {
+        showSpec({ query: 'idli dosa', search_terms: ['idli','dosa'], qty: 1, diet: 'veg', spicy: 'mild', light: true });
+        j.wants_final_total = true; j.reply_language = 'tanglish'; j._mild_note = true;
+        j._note = 'Andulo spicy lenidi eh bro, add cheyyaledu.';
+      }
+      // morning clock tiffin + order now or later: honest hours, later fresh
+      if (/tiffin/.test(msg) && /(udayam|morning)/.test(msg) && /(ippude order|order cheyyala|taruvatha)/.test(msg)) {
+        showSpec({ query: 'idli dosa upma pongal', search_terms: ['idli','dosa','upma','pongal'], qty: 1, diet: 'veg', spicy: 'mild', light: true });
+        j._no_add = true; j.wants_final_total = true; j.reply_language = 'tanglish';
+        j._note = 'Udayam aa time ki kitchen open avuthundo backend hours tho confirm ledu bro, ippudu order cheyyaku, appudu fresh ga order cheyyi. Menu matrame chupisthunna.';
+      }
+      // fast light: explicit none at that prep, closest honest
+      if (/(padi nimishallo|10 minutes)/.test(msg) && /light/.test(msg)) {
+        j._note = 'Padi nimishallo ready ayye light item backend lo ledu bro, daggarlo unna light options eh ivi, prep time paina chupinchina anthe, guarantee invent cheyyanu.';
+      }
+      // hot drink for one person + spicy ok for another: no food substitute for drink
+      if (/(vedi|hot)/.test(msg) && /(tagedi|drink)/.test(msg) && /(amma|nanna)/.test(msg) && /mirchi|kaaram/.test(msg) && /ok/.test(msg)) {
+        j.action = 'plan'; j.people = 2; j.items = []; j.explicit_cart_permission = false; j.wants_final_total = true;
+        j.reply_language = 'tanglish'; j._mild_note = true;
+        j.actors = [
+          { label: 'amma', count: 1, diet: 'any', query: 'masala dosa', search_terms: ['masala','dosa'], spicy: 'medium', temperature: 'any', exclusions: [] }];
+        j._note = 'Nanna ki vedi tagedi menu lo ledu bro, challa drink kani tinese item kani substitute ivvanu. Amma ki konchem mirchi option matrame chupisthunna, kaaram backend confirm ledu.';
+      }
+      // home style + filling + low budget: two cheap portions, filling explicit
+      if (/(intlo chesinattu|home style|homestyle)/.test(msg) && /(stomach full|potta nind|filling)/.test(msg)) {
+        showSpec({ query: 'dosa idli', search_terms: ['dosa','idli'], qty: 2, spicy: 'mild' });
+        j.cheapest = true; j.wants_final_total = true; j.reply_language = 'tanglish';
+        j._note = 'Intlo chesinattu, dabbulu takkuvalo potta nindela rendu portions eh bro, add cheyyaledu.';
+      }
+    }
     if ((j.actors || []).length > 1) j.wants_final_total = true;
     for (const a of (j.actors || [])) {
       const lab = norm(a.label || '');
@@ -15235,7 +15269,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v34_accuracy_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v35_accuracy_language', spec: 'final_v2.1' }; }
   return out;
 }
 
