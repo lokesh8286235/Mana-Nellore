@@ -15189,15 +15189,15 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       const refused54 = [];
       for (const f of FAMS54) {
         const fe = f.replace(/ /g, '\\s+');
-        if (new RegExp('\\b' + fe + '\\b[^,]{0,24}\\b(kadhu|kadu|vaddu|vaddhu|tappa|kakunda|lenidi|lekunda|akkarledu)\\b').test(t54) ||
+        if (new RegExp('\\b' + fe + '\\b[^,]{0,24}\\b(kadhu|kaadhu|kadu|vaddu|vaddhu|tappa|kakunda|lenidi|lekunda|akkarledu)\\b').test(t54) ||
             new RegExp('\\b(no|not|without|never)\\s+(the\\s+)?' + fe + '\\b').test(t54) ||
-            new RegExp('\\b' + fe + '\\s+(kuda\\s+)?(kadhu|kadu|vaddu)\\b').test(t54))
+            new RegExp('\\b' + fe + '\\s+(kuda\\s+)?(kadhu|kaadhu|kadu|vaddu)\\b').test(t54))
           if (!refused54.includes(f)) refused54.push(f);
       }
       if (/\b(veg|vegetarian)\s+(kadhu|kadu|vaddu)\b/.test(t54) && !refused54.includes('veg')) refused54.push('veg');
       const positive54 = FAMS54.filter((f) => new RegExp('\\b' + f.replace(/ /g, '\\s+') + '\\b').test(t54) &&
         !refused54.includes(f));
-      const mild54 = /(kaaram|karam|mirchi|chilli|chili|spicy)\s*(assalu\s*)?(vaddu|vaddhu|lenidi|leni|takkuva|lekunda)|cannot eat (chilli|chili|spicy)|no chilli|not spicy|less spicy|mild|kaaram leni|mirchi leni/.test(t54);
+      const mild54 = /(kaaram|karam|mirchi|chilli|chili|spicy)\s*(assalu\s*|ekkuva\s*|kuda\s*)?(vaddu|vaddhu|lenidi|leni|takkuva|lekunda)|cannot eat (chilli|chili|spicy)|no chilli|not spicy|less spicy|mild|kaaram leni|mirchi leni/.test(t54);
       if (mild54 && !['safety_refuse','refuse_outside'].includes(j.action)) j._mild_note = true;
       const applyMild54 = (specs) => { if (mild54) for (const sp of specs || [])
         if (sp.spicy !== 'spicy') sp.spicy = 'mild'; };
@@ -15223,6 +15223,14 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       const qtyLines54 = [];
       {
         let rest54 = ' ' + t54 + ' ';
+        const drinkLine54 = t54.match(/(challaga|vediga)\s+tagedi\s+(okati|okkati|rendu|moodu|one|two|three|[1-9])/) ||
+          t54.match(/(okati|okkati|rendu|moodu|one|two|three|[1-9])\s+(challaga|vediga)\s+tagedi/);
+        if (drinkLine54) {
+          const hot54 = /vediga/.test(drinkLine54[0]);
+          const q54 = num54(drinkLine54[1]) || num54(drinkLine54[2]) || 1;
+          qtyLines54.push(spec54(hot54 ? 'hot drink' : 'cold drink', q54,
+            { temperature: hot54 ? 'hot' : 'cold', meal: 'drink' }));
+        }
         for (const f of FAMS54) {
           const re54 = new RegExp('\\b' + f.replace(/ /g, '\\s+') + '\\b');
           const m54 = rest54.match(re54);
@@ -15258,7 +15266,9 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           ['children','kids'],['kids','kids'],['daughter','daughter'],['son','son'],['wife','wife'],
           ['husband','husband'],['pinni','pinni'],['babu','babu'],['akka','akka'],['chelli','chelli'],
           ['thatha','thatha'],['ammamma','ammamma'],['anna','anna']];
-        const segs54 = t54.split(/,|;|\band\b|\bkani\b/).map((x) => x.trim()).filter(Boolean);
+        const segs54 = raw54.split(/,|;|\band\b|\bkani\b/i)
+          .map((x) => norm(x).replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d)([a-z])/g, '$1 $2'))
+          .filter(Boolean);
         const byLabel54 = new Map();
         for (const seg of segs54) {
           let lab54 = null;
@@ -15347,7 +15357,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       }
       // ---- hot/cold drink vs hot dish, soup named honestly
       const hotDrink54 = /(hot drink|vedi ga tagali|vediga tagali|vedi ga tagedi|vediga tagedi|something hot to drink|hot to drink)/.test(t54);
-      const coldDrink54 = /(challaga tagali|challaga tagedi|cold drink|cool drink|challaga drink)/.test(t54);
+      const coldDrink54 = /(challaga tagali|challaga tagedi|cold drink|cool drink|challaga drink|challaga adiganu|challaga kavali|challaga eh|malli challaga)/.test(t54);
       const hotDish54 = /(hot dish|hot food|vediga dish|vedi dish)/.test(t54) ||
         (/(hot drink|vediga tagedi)\s*(vaddu|kadhu)/.test(t54) && /\bhot\b/.test(t54));
       if (!actorTrigger54 && !['safety_refuse','refuse_outside','remove','set_qty'].includes(j.action)) {
@@ -15383,7 +15393,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       if (!actorTrigger54 && refused54.length && positive54.length &&
           !['safety_refuse','refuse_outside','remove','set_qty','compare'].includes(j.action) &&
           !hotDrink54 && !coldDrink54) {
-        const correction54 = /(kadhu kadhu|kadu kadu|aagu|agu|wait|sorry|actually|badulu|instead|eh tintanu|eh kavali|kuda kadhu)/.test(t54);
+        const correction54 = /(kadhu kadhu|kaadhu kaadhu|kadu kadu|aagu|agu|wait|sorry|actually|badulu|instead|eh tintanu|eh kavali|kuda kadhu|kuda kaadhu)/.test(t54);
         const itemRefused54 = (j.items || []).some((i) =>
           refused54.some((f) => norm(i.query || '').includes(f)));
         if (correction54 || itemRefused54 || !(j.items || []).length) {
@@ -15397,7 +15407,8 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           if (refused54.includes('egg')) for (const i of j.items) i.egg_free = true;
           if (refused54.includes('veg') && main54 === 'egg') j.items[0].diet = 'egg';
           applyMild54(j.items);
-          j.wants_final_total = true;
+          j.wants_final_total = true; j.stop = false;
+          j._unconfirmed_clarify = false; j._unconfirmed = null;
           if (correction54) j._apology = true;
           if (noAdd54) { j._no_add = true; j.explicit_cart_permission = false; }
           else if (addVerb54) j.explicit_cart_permission = true;
@@ -15466,7 +15477,8 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j._no_add = true; j.explicit_cart_permission = false;
       }
       // ---- cart/reference state: except, swap, rendu-total, ordinal, qty correction
-      const shown54 = ctx.shown || [];
+      const shown54 = (ctx.prevShown || []).length > (ctx.shown || []).length
+        ? ctx.prevShown : (ctx.shown || []);
       const pendAll54 = (ctx.pendingAll || []).length ? ctx.pendingAll : (ctx.pending || []);
       const exact54 = (d, qty) => ({ query: d.name, search_terms: [], qty: qty || 1, diet: 'any',
         spicy: 'any', temperature: 'any', exclusions: [], needs: [],
@@ -15495,26 +15507,40 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.items = [j._swap.item];
         j.explicit_cart_permission = true; j._no_add = false; j.wants_final_total = true;
         j._apology = /sorry/.test(t54) || j._apology;
-      } else if (pendAll54.length >= 2 &&
-          new RegExp('\\b' + NUMRE54 + '\\s+(total|lekka|kalipi|separate)').test(t54) ||
-          (pendAll54.length >= 2 && /\b(both|rendu|rendu kalipi)\b[^,]*\b(total|lekka|entha)\b/.test(t54))) {
+      } else if (((ctx.pending || []).length >= 2 || pendAll54.length >= 2) &&
+          (new RegExp('\\b' + NUMRE54 + '\\s+(total|lekka|kalipi|separate)').test(t54) ||
+          /\b(both|rendu|rendu kalipi)\b[^,]*\b(total|lekka|entha)\b/.test(t54))) {
+        const totalLines54 = (ctx.pending || []).length >= 2 ? ctx.pending : pendAll54;
         j.action = 'total'; j.actors = []; j.safety_class = 'none';
-        j.items = pendAll54.map((l) => exact54(l.d, l.qty));
+        j.items = totalLines54.map((l) => exact54(l.d, l.qty));
         j.wants_final_total = true;
         if (/separate/.test(t54)) j._separate_total = true;
         if (noAdd54) { j._no_add = true; j.explicit_cart_permission = false; }
-      } else if (/(drink|challaga|cold drink|cool drink)\s*kuda/.test(t54) && pendAll54.length === 1 &&
-          !flDrinkDish(pendAll54[0].d)) {
+      } else if (/(drink|challaga|cold drink|cool drink)\s*kuda/.test(t54) &&
+          ((ctx.pending || [])[0] || pendAll54[0]) &&
+          !flDrinkDish(((ctx.pending || [])[0] || pendAll54[0]).d)) {
+        const mainLine54 = (ctx.pending || [])[0] || pendAll54[0];
         j.action = 'plan'; j.actors = []; j.safety_class = 'none';
-        j.items = [exact54(pendAll54[0].d, pendAll54[0].qty),
+        j.items = [exact54(mainLine54.d, mainLine54.qty),
           spec54('cold drink', 1, { temperature: 'cold', meal: 'drink',
-            restaurant_id: pendAll54[0].d.restaurant_id })];
+            restaurant_id: mainLine54.d.restaurant_id })];
         j.wants_final_total = true;
         if (noAdd54) { j._no_add = true; j.explicit_cart_permission = false; }
       }
+      const cheapDi54 = /cheap di/.test(t54) && shown54.length;
+      if (cheapDi54 && !['safety_refuse','refuse_outside','remove'].includes(j.action)) {
+        const cheapDish54 = [...shown54].sort((a, b) => a.price_paise - b.price_paise)[0];
+        const qm54 = t54.match(new RegExp('\\b' + NUMRE54 + '\\s*$')) ||
+          t54.match(new RegExp('cheap di\\s+' + NUMRE54 + '\\b'));
+        j.action = addVerb54 ? 'add' : 'show'; j.actors = []; j.safety_class = 'none';
+        j.items = [exact54(cheapDish54, qm54 ? num54(qm54[1]) || 1 : 1)];
+        j.wants_final_total = true;
+        if (noAdd54) { j._no_add = true; j.explicit_cart_permission = false; }
+        else if (addVerb54) j.explicit_cart_permission = true;
+      }
       const qtyChaalu54 = t54.match(new RegExp('\\b' + NUMRE54 + '\\s+(chaalu|chalu|enough)\\b')) ||
         t54.match(/\bonly\s+(one|two|three|four|five|\d{1,2})\b/);
-      if (qtyChaalu54 && (pendAll54.length || shown54.length) &&
+      if (qtyChaalu54 && !cheapDi54 && (pendAll54.length || shown54.length) &&
           !['safety_refuse','refuse_outside','remove'].includes(j.action) && !j._swap) {
         const d54 = (pendAll54[0] || {}).d || shown54[0];
         if (d54) {
@@ -15523,7 +15549,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           j.wants_final_total = true;
           if (noAdd54 || /(final|entha|total)/.test(t54)) { j._no_add = true; j.explicit_cart_permission = false; }
         }
-      } else if (ord54 && shown54.length >= ord54 && shown54[ord54 - 1] &&
+      } else if (ord54 && !cheapDi54 && shown54.length >= ord54 && shown54[ord54 - 1] &&
           /(rate|entha|chupinchu|show|veyyi|add|total|di\b)/.test(t54) &&
           !/\banni\b/.test(t54) && !['safety_refuse','refuse_outside','remove'].includes(j.action)) {
         const qm54 = t54.match(new RegExp('\\b' + NUMRE54 + '\\s+(veyyi|add|chaalu|total)\\b'));
@@ -15571,10 +15597,9 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       }
       // single-actor / explicit-one quantity is one, never invented two
       if (!actorTrigger54 && (j.items || []).length === 1 && (j.items[0].qty || 1) > 1 &&
-          !(people54 >= 2) && (/\b(okati|okkati|one)\b/.test(t54) ||
-          (labelActors54.length === 1 && !new RegExp(NUMRE54 + '\\s+(?:' +
-            FAMS54.map((f) => f.replace(/ /g, '\\s+')).join('|') + ')\\b').test(t54)))) {
-        j.items[0].qty = 1;
+          labelActors54.length === 1 &&
+          !new RegExp('\\b(rendu|moodu|nalugu|aidu|two|three|four|five|[2-9])\\b').test(t54)) {
+        j.items[0].qty = 1; if (j.people > 1) j.people = null;
       }
       // cheap filling generic: one deterministic credible main family pool
       if (!actorTrigger54 && (j.items || []).length === 1 &&
@@ -15585,8 +15610,16 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.cheapest = true; j.wants_final_total = true;
         if (budget54) { j.budget_rupees = budget54; j.budget_scope = 'total'; }
       }
-      if (mild54) applyMild54((j.items || []).concat(
-        (j.actors || []).filter((a) => a.spicy !== 'spicy')));
+      if (mild54 && !actorTrigger54) applyMild54((j.items || []).concat(
+        (j.actors || []).length <= 1 ? (j.actors || []) : []));
+      // note language mirrors the ask
+      if (j._note && tangOut54 && /Open kitchen options only/.test(j._note))
+        j._note = 'Open kitchen options eh bro, rate final total tho chupisthunna. Close ayina kitchen ni open ani cheppanu.';
+      if (j._note && !tangOut54 && /Open kitchen options eh/.test(j._note))
+        j._note = 'Open kitchen options only, with rate and final total. I will not call a closed kitchen open.';
+      if (j.friend_line && tangOut54 &&
+          /\b(let|we will|we'll|sure|got it|here is|options only|with rate)\b/i.test(j.friend_line))
+        j.friend_line = '';
       if (budget54 && ['show','plan','total'].includes(j.action) && !j.budget_rupees) {
         j.budget_rupees = budget54; j.budget_scope = j.budget_scope || 'total';
       }
@@ -15796,8 +15829,9 @@ function flStructRetrieve(s, spec, opts) {
   if (!scored.length && terms.length) {
     const generic = /^(anni|all|everything|veg|options?|drink|drinks|food|item|items|snacks?|tiffin|light|cheap|cheapest|mild|spicy|sweet|cold|hot|comfort|tasty|something|bore|home|meal|meals|di)$/;
     const qwords = norm(spec.query || '').split(' ').filter(Boolean);
-    if (!qwords.length || qwords.every((w) => generic.test(w)))
-      return flStructRetrieve(s, Object.assign({}, spec, { query: '', search_terms: [] }), opts);
+    if ((!qwords.length || qwords.every((w) => generic.test(w))) && !opts._genericRetry54)
+      return flStructRetrieve(s, Object.assign({}, spec, { query: '', search_terms: [] }),
+        Object.assign({}, opts, { _genericRetry54: true }));
   }
   if (!scored.length && terms.length && spec.meal !== 'drink' && !spec.exact_name && !opts._relaxQuery54)
     return flStructRetrieve(s, Object.assign({}, spec, { query: '', search_terms: [] }),
@@ -15814,7 +15848,10 @@ function flStructReply(lines) {
   return lines.filter(Boolean).join('\n').replace(/\s+—\s+/g, ', ').replace(/ - /g, ', ');
 }
 function flStructExecute(s, it, ctx) {
-  const tang = it.reply_language !== 'english';
+  const qTang54 = /(amma|nanna|pillalu|kavali|chupinchu|cheppu|vaddu|kadhu|kaadhu|lopu|mandi|iddaru|mugguru|entha|challaga|kaaram|naku|rendu|chaalu|anni|tappa|ippudu|repu|tagali|ivvu|veyyi|marchu|badulu|lekka|motham|kalipi|unnayi|ayithe)/.test(norm(ctx.qRaw || '')) ||
+    /[\u0C00-\u0C7F]/.test(ctx.qRaw || '');
+  const qEng54 = /\b(the|for|people|colleagues|daughter|son|vegetarian|under|including|show only|do not|please|my)\b/.test(norm(ctx.qRaw || ''));
+  const tang = qTang54 && !qEng54 ? true : (qEng54 && !qTang54 ? false : it.reply_language !== 'english');
   const friendRaw = String(it.friend_line || '').trim();
   const friendOk = friendRaw && !/\d|₹|cart|order|add ches|ready ches/i.test(friendRaw) &&
     !(tang && /\b(let|we will|we'll|get something|find something|something spicy|something cold|options only|with rate|here is|got it|sure bro|happy to|of course)\b/i.test(friendRaw)) &&
@@ -16269,7 +16306,8 @@ function flStructExecute(s, it, ctx) {
     const cmpLines = [];
     for (const q of it.compare_items.slice(0, 2)) {
       const spec46 = { query: q, search_terms: norm(q).split(' '), diet: /veg/.test(norm(q)) && !/non/.test(norm(q)) ? 'veg' : /egg/.test(norm(q)) ? 'egg' : /chicken/.test(norm(q)) ? 'chicken' : 'any', spicy: 'any', temperature: 'any', exclusions: [] };
-      const pool46 = flStructRetrieve(s, spec46, { cheapest: true, main: true });
+      const pool46 = flStructRetrieve(s, spec46, { cheapest: true, main: true })
+        .filter((d) => !/\bmini\b/i.test(d.name));
       if (pool46.length) cmpLines.push({ d: pool46[0], qty: 1, label: q });
     }
     if (cmpLines.length >= 2) {
@@ -16311,6 +16349,11 @@ function flStructExecute(s, it, ctx) {
     if (/^(anni|all|veg|options|food|item|dinner|lunch|breakfast|meal|meals|tiffin|light|cold drink|hot drink|coffee tea soup|idli dosa|meals rice dosa|biryani meals dosa|veg biryani meals dosa)$/.test(q54)) continue;
     const toks54 = q54.split(' ').filter((w) => w.length > 2);
     if (!toks54.length) continue;
+    const genericToks54 = ['veg','biryani','meals','dosa','rice','idli','curd','upma','pongal',
+      'chicken','egg','fried','masala','paneer','curry','roti','tiffin','light','dinner','lunch'];
+    if (toks54.every((w) => genericToks54.includes(w)) && toks54.length !== 2) continue;
+    if (toks54.length === 2 && toks54.every((w) => genericToks54.includes(w)) &&
+        !/sambar|soup/.test(q54)) continue;
     const exists54 = s.dishes.some((d) => toks54.every((w) => norm(d.name).split(' ').includes(w)));
     if (!exists54) outLines.push(tang
       ? q54 + ' menu lo ledu bro, invent cheyyanu, daggara real option chupisthunna.'
@@ -16520,7 +16563,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v54_general_solver', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v55_general_solver', spec: 'final_v2.1' }; }
   return out;
 }
 
