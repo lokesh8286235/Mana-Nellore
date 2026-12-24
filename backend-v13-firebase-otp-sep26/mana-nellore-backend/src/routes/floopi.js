@@ -13075,6 +13075,25 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.reference = { kind: 'name_hint', name_hint: cheap.name };
         j.explicit_cart_permission = j.action === 'add'; j.wants_final_total = true;
       }
+
+      // per-head people never below actor sum
+      if (j.budget_scope === 'per_head')
+        j.people = Math.max(j.people || 1, (j.actors || []).reduce((x, a) => x + (a.count || 1), 0));
+      // hungry/light show never defaults to a bare side query
+      for (const sp of (j.items || [])) {
+        if ((j.mood === 'hungry' || sp.light) && /^(roti|chapathi|rice)$/.test(norm(sp.query || '')) &&
+            !/roti|chapathi|rice/.test(msg)) { sp.query = ''; sp.search_terms = []; sp.light = true; sp.spicy = sp.spicy === 'any' ? 'mild' : sp.spicy; }
+      }
+      // labeled pending freeze on show/total/plan with no new dish named
+      const labPend = (ctx.pendingAll || []).filter((l) => l.label);
+      if (labPend.length >= 2 && ['show','total','plan'].includes(j.action) &&
+          !/\b(biryani|dosa|idli|roti|rice|chicken|egg|lassi|drink)\b/.test(msg) &&
+          !/\b(light|mild|spicy|kaaram|heavy|marchu|change)\b/.test(msg)) {
+        j.action = 'plan'; j.items = []; j.wants_final_total = true;
+        j.people = labPend.reduce((x, l) => x + (l.qty || 1), 0);
+        j.actors = labPend.map((l) => ({ label: l.label, count: l.qty || 1, diet: 'any',
+          query: l.d.name, search_terms: [], spicy: 'any', temperature: 'any', exclusions: [] }));
+      }
     // language: social Tanglish words are Tanglish (language slot only)
       if (/ela unnav|bagunnava|tinnava|tinledhu|tinaledu|aakali|lecha|potta|khaali|kallu tirug|thala tirug|bore kott|intlo chesinattu/.test(msg))
         j.reply_language = 'tanglish';
@@ -13218,11 +13237,11 @@ function flStructRetrieve(s, spec, opts) {
       if (flDrinkDish(d) || /water bottle/.test(name)) sc -= 10;
       if (/^(plain rice|rice|roti|chapathi)$/.test(name)) sc -= 6;
     }
-    const termSc = sc; sc += Math.min(0.9, (d.ordered_count || 0) / 100); return { d, sc, termSc };
+    const termSc = sc; sc += Math.min(0.9, (d.ordered_count || 0) / 100); return { d, sc, termSc, exact: norm(spec.query || '') && name === norm(spec.query) ? 1 : 0 };
   }).filter((x) => !terms.length || x.termSc > 0);
-  scored.sort((a, b) => (opts.cheapest || spec.light)
+  scored.sort((a, b) => (b.exact - a.exact) || ((opts.cheapest || spec.light)
     ? (a.d.price_paise - b.d.price_paise || b.sc - a.sc)
-    : (b.sc - a.sc || (b.d.ordered_count || 0) - (a.d.ordered_count || 0) || a.d.price_paise - b.d.price_paise));
+    : (b.sc - a.sc || (b.d.ordered_count || 0) - (a.d.ordered_count || 0) || a.d.price_paise - b.d.price_paise)));
   if (!scored.length && terms.length) {
     const generic = /^(anni|all|everything|veg|options?|drink|drinks|food|item|items|snacks?|tiffin|light|cheap|cheapest|mild|spicy|sweet|cold|hot|comfort|tasty|something|bore|home|meal|meals|di)$/;
     const qwords = norm(spec.query || '').split(' ').filter(Boolean);
@@ -13595,7 +13614,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21v_snapshot_consent', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21w_exact_name', spec: 'final_v2.1' }; }
   return out;
 }
 
