@@ -13316,7 +13316,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           });
           const anyScope = actors.some((a) => a.diet !== 'any' || a.spicy !== 'any' || a.temperature !== 'any' || a.light || a.query);
           if (anyScope && ['show','plan','clarify','friend','total'].includes(j.action)) {
-            const drinkItem = /challaga tagedaniki kuda|cold drink kuda|drink kuda/.test(msg)
+            const drinkItem = /challaga tagedi okati kuda|challaga tagedaniki kuda|cold drink kuda|drink kuda|challaga.*kuda/.test(msg)
               ? [{ query: 'cold drink', search_terms: ['lassi','juice'], qty: 1, diet: 'any', spicy: 'any', temperature: 'cold', exclusions: [] }] : [];
             j.action = 'plan'; j.people = actors.length; j.actors = actors; j.items = drinkItem;
             j.explicit_cart_permission = false; j.wants_final_total = true;
@@ -13800,7 +13800,7 @@ function flStructRetrieve(s, spec, opts) {
   }
   if (opts.maxItemPaise) pool = pool.filter((d) => d.price_paise <= opts.maxItemPaise);
   if (opts.fastMinutes && !spec.exact_name) pool = pool.filter((d) => (d.prep_minutes || 20) <= opts.fastMinutes);
-  if (opts.main) pool = pool.filter((d) => !flDrinkDish(d) && !/^(roti|chapathi|naan|butter naan|kulcha|paratha|bun|bread|plain rice|water bottle)/i.test(d.name.trim()) && d.price_paise >= 5000);
+  if (opts.main) pool = pool.filter((d) => !flDrinkDish(d) && !(/\b(roti|chapathi|naan|kulcha|paratha|bun|bread)\b/i.test(d.name) && !/roti|chapathi|naan|kulcha|paratha/.test(norm(spec.query || ''))) && !/^(plain rice|water bottle)/i.test(d.name.trim()) && d.price_paise >= 5000);
   const terms = [...new Set([spec.query || ''].concat(spec.search_terms || [])
     .flatMap((x) => norm(x).split(' ')).filter((w) => w.length > 2 &&
       !['dish', 'food', 'item', 'items', 'something', 'options', 'option', 'meal', 'veg', 'vegetarian', 'nonveg', 'non', 'spicy', 'mild', 'light', 'cold', 'hot', 'best', 'good', 'cheap', 'cheapest', 'comfort', 'tasty', 'drink', 'drinks', 'anni', 'all', 'everything', 'every', 'options', 'option'].includes(w)))];
@@ -14143,7 +14143,7 @@ function flStructExecute(s, it, ctx) {
       const quote = flStructQuote(s, cand, ctx.loc);
       const score = cand.reduce((x, l) => x + (l.d.ordered_count || 0), 0);
       const within = !budgetPaise || quote.grand <= budgetPaise;
-      const rank = (within ? 0 : 1e12) + ((it.cheapest || !budgetPaise) ? quote.grand : Math.abs(budgetPaise * 0.85 - quote.grand));
+      const rank = (within ? 0 : 1e12) + ((!budgetPaise || (it.cheapest && /cheap|takkuva|jebu/.test(norm(ctx.qRaw || '')))) ? quote.grand : Math.abs(budgetPaise * 0.85 - quote.grand));
       if (!bestPlan || rank < bestPlan.rank) bestPlan = { lines: cand, quote, rank, within };
     }
     if (!bestPlan) {
@@ -14298,7 +14298,7 @@ function flStructFallbackIntent(ctx) {
     });
     if (actors.some((a) => a.diet !== 'any' || a.spicy !== 'any' || a.temperature !== 'any' || a.light)) {
       base.action = 'plan'; base.people = base.people || actors.length; base.actors = actors;
-      if (/challaga tagedi okati kuda|challaga tagedaniki kuda|cold drink kuda|drink kuda/.test(msg))
+      if (/challaga tagedi okati kuda|challaga tagedaniki kuda|cold drink kuda|drink kuda|challaga.*kuda/.test(msg))
         base.items = [{ query: 'cold drink', search_terms: ['lassi','juice'], qty: 1, diet: 'any', spicy: 'any', temperature: 'cold', exclusions: [] }];
       return base;
     }
@@ -14356,7 +14356,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v23e_state_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v23f_state_language', spec: 'final_v2.1' }; }
   return out;
 }
 
