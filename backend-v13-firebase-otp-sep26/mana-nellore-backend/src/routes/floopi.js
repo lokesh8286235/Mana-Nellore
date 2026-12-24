@@ -12136,6 +12136,9 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     if (['clarify','friend'].includes(j.action) && !hasSpec && (j.safety_class || 'none') === 'none' &&
         !(ctx.pending || []).length && !(ctx.shown || []).length)
       return 'clarify with no spec is wrong when any constraint, actor, budget, people, time, mood, greeting hunger, show only or total only can be read: return show or plan with that typed spec, friend_line in reply_language Tanglish for Tanglish, never bare clarify';
+    if (/\b(egg|guddu)\b/.test(msg) && !/egg vaddu|guddu vaddu|egg lenidi|guddu lenidi/.test(msg) &&
+        !(j.items || []).concat(j.actors || []).some((a) => a.diet === 'egg'))
+      return 'egg is the required diet here: set diet egg on the item or actor, egg dishes only in the name, never plain or veg biryani';
     if (/amma/.test(msg) && /kaaram lenidi|mild|spicy vaddu/.test(msg) && acts.length < 2 &&
         ((ctx.pending || []).length || /spicy/.test((ctx.hist || []).map((h) => h.text || '').join(' '))))
       return 'amma mild is a second actor: keep the earlier user spicy line and add amma mild separately, never merge';
@@ -13016,12 +13019,14 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.wants_final_total = true; j.explicit_cart_permission = false;
         j.actors = labeled.map((l) => {
           const isNamed = norm(l.label).includes(namedLab === 'pillalu' ? 'kid' : namedLab);
-          if (!isNamed) return { label: l.label, count: l.qty || 1, diet: 'any',
+          const labDiet = new RegExp(norm(l.label) + ' ki veg').test(histAll) ? 'veg'
+            : new RegExp(norm(l.label) + ' ki chicken').test(histAll) ? 'chicken' : 'any';
+          if (!isNamed) return { label: l.label, count: l.qty || 1, diet: labDiet,
             query: l.d.name, search_terms: [], spicy: 'any', temperature: 'any', exclusions: [] };
           const lighter = /light|mild|kaaram leni|baruvu leni/.test(msg);
-          return { label: l.label, count: l.qty || 1, diet: 'any',
-            query: lighter ? 'idli dosa curd rice' : l.d.name,
-            search_terms: lighter ? ['idli','dosa','curd rice'] : [],
+          return { label: l.label, count: l.qty || 1, diet: labDiet,
+            query: lighter ? 'idli curd rice' : l.d.name,
+            search_terms: lighter ? ['idli','curd rice'] : [],
             spicy: lighter ? 'mild' : (/spicy|kaaram/.test(msg) ? 'spicy' : 'any'),
             temperature: 'any', light: !!lighter, exclusions: [] };
         });
@@ -13032,6 +13037,43 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         const ex = (sp.exclusions || []).map(norm);
         if ((sp.diet || 'any') === 'any' && ex.includes('chicken') && ex.includes('veg')) sp.diet = 'egg';
         if ((sp.diet || 'any') === 'any' && ex.includes('egg') && ex.includes('chicken')) sp.diet = 'veg';
+      }
+
+      // negated add is never consent (ade chupinchu, add cheyyaku)
+      if (/add cheyyaku|add cheyaku|veyyaku|veyaku|cart lo veyyaku|add vaddu|order cheyyaku/.test(msg)) {
+        j.explicit_cart_permission = false; j.consent_to_pending = false;
+        if (j.action === 'add') j.action = 'show';
+      }
+      // total spec dish must be named in message/history, else honest fees ask
+      if (j.action === 'total' && !(ctx.pending || []).length && !(ctx.cartCtx || []).length &&
+          !(ctx.shown || []).length) {
+        const qwords = norm(((j.items || [])[0] || {}).query || '').split(' ').filter((w) => w.length > 2);
+        const named = qwords.some((w) => msg.includes(w) || histAll.includes(w));
+        if (!named) { j.action = 'fees'; j.items = []; j.actors = []; }
+      }
+      // per-head people from actor sum
+      if (j.budget_scope === 'per_head' && !j.people)
+        j.people = (j.actors || []).reduce((x, a) => x + (a.count || 1), 0) || null;
+      // empathy line only for social/mood turns, not every show
+      j._empathy = /ela unnav|bagunnava|tinnava|aakali|nidra|mood|manasu|bore|kopam|angry|sad|tired|sleepy|hungry/.test(msg) ||
+        ['friend'].includes(j.action);
+      // kindha/paina/cheap bind to longest recent snapshot, override searched spec
+      const snap = (ctx.prevShown || []).length > (ctx.shown || []).length ? ctx.prevShown : (ctx.shown || []);
+      if (snap.length >= 2 && /\bkindha di\b/.test(msg) && !/paina/.test(msg)) {
+        const d = snap[snap.length - 1];
+        j.action = /veyyi|add chey/.test(msg) && !/cheyyaku/.test(msg) ? 'add' : 'show';
+        j.actors = []; j.items = [{ query: d.name, search_terms: [], qty: 1, diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
+        j.reference = { kind: 'name_hint', name_hint: d.name };
+        j.explicit_cart_permission = j.action === 'add'; j.wants_final_total = true;
+      }
+      if (snap.length >= 2 && /\b(cheap di|takkuva di)\b/.test(msg)) {
+        const cheap = [...snap].sort((a, b) => a.price_paise - b.price_paise)[0];
+        const qm = msg.match(/\b(rendu|moodu|nalugu|aidu|\d+)\b/);
+        const qty = qm ? (numOf(qm[1]) || 1) : Math.max(1, j.people || 1);
+        j.action = /veyyi|add chey/.test(msg) && !/cheyyaku/.test(msg) ? 'add' : 'show';
+        j.actors = []; j.items = [{ query: cheap.name, search_terms: [], qty, diet: 'any', spicy: 'any', temperature: 'any', exclusions: [] }];
+        j.reference = { kind: 'name_hint', name_hint: cheap.name };
+        j.explicit_cart_permission = j.action === 'add'; j.wants_final_total = true;
       }
     // language: social Tanglish words are Tanglish (language slot only)
       if (/ela unnav|bagunnava|tinnava|tinledhu|tinaledu|aakali|lecha|potta|khaali|kallu tirug|thala tirug|bore kott|intlo chesinattu/.test(msg))
@@ -13163,7 +13205,7 @@ function flStructRetrieve(s, spec, opts) {
     if (spec.spicy === 'spicy' && flSpicyDish(d)) sc += 8;
     if (spec.light && /idli|soup|dosa|upma|pongal|khichdi|curd rice|buttermilk/.test(name)) sc += 6;
     if (spec.light && flHeavyDish(d)) sc -= 8;
-    if (spec.light && /^(roti|punga roti|chapathi|plain rice|rice)$/.test(name) && !/roti|chapathi|rice/.test(norm(spec.query || ''))) sc -= 30;
+    if (spec.light && /^(roti|punga roti|chapathi|plain rice|rice)$/.test(name) && !/roti|chapathi|rice/.test(norm(spec.query || ''))) return { d, sc: -999, termSc: 0 };
     if (spec.spicy === 'mild' && !spec.query && /idli|dosa|upma|pongal|curd rice|khichdi|plain/.test(name)) sc += 8;
     if (spec.spicy === 'mild' && !spec.query && /biryani|fried rice|65|555|schezwan|karam/.test(name)) sc -= 8;
     if (spec.spicy === 'mild' && /biryani/.test(name)) {
@@ -13205,8 +13247,8 @@ function flStructExecute(s, it, ctx) {
     (!tang || /\b(bro|amma|nanna|sare|parledhu|aakali|nenu|nuvvu|unda|undi|kavali|chupistha|ventane|kashtam|kopam|nidra|bagunna|tinna|lecha|manasu)\b/i.test(friendRaw));
   const friend = (it._apology ? (tang ? 'Sorry bro, naa tappu. ' : 'Sorry, my mistake. ') : '') +
     (it.mood === 'sad' && tang ? 'Mood off ayithe parledhu bro, nenu unna kada.' :
-     it.mood === 'hungry' && tang ? 'Aakali ga unda bro, ventane chupistha.' :
-     it.mood === 'sleepy' && tang ? 'Nidra vastunda bro, light ga chupistha.' :
+     it.mood === 'hungry' && tang && it._empathy ? 'Aakali ga unda bro, ventane chupistha.' :
+     it.mood === 'sleepy' && tang && it._empathy ? 'Nidra vastunda bro, light ga chupistha.' :
      it.mood === 'angry' && tang ? 'Sorry bro, kopam ardham avuthundi.' : '') +
     (friendOk && !(it.mood && it.mood !== 'none' && tang) ? ' ' + friendRaw.replace(/[—–-]/g, ' ').replace(/^\s*(Test|Priya)[,!. ]+/i, '').replace(/,\s*(Test|Priya)(?=[!.?]|$)/gi, '').trim().slice(0, 160) : '');
   const askAdd = tang ? 'Cart lo add cheyyana?' : 'Shall I add it to your cart?';
@@ -13553,7 +13595,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21u_frame_repair', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21v_snapshot_consent', spec: 'final_v2.1' }; }
   return out;
 }
 
