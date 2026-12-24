@@ -13101,6 +13101,14 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j.cheapest = false;
         for (const sp of j.items) if (!sp.query) { sp.light = true; if (sp.spicy === 'any') sp.spicy = 'mild'; }
       }
+      // egg named and meat refused: diet egg encodes it, exclusions cleared
+      if (/\b(egg|guddu)\b/.test(msg) && !/egg vaddu|guddu vaddu|egg lenidi|guddu lenidi/.test(msg)) {
+        for (const sp of (j.items || []).concat(j.actors || [])) {
+          sp.diet = 'egg';
+          sp.exclusions = (sp.exclusions || []).filter((e) => !/veg|maamsam|chicken|meat|nonveg/.test(norm(e)));
+          if (/guddu/.test(norm(sp.query || ''))) { sp.query = 'egg'; sp.search_terms = ['egg']; }
+        }
+      }
     // language: social Tanglish words are Tanglish (language slot only)
       if (/ela unnav|bagunnava|tinnava|tinledhu|tinaledu|aakali|lecha|potta|khaali|kallu tirug|thala tirug|bore kott|intlo chesinattu/.test(msg))
         j.reply_language = 'tanglish';
@@ -13621,7 +13629,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21y_light_mains', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v21z_egg_typed', spec: 'final_v2.1' }; }
   return out;
 }
 
