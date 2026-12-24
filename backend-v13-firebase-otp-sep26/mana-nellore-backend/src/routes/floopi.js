@@ -14922,6 +14922,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           it47.light = true; if (!it47.spicy || it47.spicy === 'any') it47.spicy = 'mild';
         }
       }
+      if (/\b(parents|amma nanna|mother and father|mom and dad)\b/.test(msg) && !j.people) j.people = 2;
       if ((j.people || 0) >= 2 && (j.items || []).length === 1 && !(j.actors || []).length &&
           ((j.items[0].qty || 1) < j.people) && !j.items[0].temperature) {
         j.items[0].qty = j.people; j.wants_final_total = true;
@@ -15822,7 +15823,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v47_fresh_semantic', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v48_people_semantic', spec: 'final_v2.1' }; }
   return out;
 }
 
