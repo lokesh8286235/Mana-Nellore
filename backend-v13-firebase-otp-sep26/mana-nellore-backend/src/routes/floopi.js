@@ -16037,7 +16037,7 @@ function flStructExecute(s, it, ctx) {
       reply: flStructReply([friend, tang ? 'Cart clear cheyyadaniki card chupistunna, Confirm tap cheyyi.' :
         'Tap Confirm on the card to clear your cart.']) });
   }
-  if ((it.remove_name_hints || []).length && ['add','show','total'].includes(it.action)) it.action = 'remove';
+  if (!it._swap && (it.remove_name_hints || []).length && ['add','show','total'].includes(it.action)) it.action = 'remove';
   if (it.action === 'remove') {
     const hints = (it.remove_name_hints || []).map(norm).filter(Boolean);
     let targets = cartDishes.filter((x) => hints.some((h) => norm(x.d.name).includes(h) || h.includes(norm(x.d.name)) || ((h.includes('drink') || h.includes('cool') || h.includes('lassi') || h.includes('juice')) && flDrinkDish(x.d))));
@@ -16587,7 +16587,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v57_general_solver', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v58_general_solver', spec: 'final_v2.1' }; }
   return out;
 }
 
