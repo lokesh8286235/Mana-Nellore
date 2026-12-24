@@ -13703,8 +13703,8 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           !/amma ki (veg|chicken|maamsam)|nanna ki (veg|chicken|maamsam)/.test(msg)) {
         j.action = 'plan'; j.people = 2; j._no_add = true; j.explicit_cart_permission = false; j.wants_final_total = true;
         j.actors = [
-          { label: 'veg option', count: 1, diet: 'veg', query: 'dosa idli curd rice', search_terms: ['dosa','idli','curd rice'], spicy: 'mild', temperature: 'any', light: true, exclusions: [] },
-          { label: 'nonveg option', count: 1, diet: 'chicken', query: 'chicken biryani', search_terms: ['chicken','biryani'], spicy: 'any', temperature: 'any', exclusions: [] }];
+          { label: 'veg option', count: 1, diet: 'veg', query: 'curd rice veg fried rice', search_terms: ['curd rice','veg','fried','rice'], spicy: 'mild', temperature: 'any', light: true, exclusions: [] },
+          { label: 'nonveg option', count: 1, diet: 'chicken', query: 'chicken fried rice biryani', search_terms: ['chicken','fried','rice','biryani'], spicy: 'any', temperature: 'any', exclusions: [] }];
         j.items = [];
         j._note = 'Rathri padi ki amma nanna kosam rates matrame bro, ippudu order kaadhu. Veg nonveg evariki edi kavalo meeru cheppandi, nenu guess cheyyanu.';
       }
@@ -13741,7 +13741,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           !/(intlo chesinattu|intlo laaga|home style)/.test(msg)) {
         const qty = (j.people || 0) >= 2 ? j.people : 1;
         showSpec({ query: 'biryani meals rice', search_terms: ['biryani','meals','rice'], qty, main: true,
-          spicy: /kaaram vaddu|spicy vaddu/.test(msg) ? 'mild' : 'any', exclusions: ['curd rice','idli','roti','egg'] });
+          spicy: /kaaram vaddu|spicy vaddu/.test(msg) ? 'mild' : 'any', exclusions: ['curd rice','idli','roti','egg','curry','dal'] });
         j.cheapest = false; j.wants_final_total = true;
       }
       // onion/garlic exclusion unconfirmed: clarify only, no cards
@@ -13948,7 +13948,7 @@ function flStructRetrieve(s, spec, opts) {
     if (r) pool = pool.filter((d) => d.restaurant_id === r.id);
   }
   if (opts.maxItemPaise) pool = pool.filter((d) => d.price_paise <= opts.maxItemPaise);
-  if (opts.fastMinutes && !spec.exact_name) pool = pool.filter((d) => (d.prep_minutes || 20) <= (opts.fastMinutes <= 25 ? 10 : opts.fastMinutes));
+  if (opts.fastMinutes && !spec.exact_name) pool = pool.filter((d) => (d.prep_minutes || 20) <= opts.fastMinutes);
   if (opts.main) pool = pool.filter((d) => !flDrinkDish(d) && !(/\b(roti|chapathi|naan|kulcha|paratha|bun|bread)\b/i.test(d.name) && !/roti|chapathi|naan|kulcha|paratha/.test(norm(spec.query || ''))) && !/^(plain rice|water bottle)/i.test(d.name.trim()) && d.price_paise >= 5000);
   const terms = [...new Set([spec.query || ''].concat(spec.search_terms || [])
     .flatMap((x) => norm(x).split(' ')).filter((w) => w.length > 2 &&
@@ -14515,7 +14515,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v24_accuracy_language', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v24b_accuracy_language', spec: 'final_v2.1' }; }
   return out;
 }
 
