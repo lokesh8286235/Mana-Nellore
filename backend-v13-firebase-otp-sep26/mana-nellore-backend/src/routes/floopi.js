@@ -15228,8 +15228,7 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         if (drinkLine54) {
           const hot54 = /vediga/.test(drinkLine54[0]);
           const q54 = num54(drinkLine54[1]) || num54(drinkLine54[2]) || 1;
-          qtyLines54.push(spec54(hot54 ? 'hot drink' : 'cold drink', q54,
-            { temperature: hot54 ? 'hot' : 'cold', meal: 'drink' }));
+          qtyLines54.push({ fam: hot54 ? 'hot drink' : 'cold drink', qty: q54 });
         }
         for (const f of FAMS54) {
           const re54 = new RegExp('\\b' + f.replace(/ /g, '\\s+') + '\\b');
@@ -15238,7 +15237,11 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           const before54 = rest54.slice(Math.max(0, m54.index - 24), m54.index);
           const qm54 = before54.match(new RegExp(NUMRE54 + '\\s*$')) ||
             before54.match(new RegExp(NUMRE54 + '\\s+(oka\\s*)?$'));
-          const qty54 = qm54 ? (num54(qm54[1]) || 1) : null;
+          const after54 = rest54.slice(m54.index + m54[0].length, m54.index + m54[0].length + 24);
+          const qmAfter54 = after54.match(new RegExp('^\\s+' + NUMRE54 + '\\b'));
+          const qty54 = qm54 ? (num54(qm54[1]) || 1)
+            : (qmAfter54 && /(total|lekka|entha|final|kalipi|kuda|tagedi)/.test(t54)
+              ? (num54(qmAfter54[1]) || 1) : null);
           if (qty54) qtyLines54.push({ fam: f, qty: qty54 });
           rest54 = rest54.replace(re54, ' ');
         }
@@ -15596,10 +15599,12 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         }
       }
       // single-actor / explicit-one quantity is one, never invented two
-      if (!actorTrigger54 && (j.items || []).length === 1 && (j.items[0].qty || 1) > 1 &&
-          labelActors54.length === 1 &&
-          !new RegExp('\\b(rendu|moodu|nalugu|aidu|two|three|four|five|[2-9])\\b').test(t54)) {
-        j.items[0].qty = 1; if (j.people > 1) j.people = null;
+      if (!actorTrigger54 && labelActors54.length === 1 &&
+          !/\b(mandi|people|persons|colleagues)\b/.test(t54)) {
+        if ((j.items || []).length === 1 && (j.items[0].qty || 1) > 1 &&
+            !new RegExp('\\b(rendu|moodu|nalugu|aidu|two|three|four|five|[2-9])\\b').test(t54))
+          j.items[0].qty = 1;
+        if (j.people > 1) j.people = null;
       }
       // cheap filling generic: one deterministic credible main family pool
       if (!actorTrigger54 && (j.items || []).length === 1 &&
@@ -15818,7 +15823,8 @@ function flStructRetrieve(s, spec, opts) {
       if (/^(plain rice|rice|roti|chapathi)$/.test(name)) sc -= 6;
     }
     const termSc = terms.length ? termMatch : sc; sc += Math.min(0.9, (d.ordered_count || 0) / 100); return { d, sc, termSc, exact: norm(spec.query || '') && name === norm(spec.query) ? 1 : 0 };
-  }).filter((x) => x.sc > -999 && (!terms.length || x.termSc > 0));
+  }).filter((x) => x.sc > -999 && (!terms.length || x.termSc > 0 ||
+    spec.meal === 'drink' || spec.temperature === 'cold' || spec.temperature === 'hot'));
   scored.sort((a, b) => (opts.cheapest
     ? (a.d.price_paise - b.d.price_paise || b.sc - a.sc)
     : (b.exact - a.exact) ||
@@ -16184,7 +16190,7 @@ function flStructExecute(s, it, ctx) {
     }
     let bestPlan = null;
     if (specs.length === 1 && !specs[0].label && it.action !== 'plan') {
-      const q1 = (it.people || 0) >= 2 && specs[0].qty < it.people && specs[0].spec.temperature !== 'cold' ? it.people : specs[0].qty;
+      const q1 = budgetPaise && (it.people || 0) >= 2 && specs[0].qty < it.people && specs[0].spec.temperature !== 'cold' ? it.people : specs[0].qty;
       let pick = (it._second_pick && perSpec[0].length > 1) ? perSpec[0][1] : perSpec[0][0];
       if (budgetPaise) {
         const mains = perSpec[0].filter((d) => !flDrinkDish(d) && !/^(roti|chapathi|naan|butter naan|plain rice)/i.test(d.name.trim()));
@@ -16306,8 +16312,9 @@ function flStructExecute(s, it, ctx) {
     const cmpLines = [];
     for (const q of it.compare_items.slice(0, 2)) {
       const spec46 = { query: q, search_terms: norm(q).split(' '), diet: /veg/.test(norm(q)) && !/non/.test(norm(q)) ? 'veg' : /egg/.test(norm(q)) ? 'egg' : /chicken/.test(norm(q)) ? 'chicken' : 'any', spicy: 'any', temperature: 'any', exclusions: [] };
-      const pool46 = flStructRetrieve(s, spec46, { cheapest: true, main: true })
-        .filter((d) => !/\bmini\b/i.test(d.name));
+      const poolAll46 = flStructRetrieve(s, spec46, { cheapest: true, main: true });
+      const poolNonMini46 = poolAll46.filter((d) => !/\bmini\b/i.test(d.name));
+      const pool46 = poolNonMini46.length ? poolNonMini46 : poolAll46;
       if (pool46.length) cmpLines.push({ d: pool46[0], qty: 1, label: q });
     }
     if (cmpLines.length >= 2) {
@@ -16478,6 +16485,23 @@ function flStructFallbackIntent(ctx) {
       : 'Last order dish naa daggara confirm ga ledu, invent cheyyanu.';
     return base;
   }
+  const swapFams56 = ['masala dosa','veg biryani','chicken biryani','egg biryani','fried rice',
+    'paneer','lassi','dosa','idli','roti','biryani','curry','rice','juice','soup','noodles'];
+  if (/(badulu|instead|swap|marchu)/.test(msg) && (ctx.cartCtx || []).length) {
+    const pos56 = swapFams56.filter((f) => msg.includes(f) &&
+      !new RegExp(f.replace(/ /g, '\\s+') + '\\s+(kuda\\s+)?(kadhu|kaadhu|vaddu)').test(msg));
+    const ref56 = swapFams56.filter((f) => msg.includes(f) &&
+      new RegExp(f.replace(/ /g, '\\s+') + '\\s+(kuda\\s+)?(kadhu|kaadhu|vaddu)').test(msg));
+    if (pos56.length) {
+      const fam56 = pos56.sort((a, b) => b.length - a.length)[0];
+      base.action = 'add'; base.explicit_cart_permission = true; base._no_add = false;
+      base._swap = { remove_hint: ref56[0] || '',
+        item: { query: fam56, search_terms: fam56.split(' '), qty: 1, diet: 'any',
+          spicy: 'any', temperature: 'any', exclusions: [], needs: [] } };
+      base.items = [base._swap.item]; base._apology = /sorry/.test(msg);
+      return base;
+    }
+  }
   if (/discount apply|breakdown cheppu|delivery enduku|total correct|offer code|final amt/.test(msg)) {
     base.action = 'fees'; base.reply_language = 'tanglish'; return base;
   }
@@ -16563,7 +16587,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v55_general_solver', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v56_general_solver', spec: 'final_v2.1' }; }
   return out;
 }
 
@@ -18904,7 +18928,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     const engClear = /\b(show me|please|pls|under|people|only|options|without|something|want|need|qty|veg only|pure veg|no onion|no egg)\b/.test(qn);
     const tangStrong = /(kaadhu|vaddu|chupinchu|kavali|cheppu|challaga|kaaram|mirchi|pillalu|amma|nanna|lekka|veyyi|sare|avunu|inkoti|migalali|aakali|nidra|dabbulu|vandalu|nimishallo|cheyyaku|teeseyyi|matrame unch|total update chey)/.test(qn);
     if (engClear && !tangStrong) flLang = null;
-    else if (tangMark || (histTang && qn.split(' ').filter(Boolean).length <= 4)) flLang = 'tanglish';
+    else if (tangMark || tangStrong || (histTang && qn.split(' ').filter(Boolean).length <= 4)) flLang = 'tanglish';
   }
   let flTranslated = false;
   /* Repair after Lokesh phone verdict 'It became worst' (batch3 27/66 < batch2 28/66): model-first flip skipped matcher guards and lost 17,27,45,55,60,66. Default OFF restores batch2 path; safe wins stay (hard constraints, validator, reaction, compare_cost, backoff, instrumentation). Re-enable only FLOOPI_MODEL_FIRST=on after bake-off counts beat batch2. */
