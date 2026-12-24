@@ -3650,7 +3650,7 @@ function flNegationGuard(s, out, original, translated) {
    restaurant name is not a group ask. */
 function flFamilyGroupIntent(s, q, original, hist, turns) {
   const raw = String(original || q || '');
-  const cur = ' ' + norm(q) + ' ' + raw.toLowerCase() + ' ';
+  const cur = (' ' + norm(q) + ' ' + raw.toLowerCase() + ' ').replace(/(\d),(\d)/g, '$1$2');
   const histUser = (hist || []).filter((h) => h.role === 'user')
     .map((h) => String(h.text || '')).join(' ').toLowerCase();
   const histAll = (hist || []).map((h) => String(h.text || '')).join(' ').toLowerCase();
@@ -19360,7 +19360,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   /* Family group guard before the structured planner: people count
      unknown means ask first, never plan one portion (Lokesh phone). */
   let flFamilyGuard = false;
-  if (!out && !gated) {
+  if (!out) {
     try { const fg = flFamilyGroupIntent(s, q, qRaw, hist, turns);
       if (fg) { out = Object.assign(fg, { brain: 'deterministic' }); flFamilyGuard = true; } }
     catch (e) { console.error('[floopi] family group:', e.message); }
