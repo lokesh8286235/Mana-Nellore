@@ -14850,7 +14850,8 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       const tang47 = j.reply_language !== 'english';
       const num47 = { oka:1, okati:1, one:1, rendu:2, two:2, moodu:3, three:3, nalugu:4, naalugu:4, four:4, aidu:5, five:5, aaru:6, six:6, edu:7, seven:7, enimidi:8, eight:8, tommidi:9, nine:9, padi:10, ten:10 };
       // explicit no-add consent scope: never ask shall I add
-      if (/(add cheyyaku|veyyaku|do not add|dont add|only show|just show|matrame chupinchu|order cheyyaku|add చేయకు|చేయకు)/.test(msg) &&
+      if (/(add cheyyaku|veyyaku|do not add|dont add|only show|just show|matrame chupinchu|order cheyyaku)/.test(msg) || /add చేయకు|చేయకు/.test(ctx.qRaw || '')) { if (!['safety_refuse','refuse_outside','remove','set_qty'].includes(j.action)) { j._no_add = true; j.explicit_cart_permission = false; } }
+      if (/(add cheyyaku|veyyaku|do not add|dont add|only show|just show|matrame chupinchu|order cheyyaku)/.test(msg) &&
           !['safety_refuse','refuse_outside','remove','set_qty'].includes(j.action)) {
         j._no_add = true; j.explicit_cart_permission = false;
       }
@@ -14913,9 +14914,18 @@ async function flStructuredIntent(s, ctx, modelOverride) {
           if (!it47.query || /dosa/.test(it47.query)) { it47.query = 'idli upma pongal'; it47.search_terms = ['idli','upma','pongal']; }
         }
       }
-      if (/(kadupu nind|potta nind|stomach full|filling)/.test(msg)) {
+      if (/(kadupu nind|potta nind|nindedi|nindali|stomach full|filling)/.test(msg)) {
         for (const it47 of (j.items || []).concat(j.actors || []))
           it47.needs = [...new Set([...(it47.needs || []), 'filling'])];
+      }
+      if (j.action === 'fees' && /(jebu|budget|lopu|dabbulu)/.test(msg) &&
+          /(nindedi|nindali|aakali|kadupu|filling|tinnali|chupinchu|unda)/.test(msg) &&
+          !/(breakup|delivery charge|charge enduku|delivery fee enduku)/.test(msg)) {
+        j.action = 'show'; j.actors = []; j.safety_class = 'none'; j.topic = 'none';
+        j.items = [{ query: 'meals rice dosa', search_terms: ['meals','rice','dosa'], qty: 1, diet: 'any',
+          spicy: 'any', temperature: 'any', exclusions: [], needs: ['filling'] }];
+        j.wants_final_total = true; j.cheapest = true;
+        if (/(add cheyyaku|veyyaku)/.test(msg)) { j._no_add = true; j.explicit_cart_permission = false; }
       }
       // delegated cheapest across hotels is compare, even one kitchen
       if (/rendu hotels|two hotels/.test(msg) && /(takkuva|cheapest)/.test(msg) &&
@@ -15129,7 +15139,8 @@ function flStructDishBad(d, spec) {
   if (needs.includes('filling') && !/biryani|dosa|rice|meals|curry|combo|noodles|paneer|chicken|egg/.test(norm(spec.query || '')) &&
       (flDrinkDish(d) || /mini|naan|kulcha|idly/.test(name) || /^(roti|punga roti|butter roti|chapathi|plain rice|idli|plain idli|ragi idli|vegetable idli)$/.test(name) || d.price_paise < 5000)) return true;
   if ((needs.includes('homely') || needs.includes('low_oil')) &&
-      !/idli|idly|dosa|upma|pongal|curd rice|khichdi|dal|soup|rasam|sambar|meals/.test(name)) return true;
+      (!/idli|idly|dosa|upma|pongal|curd rice|khichdi|dal|soup|rasam|sambar|meals/.test(name) ||
+       ((spec.diet === 'any' || spec.diet === 'veg' || !spec.diet) && /egg|chicken|mutton|fish/.test(name)))) return true;
   if (needs.includes('soft') && !/idli|upma|pongal|curd rice|khichdi|dal|soup|rasam|sambar/.test(name)) return true;
   if (needs.includes('high_protein') && !(Number(d.protein_g) > 0) &&
       !/egg|omlet|omelette|paneer|dal|soya|chana|chicken|mutton|fish/.test(name)) return true;
@@ -15847,7 +15858,7 @@ async function flStructuredChat(s, ctx) {
         ? 'Sare bro, exact ga ardham kaledu. Dish peru leda veg nonveg cheppu, chupistha.\nInka emi add cheyyaledu.'
         : 'I did not catch that exactly. Tell me the dish or veg or nonveg and I will show it.\nI have not added anything yet.') };
   }
-  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v50_clock_filling_soft', spec: 'final_v2.1' }; }
+  if (out) { out._struct_items = it.items || []; out._struct_actors = it.actors || []; out._struct_safety = it.safety_class; out._struct_model = it._model; out._struct_tokens = it._tokens; out.reply_lines = String(out.reply || '').split('\n').filter(Boolean); out.validator = { status: 'pass', errors: [] }; out.versions = { intent_schema: 'intent_v4', planner_prompt: 'struct_v51_filling_budget_telugu', spec: 'final_v2.1' }; }
   return out;
 }
 
