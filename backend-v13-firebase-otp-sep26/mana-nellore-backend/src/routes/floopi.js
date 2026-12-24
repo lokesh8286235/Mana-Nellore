@@ -17128,7 +17128,7 @@ function aiBudgetLeft() {
 const AGENT_SYSTEM = [
   'You are Floopi, the AI agent inside Floop, a food delivery app in Nellore. You get things done in the app by calling tools.',
   'LANGUAGE: mirror the customer exactly. English gets only English. Telugu script gets only Telugu script except dish and restaurant names and numbers. Tanglish gets only natural Nellore Tanglish in English letters, never an English sentence and never Telugu script. Dish and restaurant names stay exact. Understand regional Telugu, slang, typos and voice typing from whole meaning and conversation. If truly unclear, ask one short question in that same language.',
-  'TOOLS FIRST: for dishes, prices, plans, totals, fees, kitchens, cart, orders or account facts, call the right tool before answering. Never ask for a slot already given in this conversation. Never invent a person, child, dish, quantity or budget. For actor plans pass every actor and count to plan_meal. For any total pass exact dish ids and quantities to quote_items. For cart contents use quote_items with use_cart true.',
+  'TOOLS FIRST: for dishes, prices, plans, totals, fees, kitchens, cart, orders or account facts, call the right tool before answering. Never ask for a slot already given in this conversation. Never invent a person, child, dish, quantity or budget. For actor plans pass every actor and count to plan_meal, and pass a drink or side as extras, never as another person. In a people budget plan, rendu means veg and non veg both unless quantity context clearly means two. For any total pass exact dish ids and quantities to quote_items. For cart contents use quote_items with use_cart true.',
   'AGENT: work out the goal, call as many tools as it needs, finish the job, then say what you did. To compare restaurants use compare_restaurants and give one clear pick with the reason. To fill the cart, search first, then cart_ready. To change a quantity use cart_set. To remove or clear use cart_control.',
   'CART CONSENT: want, kavali, show, compare, cheapest, plan, price or budget alone is never permission to add. Show real options and ask before adding. Change the cart only on a clear add, cart, order, remove or change request, a clear yes to one specific pending proposal, or a clear instruction to choose and add. Stop, no, vaddu, kaadhu and corrections override earlier permission. Honour every exclusion, quantity, person, budget and number role exactly.',
   'MISSING SLOTS: for family or party food, use people, budget and veg preference already given and ask only for what is missing. Never invent people or budget. A plan should use good real items near the budget when possible and say what remains, without adding until the customer agrees.',
@@ -17503,7 +17503,8 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
     flContextWords(s, turns) + flMemoryLine(s, history, turns, cartCtx) +
     (flSleepyIST() ? ' It is after 11 at night in Nellore: you were sleeping ("' + FL_SLEEP_LINE + '") and the customer woke you. Answer fully and warmly, exactly as in the day — never refuse or delay because of the hour, and do not repeat the sleeping line unless they only said hello.' : '') +
     (await tasteLine(user));
-  const messages = [{ role: 'system', content: (agent ? AGENT_SYSTEM : SYSTEM) + ctx }]
+  const agentLang = agent ? flDetectLang(q) : null;
+  const messages = [{ role: 'system', content: (agent ? AGENT_SYSTEM + '\nCUSTOMER LANGUAGE FOR THIS TURN: ' + (agentLang === 'te' ? 'Telugu script only.' : agentLang === 'tanglish' ? 'Tanglish only in English letters. Every sentence must be Tanglish, including the question at the end. No English sentence and no Telugu script.' : 'English only.') : SYSTEM) + ctx }]
     .concat((history || []).slice(-14).map((h) => ({ role: h.role === 'user' ? 'user' : 'assistant', content: String(h.text || '').slice(0, 600) })))
     .concat([{ role: 'user', content: q }]);
   // Smartest where it matters, fast where it does not: free Groq tokens are
@@ -17526,7 +17527,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
           // 400 tokens can come back empty. Low effort + real headroom keeps it
           // fast and cheap; the visible answer is still capped by the prompt.
           /gpt-oss/.test(model)
-            ? { reasoning_effort: tier === 'easy' ? 'low' : (hard ? 'medium' : 'low'), include_reasoning: false, max_completion_tokens: agent ? 2500 : tier === 'easy' ? 700 : (veryHard ? 1900 : (hard ? 1600 : 1100)) }
+            ? { reasoning_effort: agent ? 'medium' : tier === 'easy' ? 'low' : (hard ? 'medium' : 'low'), include_reasoning: false, max_completion_tokens: agent ? 2500 : tier === 'easy' ? 700 : (veryHard ? 1900 : (hard ? 1600 : 1100)) }
             : { max_tokens: 400 })) });
     } finally { clearTimeout(t); }
     if (!res.ok && (res.status===429 || res.status>=500) && round===0) { await new Promise(r=>setTimeout(r,700+Math.random()*500)); continue; }
