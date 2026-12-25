@@ -144,7 +144,9 @@ router.get(
   '/budget',
   ah(async (req, res) => {
     const maxPaise = Math.min(Number(req.query.max_paise) || 15000, 50000);
-    const limit = Math.min(Number(req.query.limit) || 10, 30);
+    // b1096: cap 30 hid most under-150 dishes; allow 100 + offset paging.
+    const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 100);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
     const { rows } = await db.query(
       `SELECT mi.id, mi.name, mi.image_url, mi.price_paise, mi.veg, mi.restaurant_id,
               mi.calories AS calories_kcal,
@@ -175,10 +177,10 @@ router.get(
                   GROUP BY dish_id) sc ON sc.dish_id = mi.id::text
        WHERE mi.available = true AND r.status = 'approved' AND r.is_open = true
          AND mi.price_paise <= $1
-       ORDER BY mi.price_paise ASC LIMIT $2`,
-      [maxPaise, limit]
+       ORDER BY mi.price_paise ASC, mi.id ASC LIMIT $2 OFFSET $3`,
+      [maxPaise, limit, offset]
     );
-    res.json({ dishes: rows });
+    res.json({ dishes: rows, limit, offset });
   })
 );
 

@@ -351,8 +351,9 @@ router.get(
               r.name AS restaurant_name, COUNT(*) AS orders
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       LEFT JOIN menu_items mi ON mi.id = oi.menu_item_id
-       LEFT JOIN restaurants r ON r.id = o.restaurant_id
+       JOIN menu_items mi ON mi.id = oi.menu_item_id AND mi.available = true
+       JOIN restaurants r ON r.id = o.restaurant_id AND r.status = 'approved'
+         AND COALESCE(r.is_coming_soon, false) = false
        WHERE o.status = 'delivered' AND o.placed_at > now() - interval '7 days'
          AND oi.menu_item_id IS NOT NULL
        GROUP BY oi.menu_item_id, oi.name_snapshot, mi.image_url, mi.veg, r.name

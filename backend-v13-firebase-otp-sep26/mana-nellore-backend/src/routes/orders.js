@@ -3,7 +3,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const db = require('../db');
-const { authenticate, requireRole, ah } = require('../middleware/auth');
+const { authenticate, requireRole, optionalAuth, ah } = require('../middleware/auth');
 const { haversineKm, loadPricingConfig, computeQuote, computeTax, otwSecondaryFeePaise, tripPayoutPaise, etaMinutesFor, restaurantPrepMinutes } = require('../lib/pricing');
 const { etaLearned, etaEngineFor, etaEngineLive, recordEtaPrediction } = require('../lib/eta');
 const { resolveRestaurantCoords } = require('../lib/geocode');
@@ -12,7 +12,9 @@ const { pushToUser } = require('../lib/fcm');
 const { ticketCouponSpent, redeemTicketCoupon } = require('../lib/ticket-rewards');
 
 const router = express.Router();
-router.use(authenticate, requireRole('customer'));
+// b1096: POST /quote is registered BEFORE the auth wall below with
+// optionalAuth - a guest can see the real bill (read-only, no order is
+// created). Every other order route stays customer-only.
 
 async function notify(userId, title, body) {
   await db.query('INSERT INTO notifications (user_id, title, body) VALUES ($1, $2, $3)', [
@@ -206,6 +208,7 @@ async function validateCoupon(dbClient, couponCode, subtotal, userId) {
 // pay, computed with the same pricing engine as order placement. No order created.
 router.post(
   '/quote',
+  optionalAuth,
   ah(async (req, res) => {
     const { restaurant_id, address_id, lat, lng, items, coupon_code, order_type, table_id, tip_paise } = req.body;
     const dineIn = order_type === 'dinein';
@@ -246,6 +249,9 @@ router.post(
         // A stale address_id no longer 400s the quote when a live location exists.
         address = { lat: overrideLat, lng: overrideLng };
       } else {
+        if (!req.user) {
+          return res.status(400).json({ error: 'Delivery location is required for the bill' });
+        }
         const aRes = await db.query('SELECT lat, lng FROM addresses WHERE id = $1 AND user_id = $2', [
           address_id,
           req.user.id
@@ -278,7 +284,9 @@ router.post(
     // Coupon (same checks as place; quote reports problems softly)
     let discount = 0;
     let couponError = null;
-    if (coupon_code) {
+    if (coupon_code && !req.user) {
+      couponError = 'Login to use a coupon';
+    } else if (coupon_code) {
       const checked = await validateCoupon(db, coupon_code, subtotal, req.user.id);
       discount = checked.discount;
       couponError = checked.error;
@@ -447,6 +455,9 @@ router.post(
     });
   })
 );
+
+// Everything below creates/reads real orders: customer auth required.
+router.use(authenticate, requireRole('customer'));
 
 // POST /api/orders { restaurant_id, address_id?, order_type?, table_id?, items:[{menu_item_id, qty, instructions, customizations}], coupon_code?, payment_method?, delivery_note?, no_cutlery?, tip_paise?, recipient_name?, recipient_phone? }
 
