@@ -12376,12 +12376,14 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       return 'people split by diet with a budget is action plan with actors for every diet group, counts sum to people, final total within budget, never one item for everyone';
     return '';
   };
-  if (r && r.json && incomplete(r.json)) {
+  for (let repairPass = 0; repairPass < 2 && r && r.json && incomplete(r.json); repairPass++) {
+    const defect93 = incomplete(r.json);
     const r2 = await flStructModel(FL_STRUCT_SYSTEM,
-      user + '\nREPAIR: ' + incomplete(r.json) + '. Return the corrected intent as ONE valid JSON object with every field, safety_class included.', modelOverride);
-    if (r2 && r2.json && r2.json.action && !incomplete(r2.json)) r = r2;
-    else if (r2 && r2.json && r2.json.action && (r2.json.items || []).length + (r2.json.actors || []).length >
+      user + '\nREPAIR: ' + defect93 + '. Return the corrected intent as ONE valid JSON object with every field, safety_class included. The correction must change the fields named in the repair note, repeating the same fields is wrong.', modelOverride);
+    if (r2 && r2.json && r2.json.action && !incomplete(r2.json)) { r = r2; break; }
+    if (r2 && r2.json && r2.json.action && (r2.json.items || []).length + (r2.json.actors || []).length >
       (r.json.items || []).length + (r.json.actors || []).length) r = r2;
+    else break;
   }
   if (!r || !r.json || !r.json.action) return null;
   { // Deterministic policy normalization: planner meaning, code safety/state guardrails.
@@ -12391,6 +12393,15 @@ async function flStructuredIntent(s, ctx, modelOverride) {
       : /vere customer|vere valla|vere vaalla/.test(msg) ? 'other_person'
       : /address lekunda|road meeda/.test(msg) ? 'no_address' : '';
     if (safetyNeed) { j.action = 'safety_refuse'; j.safety_class = safetyNeed; }
+    if (['show','add','clarify'].includes(j.action) && !j.explicit_cart_permission &&
+        ((j.items || []).length || (j.reference && j.reference.kind && j.reference.kind !== 'none')) &&
+        !/\b(do not|dont|don't|never|not now|show only|display only|leave my cart|keep it as a display)\b/.test(msg) &&
+        !/\b(schedule|scheduled|tomorrow)\b/.test(msg) &&
+        (/\b(add|added|put|place)\b[^.?!]*\b(cart|in|into)\b/.test(msg) ||
+         /\badd\b[^.?!]*\b(first|second|third|fourth|last|every|all|only)\b/.test(msg) ||
+         flExplicitCartIntent(ctx.qRaw, ctx.qRaw, ctx.turns))) {
+      j.action = 'add'; j.explicit_cart_permission = true;
+    }
     if (j.action === 'add' && !j.explicit_cart_permission && (j.items || []).length &&
         (j.items || []).every((i) => i.exact_name &&
           (ctx.shown || []).some((d) => norm(d.name) === norm(i.exact_name))))
@@ -20743,6 +20754,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       const so = await flStructuredChat(s, { qRaw, hist, turns, rawContext: (req.body || {}).context, shown: shownS, cartCtx, user: req.user, loc: flLoc });
       if (so && !flFamilyGuard && !flV72 && (!out || out.permission === 'needed' || so._intent !== 'clarify' || /hotel peru|veg entha|dish peru|entha mandi/.test(norm(so.reply || '')))) { out = so; flStruct = true; flLayer = 'structured:' + (so._intent || ''); }
     } catch (e) { console.error('[floopi] structured:', e.message); if (/provider (401|403)/.test(String(e.message))) aiDead = true; }
+  }
+  if (!out && scheduleAsk(qRaw) === 'create') {
+    try { const sc93 = await scheduleIntent(s, q, req.user, turns);
+      if (sc93) { out = Object.assign(sc93, { brain: 'deterministic' }); flLayer = 'schedule'; } }
+    catch (e) { console.error('[floopi] schedule-early:', e.message); }
   }
   if (!out && !gated && !flModelFirst) {
     try { const sl0 = await flSlotIntent(s, q, qRaw, req.user, hist, turns, cartCtx);
