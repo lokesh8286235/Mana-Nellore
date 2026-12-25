@@ -17453,6 +17453,18 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
   const cards = [], actions = []; let toolCalls = 0; let usedTokens = 0; let pendingChoices = null; let pendingSuggestions = []; const toolNames = []; let toolText = ''; let cleanRetried = false; const seenToolCalls = new Set(); let cleanCartMutationDone = false;
   const addCards = (cs) => cs.forEach((c) => { if (!cards.some((x) => x.type === c.type && x.id === c.id)) cards.push(c); });
 
+  const cleanVariantBlock = (dish) => {
+    if (!cleanAgent || !dish) return null;
+    const userText = norm([rawQ || q].concat((history || []).filter((h) => h.role === 'user').map((h) => h.text || '')).join(' '));
+    if (/\b(cheapest|lowest|any|whichever|whatever|you decide|decide for me|best one|surprise me)\b/.test(userText)) return null;
+    const shownIds = new Set((turns || []).flatMap((t) => (t.dishes || []).map((d) => String(d.id))));
+    if (shownIds.has(String(dish.id)) && (history || []).some((h) => norm(h.text || '').includes(norm(dish.name)))) return null;
+    const allowed = new Set(norm([rawQ || q].concat((history || []).map((h) => h.text || ''))
+      .concat((cartCtx || []).map((c) => c.name || '')).join(' ')).split(' ').filter(Boolean));
+    const ignore = new Set(['bottle','plate','portion','portions','piece','pieces','special','spl','fp','family','pack','combo']);
+    const extra = norm(dish.name).split(' ').filter((w) => w.length > 2 && !ignore.has(w) && !allowed.has(w) && !allowed.has(w.replace(/s$/, '')) && !allowed.has(w + 's'));
+    return extra.length ? extra : null;
+  };
   async function runTool(name, a) {
     toolCalls++;
     if (cleanAgent) {
@@ -17593,6 +17605,8 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
     if (name === 'find_items') {
       const r = findItems(s, (a.items||[]).map(i=>Object.assign({},i,{excluded_ingredients:i.excluded_ingredients||a.excluded_ingredients,egg_free:i.egg_free||a.egg_free})), a.budget_rupees ? Math.round(a.budget_rupees * 100) : null);
       r.found.forEach((f) => addCards([dishCard(s, f.dish)]));
+      const variantBlocked = cleanAgent && a.ready_cart ? r.found.map((f) => cleanVariantBlock(f.dish)).find(Boolean) : null;
+      if (variantBlocked) return { error: 'Cart add blocked because a chosen dish variant was not named or selected. Show real variant choices preserving quantity and pending add intent, or choose the exact named dish.', found: r.found.map((f) => Object.assign(dishOut(dishCard(s, f.dish)), { asked: f.query, qty: f.qty })), cart_ready: false };
       if (a.ready_cart && r.found.length && !r.over_budget)
         actions.push({ type: 'cart_add', items: r.found.map((f) => ({ dish_id: f.dish.id, qty: f.qty, note: f.note || '' })) });
       return { same_kitchen: r.same_kitchen, kitchens: r.kitchens, cart_ready: !!(a.ready_cart && r.found.length && !r.over_budget),
@@ -17729,6 +17743,8 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
       const items = (a.items || []).map((i) => ({ i, d: s.dishes.find((d) => d.id === i.dish_id) }))
         .filter((x) => x.d && openNow(s.byId[x.d.restaurant_id]));
       if (!items.length) return { error: 'no such available dish from an open kitchen — do not invent one' };
+      const variantBlocked = cleanAgent ? items.map((x) => cleanVariantBlock(x.d)).find(Boolean) : null;
+      if (variantBlocked) { addCards(items.map((x) => dishCard(s, x.d))); return { error: 'Cart add blocked because a chosen dish variant was not named or selected. Show real variant choices preserving quantity and pending add intent, or choose the exact named dish.', cart_ready: false }; }
       addCards(items.map((x) => dishCard(s, x.d)));
       actions.push({ type: 'cart_add', items: items.map((x) => ({ dish_id: x.d.id, qty: Math.max(1, Math.min(20, Number(x.i.qty) || 1)), note: String(x.i.note || '').slice(0, 80) })) });
       return { cart_ready: items.map((x) => (Number(x.i.qty) || 1) + ' x ' + x.d.name + ' at ' + rs(x.d.price_paise) + ' each = ' + rs(x.d.price_paise * Math.max(1, Math.min(20, Number(x.i.qty) || 1)))),
