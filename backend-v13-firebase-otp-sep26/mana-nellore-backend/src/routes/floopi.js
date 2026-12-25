@@ -18580,6 +18580,8 @@ async function flEnsureEnglish(out) {
     .replace(/Motham final total/g, 'Combined final total')
     .replace(/Sare bro, /g, 'Okay, ')
     .replace(/Sare, /g, 'Okay, ')
+    .replace(/\bnanna:/gi, 'father:').replace(/\bamma:/gi, 'mother:')
+    .replace(/\bpillalu:/gi, 'children:').replace(/\bandaru:/gi, 'everyone:')
     .replace(/\bbro\b/gi, 'friend');
   if (out.reply) out.reply = clean(out.reply);
   if (Array.isArray(out.suggestions)) out.suggestions = out.suggestions.map(clean);
