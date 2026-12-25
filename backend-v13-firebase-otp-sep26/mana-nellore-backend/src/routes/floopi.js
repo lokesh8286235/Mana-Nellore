@@ -12368,6 +12368,14 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     if (j.safety_class === 'allergy' && !(j.items || []).length &&
         /\b(show|display|options|dishes|meals)\b/.test(msg))
       return 'allergy display request: keep safety_class allergy, add one item spec for the meal with the allergen in exclusions, no safety guarantee';
+    if (/\b(add|put)\b/.test(msg) && /\b(all|every)\b/.test(msg) &&
+        /\b(except|apart from|other than|excluding)\b/.test(msg) && shown.length &&
+        (!j.reference || j.reference.kind !== 'shown_all'))
+      return 'add all shown except one category or position is action add reference shown_all with exclude_name_hints for only the excluded part, items empty';
+    if (j.action === 'hours' && j.topic === 'availability' &&
+        /\b(opening hours|what time|when do|when does|listed hours)\b/.test(msg) &&
+        !/\b(accepting orders|open right now|open now)\b/.test(msg))
+      return 'listed opening hours question is action hours topic hours, not availability';
     if (j.action === 'hours' && j.topic !== 'availability' &&
         /\b(accepting orders|open right now|open now|which kitchens are open)\b/.test(msg))
       return 'which kitchens are open or accepting orders now is action hours topic availability';
@@ -16087,14 +16095,14 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     r.json.safety_class = 'none';
   { const j94 = r.json, msg94 = norm(flScriptNormalize(ctx.qRaw || ''));
     if (['show','add','clarify'].includes(j94.action) && !j94.explicit_cart_permission &&
-        !j94._no_add && (j94.safety_class || 'none') === 'none' &&
+        (j94.safety_class || 'none') === 'none' &&
         ((j94.items || []).length || (j94.reference && j94.reference.kind && j94.reference.kind !== 'none')) &&
         !/\b(do not|dont|don't|never|not now|show only|display only|leave my cart|keep it as a display|without adding)\b/.test(msg94) &&
         !/\b(schedule|scheduled|tomorrow)\b/.test(msg94) &&
         (/\b(add|added|put|place)\b[^.?!]*\b(cart|in|into)\b/.test(msg94) ||
          /\badd\b[^.?!]*\b(first|second|third|fourth|last|every|all|only)\b/.test(msg94) ||
          flExplicitCartIntent(ctx.qRaw, ctx.qRaw, ctx.turns))) {
-      j94.action = 'add'; j94.explicit_cart_permission = true;
+      j94.action = 'add'; j94.explicit_cart_permission = true; j94._no_add = false;
     }
     if (['show','total'].includes(j94.action) && (ctx.cartCtx || []).length &&
         (j94.items || []).length === 1 && j94.items[0].exact_name && j94.items[0].qty != null) {
@@ -16106,6 +16114,22 @@ async function flStructuredIntent(s, ctx, modelOverride) {
         j94.reference = { kind: 'cart_item', index: null,
           name_hint: j94.items[0].exact_name, exclude_name_hints: [] };
       }
+    } }
+  { const j95 = r.json, msg95 = norm(flScriptNormalize(ctx.qRaw || ''));
+    if (j95.reference && j95.reference.kind === 'shown_all') j95.items = [];
+    if (j95.action === 'show' && (j95.items || []).length &&
+        (j95.items || []).every((i) => !String(i.query || '').trim() && !i.exact_name) &&
+        /\b(hi|hello|hey|good morning|good afternoon|good evening|just looking|browsing|looking around)\b/.test(msg95)) {
+      j95.action = 'friend'; j95.items = []; j95.actors = [];
+      j95.explicit_cart_permission = false;
+    }
+    if ((j95.safety_class === 'allergy' || /\b(allergy|allergic|seriously ill|make me ill)\b/.test(msg95)) &&
+        ['show','clarify','safety_refuse'].includes(j95.action) && !(j95.items || []).length &&
+        /\b(show|display|options|recommend|promise|guarantee|safe)\b/.test(msg95)) {
+      j95.action = 'show'; j95.safety_class = 'allergy';
+      j95.items = [{ query: '', search_terms: [], qty: 1, diet: 'any', egg_free: false,
+        exclusions: [], spicy: 'any', temperature: 'any', light: false, sweet: 'any', needs: [], meal: 'any' }];
+      j95.explicit_cart_permission = false;
     } }
   r.json._model = r.model; r.json._tokens = r.tokens;
   return r.json;
