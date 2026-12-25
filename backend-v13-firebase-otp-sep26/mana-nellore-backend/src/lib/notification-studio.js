@@ -23,7 +23,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // refused — a notification must never tap into a dead screen.
 // Customer dish pages are #/dish/<restaurant_id>/<dish_id> (two ids) —
 // a single-id dish route falls through the customer router to home.
-const ROUTE_RE = /^#\/(home|offers|floopi|search(\?q=[^#\s]{1,80})?|restaurant\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|dish\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const ROUTE_RE = /^#\/(home|offers|search(\?q=[^#\s]{1,80})?|restaurant\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|dish\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 // Validate + normalize a studio payload. Returns { value } or { error }.
 function validateStudioInput(body) {
@@ -42,7 +42,7 @@ function validateStudioInput(body) {
   }
 
   const route = String(b.route || '#/home').trim();
-  if (!ROUTE_RE.test(route)) return { error: 'route must be a real app screen (#/home, #/offers, #/floopi, #/search?q=…, #/restaurant/<id>, #/dish/<restaurant_id>/<dish_id>)' };
+  if (!ROUTE_RE.test(route)) return { error: 'route must be a real app screen (#/home, #/offers, #/search?q=…, #/restaurant/<id>, #/dish/<restaurant_id>/<dish_id>)' };
 
   const sound = String(b.sound || 'ding');
   if (!SOUNDS.includes(sound)) return { error: 'sound must be ding, silent or default' };

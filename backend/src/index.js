@@ -92,7 +92,6 @@ app.use('/api/maps', require('./routes/maps'));
 app.use('/api', require('./routes/public'));
 app.use('/api/backup', require('./routes/backup'));
 app.use('/api/push', require('./routes/push'));
-app.use('/api/floopi', require('./routes/floopi')); // Floopi agent (2026-12-21): additive, no order/pay tool
 
 app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -123,7 +122,6 @@ initDb()
   .then(() => {
     dbStatus.ready = true;
     try { require('./lib/open-alerts').startOpenAlertScheduler(); } catch (e) { console.error('[open-alerts] scheduler', e.message); }
-    try { require('./lib/scheduled-orders').startScheduledOrderScheduler(); } catch (e) { console.error('[scheduled] scheduler', e.message); }
     try { require('./lib/notification-studio').startNotificationStudioScheduler(); } catch (e) { console.error('[notif-studio] scheduler', e.message); }
   })
   .catch((e) => {
