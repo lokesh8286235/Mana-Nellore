@@ -8257,6 +8257,7 @@ function cleanScheduleText(q) {
     .replace(/\b(?:at|for)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(am|pm|o\s*clock)?\b/g, ' ')
     .replace(/\b(schedule|scheduled|scheduling|scheduel|scedule|schdule|tonight|tomorrow|today|later|every day|daily|everyday|repeat|weekly|every|days|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night|dinner|lunch|breakfast|tiffin|meal|food|annam|tindi|want|need|kavali|naku|naaku|nunchi|from|raatri|ratri|udayam|sayantram|i|me|pettu|pettandi|chey|cheyyi|cheyyandi|veyyi|if|open|opened|opens|restaurant|resturant|kitchen|is|are|the|please|pls|can you|could you|floopi|make it|do it|mother|father|parents|amma|nanna|kids|children|pillalu|family|friend|friends|wife|husband|brother|sister|anna|akka|home|house|office|hostel|for|around|almost|approximately|approx|put|total|show|first|before|mundu|chupinchu|chupinchandi|entha|price)\b/g, ' ')
     .replace(/రాత్రి|ఉదయం|సాయంత్రం|మధ్యాహ్నం/g, ' ')
+    .replace(/\b(paid for in cash|cash on delivery|cash when it arrives|show me a confirmation summary first|confirmation summary|not asking you to place the order yet|do not place the order yet|please)\b/g, ' ')
     .replace(/\bfor\s+(me|us|him|her|them)\b/g, ' ')
     .replace(/\bfor\s*$/g, ' ')
     .replace(/\s+/g, ' ').trim();
@@ -16084,6 +16085,28 @@ async function flStructuredIntent(s, ctx, modelOverride) {
   if (!['safety_refuse','refuse_outside'].includes(r.json.action) &&
       ['status','fees','hours','clarify','show','plan','total','compare','friend','history'].includes(r.json.action))
     r.json.safety_class = 'none';
+  { const j94 = r.json, msg94 = norm(flScriptNormalize(ctx.qRaw || ''));
+    if (['show','add','clarify'].includes(j94.action) && !j94.explicit_cart_permission &&
+        !j94._no_add && (j94.safety_class || 'none') === 'none' &&
+        ((j94.items || []).length || (j94.reference && j94.reference.kind && j94.reference.kind !== 'none')) &&
+        !/\b(do not|dont|don't|never|not now|show only|display only|leave my cart|keep it as a display|without adding)\b/.test(msg94) &&
+        !/\b(schedule|scheduled|tomorrow)\b/.test(msg94) &&
+        (/\b(add|added|put|place)\b[^.?!]*\b(cart|in|into)\b/.test(msg94) ||
+         /\badd\b[^.?!]*\b(first|second|third|fourth|last|every|all|only)\b/.test(msg94) ||
+         flExplicitCartIntent(ctx.qRaw, ctx.qRaw, ctx.turns))) {
+      j94.action = 'add'; j94.explicit_cart_permission = true;
+    }
+    if (['show','total'].includes(j94.action) && (ctx.cartCtx || []).length &&
+        (j94.items || []).length === 1 && j94.items[0].exact_name && j94.items[0].qty != null) {
+      const cartLine94 = (ctx.cartCtx || []).find((c) =>
+        norm(c.name || '') === norm(j94.items[0].exact_name));
+      if (cartLine94 && Number(j94.items[0].qty) !== Number(cartLine94.qty || 1)) {
+        j94.action = 'set_qty'; j94.set_qty = Number(j94.items[0].qty);
+        j94.explicit_cart_permission = true;
+        j94.reference = { kind: 'cart_item', index: null,
+          name_hint: j94.items[0].exact_name, exclude_name_hints: [] };
+      }
+    } }
   r.json._model = r.model; r.json._tokens = r.tokens;
   return r.json;
 }
@@ -20729,6 +20752,11 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       n = norm(q);
     }
   }
+  if (!out && scheduleAsk(qRaw) === 'create') {
+    try { const sc94 = await scheduleIntent(s, q, req.user, turns);
+      if (sc94) { out = Object.assign(sc94, { brain: 'deterministic' }); flLayer = 'schedule'; } }
+    catch (e) { console.error('[floopi] schedule-first:', e.message); }
+  }
   let flV72 = false;
   if (!out) {
     try {
@@ -20748,7 +20776,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     catch (e) { console.error('[floopi] family group:', e.message); }
   }
   let flStruct = !!flAgentUsed; /* agent candidate skips keyword guards; code action normalizer already ran */
-  if (!flAgentUsed) { // Structured planner first (v2.1): deterministic layers are fallback/code-owned only.
+  if (!flAgentUsed && !out) { // Structured planner first (v2.1): deterministic layers are fallback/code-owned only.
     try {
       const shownS = flStructShown(s, (req.body || {}).context, turns);
       const so = await flStructuredChat(s, { qRaw, hist, turns, rawContext: (req.body || {}).context, shown: shownS, cartCtx, user: req.user, loc: flLoc });
