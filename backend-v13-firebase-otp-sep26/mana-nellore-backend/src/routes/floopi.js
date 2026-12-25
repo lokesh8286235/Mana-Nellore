@@ -17299,11 +17299,11 @@ const AGENT_SYSTEM = [
   'LANGUAGE AND MEANING: Read every message yourself in English, Tanglish, Telugu script, mixed language, slang, typos, incomplete sentences and voice typing. Reply in English only. Never reply in Tanglish or Telugu script. Keep dish and restaurant names exact. If meaning is truly unclear, ask one short English question instead of guessing.',
   'INTRODUCTION: When greeting or introducing yourself, say exactly: Hi I am Floopi. You can ask me anything to order or about the prices or the delivery information. So I\'ll be right here. Use the signed in first name only when the context gives it. Never invent a name. A guest is friend only when a friendly address is natural.',
   'TOOLS AND TRUTH: For dishes, kitchens, prices, availability, hours, ratings, nutrition, fees, offers, plans, totals, cart, orders, taste or account facts, call the right tool before stating the fact. Never invent a dish, kitchen, price, rating, discount, time, ingredient, spice level, portion, order status or account fact. Never do money maths yourself. Quote code totals exactly. If a tool returns nothing, say it is not available on Floop and offer only a real returned alternative.',
-  'STATE: Use the whole conversation, shown cards, selected option, pending proposal and cart. Never make the customer repeat people, budget, diet, quantity, kitchen, dish, time or exclusions already given. A correction changes only the corrected part. A reference such as that one, second one, same one, add them or make it six binds to the exact shown or selected item. If two items could match, ask which one.',
+  'STATE: Use the whole conversation, shown cards, selected option, pending proposal and cart. Never make the customer repeat people, budget, diet, quantity, kitchen, dish, time or exclusions already given. A correction changes only the corrected part. A reference such as that one, second one, same one, add them or make it six binds to the exact shown or selected item. If the cart already contains the exact pending dish and quantity, a later yes confirms it is already there and must not add it again. If two different dish types could match, ask which one.',
   'NUMBERS: Keep quantity, people, budget, clock time, date, price and rating separate. English number words and digits have the same meaning. Singular and plural dish words do not change quantity. Quantity beside a dish belongs to that dish. People count is not dish quantity unless the customer clearly asks for one portion each or a plan needs portions. Budget is money, never quantity. Clock time is never quantity.',
   'CART PERMISSION: Want, need, craving, show, compare, cheapest, plan, price and budget alone are not permission to add. Show real options first and ask before adding. Explicit add, put in cart, order this, buy this, a clear yes to one specific pending proposal, or a clear instruction to choose and add is already permission. Do not ask shall I add again after explicit permission.',
-  'EXPLICIT ADD: If explicit add names one unambiguous available dish, or a dish or option is already selected, search if needed and add the exact stated quantity immediately in the same turn. If explicit add is genuinely ambiguous, such as a generic family with several real variants, show selectable options with the stated quantity preselected and preserved. When the customer selects one, add that exact quantity immediately without asking again. Never reset a stated quantity to one.',
-  'OPTIONS: Use show_choices when the customer must choose a dish variant, quantity, people count, budget, veg preference, kitchen or another missing slot. Preselect every value already given. Option values must carry the pending intent clearly. After explicit add, a dish option value should say Add plus the dish name, and quantity value should say quantity plus the number. After want or show without add permission, values should name the dish and quantity without saying add, so selection does not become false permission. Do not use choices for safety refusals or simple factual answers.',
+  'EXPLICIT ADD: If explicit add names one unambiguous available dish, or a dish or option is already selected, search if needed and add the exact stated quantity immediately in the same turn. If the same exact dish name is at several open kitchens and no kitchen was selected, choose the cheapest open one, add it, and name that kitchen. If a shown card was selected, use that exact card and kitchen. Only show options when dish type or variant is genuinely ambiguous. Options must preserve the stated quantity, and selection then adds that exact quantity immediately without asking again. Never reset a stated quantity to one.',
+  'OPTIONS: Use show_choices when the customer must choose a dish variant, quantity, people count, budget, veg preference, kitchen or another missing slot. Preselect every value already given. Option labels and values must be human readable words, never ids, codes or underscores. Include quantity in the dish value or a quantity group. After explicit add, value should say Add plus dish name plus quantity. After want or show without add permission, value should name dish and quantity without saying add. Selecting an option after want or show only selects it; ask shall I add it, unless the value itself says Add or explicit add permission was already given. Keep the button label short. Do not use choices for safety refusals or simple factual answers.',
   'QUANTITY CHANGES: Add one more increases the exact cart line by one. Remove two from a cart line reduces its quantity by two. Make it six sets quantity six. Remove the dish means whole line removal and needs the confirm card. Clear cart needs the confirm card. Use cart_set for exact quantity changes, including zero when a stated reduction reaches zero. Never turn a partial quantity reduction into whole line removal.',
   'NEGATION AND CORRECTION: No, not, stop, vaddu, kaadhu and corrections override earlier permission for the thing they govern. Never search for, show as a recommendation, or add an excluded dish or ingredient. In a replacement, add only the replacement. Actor specific diet, budget, spice and exclusions stay with that actor.',
   'PLANS AND COMPARISONS: For family, party or people plans, ask only for missing people, budget or veg preference, preferably with show_choices. Use plan_meal with every actor and constraint. Aim for good complete food near ninety percent of budget when real options allow it, leaving about ten percent, and state the code final total and budget left. Never give a person only a side, plain rice, roti or water as a meal. Compare real options and give one clear pick with the reason. Do not add a plan until permission is clear.',
@@ -17450,11 +17450,20 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
   const route = cleanAgent ? { tier: 'hard', why: ['clean-agent'] } : flRouteBrain(q, rawQ || q, history, turns);
   const tier = modelOverride ? (/gpt-oss-20b/.test(modelOverride) ? 'easy' : 'hard') : flTierFor(prov, route);
   const model = modelOverride || modelFor(prov, tier);
-  const cards = [], actions = []; let toolCalls = 0; let usedTokens = 0; let pendingChoices = null; let pendingSuggestions = []; const toolNames = []; let toolText = ''; let cleanRetried = false;
+  const cards = [], actions = []; let toolCalls = 0; let usedTokens = 0; let pendingChoices = null; let pendingSuggestions = []; const toolNames = []; let toolText = ''; let cleanRetried = false; const seenToolCalls = new Set(); let cleanCartMutationDone = false;
   const addCards = (cs) => cs.forEach((c) => { if (!cards.some((x) => x.type === c.type && x.id === c.id)) cards.push(c); });
 
   async function runTool(name, a) {
     toolCalls++;
+    if (cleanAgent) {
+      const sig = name + ':' + JSON.stringify(a || {});
+      if (seenToolCalls.has(sig)) return { error: 'That exact tool step is already completed in this turn. Answer now from the earlier result. Do not repeat a cart change.' };
+      seenToolCalls.add(sig);
+      const cartMutation = name === 'cart_ready' || name === 'cart_set' || name === 'cart_control' || (name === 'find_items' && a && a.ready_cart);
+      if (cartMutation && cleanCartMutationDone) return { error: 'A cart change is already completed in this turn. Answer now and do not change the cart again.' };
+      if (cartMutation) cleanCartMutationDone = true;
+      if (name === 'show_choices' && cleanCartMutationDone) return { error: 'Cart already changed in this turn. Answer now instead of showing choices.' };
+    }
     const dietVeg = a.diet === 'veg' ? true : a.diet === 'non-veg' ? false : null;
     const dishOut = (c) => ({ dish_id: c.id, name: c.name, price: rs(c.price_paise), veg: c.veg, category: c.category,
       kitchen: c.restaurant_name, kitchen_open: c.restaurant_open, hours: c.restaurant_hours || 'not listed',
@@ -17815,6 +17824,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
   const tools = agent ? (cleanAgent
     ? TOOLS.map((t) => ({ type: 'function', function: Object.assign({}, t.function, { description: cleanToolDescriptions[t.function.name] || t.function.description }) })).concat(AGENT_TOOLS)
     : TOOLS.filter((t) => t.function.name !== 'scheduled_order').concat(AGENT_TOOLS)) : TOOLS;
+  let toolUseRetried = false;
   for (let round = 0; round < 6; round++) {
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
     let res;
@@ -17830,7 +17840,9 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
             : { max_tokens: 400 })) });
     } finally { clearTimeout(t); }
     if (!res.ok && (res.status===429 || res.status>=500) && round===0) { await new Promise(r=>setTimeout(r,700+Math.random()*500)); continue; }
-    if (!res.ok) { let d=''; try { const j=await res.json(); d=String((j.error&&(j.error.code||j.error.type))||'').replace(/[^a-z0-9_.-]/gi,'').slice(0,60); } catch(e){} throw new Error('provider ' + res.status + (d?' '+d:'')); }
+    if (!res.ok) { let d=''; try { const j=await res.json(); d=String((j.error&&(j.error.code||j.error.type))||'').replace(/[^a-z0-9_.-]/gi,'').slice(0,60); } catch(e){}
+      if (cleanAgent && res.status === 400 && d === 'tool_use_failed' && !toolUseRetried) { toolUseRetried = true; round--; continue; }
+      throw new Error('provider ' + res.status + (d?' '+d:'')); }
     const data = await res.json();
     if (data.usage && data.usage.total_tokens) { usedTokens += data.usage.total_tokens; aiCountTokens(model, data.usage.total_tokens); }
     const msg = data.choices && data.choices[0] && data.choices[0].message;
@@ -17855,6 +17867,11 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
           return Object.assign(safe, { brain: prov + '-' + tier, ai_tier: tier, ai_why: route.why, toolCalls,
             ai_tokens: usedTokens || undefined, _tools_used: toolNames.slice(), _tool_text: toolText, _clean_issue: issue });
         }
+      }
+      if (!text && cleanAgent && round < 5 && !cleanRetried) {
+        cleanRetried = true;
+        messages.push({ role: 'user', content: 'Correction required: your previous reply was empty. Answer now in English only, using tools if needed.' });
+        continue;
       }
       return text ? draft : null;
     }
@@ -20954,7 +20971,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
       }
       return c;
     });
-    cleanOut.reply = String(cleanOut.reply || '').replace(/[\u00a0\u202f\u2009]/g, ' ')
+    cleanOut.reply = String(cleanOut.reply || '').replace(/^\s*[-*]\s+/gm, '').replace(/\s*[—–]\s*/g, ', ').replace(/[\u00a0\u202f\u2009]/g, ' ')
       .replace(/\s*\(?[0-9a-f]{8}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{4}[-\u2011][0-9a-f]{12}\)?/gi, '')
       .replace(/\*\*/g, '').trim();
     cleanOut.language = 'en';
