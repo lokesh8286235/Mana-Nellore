@@ -17453,6 +17453,10 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
   const cards = [], actions = []; let toolCalls = 0; let usedTokens = 0; let pendingChoices = null; let pendingSuggestions = []; const toolNames = []; let toolText = ''; let cleanRetried = false; const seenToolCalls = new Set(); let cleanCartMutationDone = false;
   const addCards = (cs) => cs.forEach((c) => { if (!cards.some((x) => x.type === c.type && x.id === c.id)) cards.push(c); });
 
+  const cleanCartPermission = () => {
+    const userText = norm([rawQ || q].concat((history || []).filter((h) => h.role === 'user').map((h) => h.text || '')).join(' '));
+    return /\b(add|put|order|buy|checkout cart|cart lo|add chey|add cheyyi|add cheyi|veyyi|veyyandi|pettu|pettandi|order chey|order cheyyi|yes add|confirm add)\b/.test(userText);
+  };
   const cleanVariantBlock = (dish) => {
     if (!cleanAgent || !dish) return null;
     const userText = norm([rawQ || q].concat((history || []).filter((h) => h.role === 'user').map((h) => h.text || '')).join(' '));
@@ -17605,6 +17609,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
     if (name === 'find_items') {
       const r = findItems(s, (a.items||[]).map(i=>Object.assign({},i,{excluded_ingredients:i.excluded_ingredients||a.excluded_ingredients,egg_free:i.egg_free||a.egg_free})), a.budget_rupees ? Math.round(a.budget_rupees * 100) : null);
       r.found.forEach((f) => addCards([dishCard(s, f.dish)]));
+      if (cleanAgent && a.ready_cart && !cleanCartPermission()) { r.found.forEach((f) => addCards([dishCard(s, f.dish)])); return { error: 'Cart add blocked because explicit add permission was not given. Show options and ask shall I add it to your cart. Selection alone is not permission.', found: r.found.map((f) => Object.assign(dishOut(dishCard(s, f.dish)), { asked: f.query, qty: f.qty })), cart_ready: false }; }
       const variantBlocked = cleanAgent && a.ready_cart ? r.found.map((f) => cleanVariantBlock(f.dish)).find(Boolean) : null;
       if (variantBlocked) return { error: 'Cart add blocked because a chosen dish variant was not named or selected. Show real variant choices preserving quantity and pending add intent, or choose the exact named dish.', found: r.found.map((f) => Object.assign(dishOut(dishCard(s, f.dish)), { asked: f.query, qty: f.qty })), cart_ready: false };
       if (a.ready_cart && r.found.length && !r.over_budget)
@@ -17743,6 +17748,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
       const items = (a.items || []).map((i) => ({ i, d: s.dishes.find((d) => d.id === i.dish_id) }))
         .filter((x) => x.d && openNow(s.byId[x.d.restaurant_id]));
       if (!items.length) return { error: 'no such available dish from an open kitchen — do not invent one' };
+      if (cleanAgent && !cleanCartPermission()) { addCards(items.map((x) => dishCard(s, x.d))); return { error: 'Cart add blocked because explicit add permission was not given. Show the selected dish and ask shall I add it to your cart. Selection alone is not permission.', cart_ready: false }; }
       const variantBlocked = cleanAgent ? items.map((x) => cleanVariantBlock(x.d)).find(Boolean) : null;
       if (variantBlocked) { addCards(items.map((x) => dishCard(s, x.d))); return { error: 'Cart add blocked because a chosen dish variant was not named or selected. Show real variant choices preserving quantity and pending add intent, or choose the exact named dish.', cart_ready: false }; }
       addCards(items.map((x) => dishCard(s, x.d)));
@@ -17769,11 +17775,13 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
     }
     if (name === 'show_choices') {
       const groups = (Array.isArray(a.groups) ? a.groups : []).slice(0, 4).map((g, gi) => {
-        const options = (Array.isArray(g.options) ? g.options : []).slice(0, 8).map((o) => ({
-          label: String((o && o.label) || '').trim().slice(0, 90),
-          value: String((o && o.value) || (o && o.label) || '').trim().slice(0, 120),
-          selected: !!(o && o.selected)
-        })).filter((o) => o.label && o.value);
+        const options = (Array.isArray(g.options) ? g.options : []).slice(0, 8).map((o) => {
+          let value = String((o && o.value) || (o && o.label) || '').trim().slice(0, 120);
+          const dishGroup = /dish|biryani|food|item/.test(String((g && g.id) || '').toLowerCase());
+          if (cleanAgent && dishGroup && cleanCartPermission() && !/^add\b/i.test(value)) value = 'Add ' + value;
+          if (cleanAgent && dishGroup && !cleanCartPermission()) value = value.replace(/^add\s+/i, '');
+          return { label: String((o && o.label) || '').trim().slice(0, 90), value, selected: !!(o && o.selected) };
+        }).filter((o) => o.label && o.value);
         if (options.length && !options.some((o) => o.selected)) options[0].selected = true;
         let seenSelected = false;
         options.forEach((o) => { if (o.selected && seenSelected) o.selected = false; if (o.selected) seenSelected = true; });
@@ -17781,7 +17789,9 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
           title: String((g && g.title) || 'Choose one').trim().slice(0, 80), options };
       }).filter((g) => g.options.length >= 2);
       if (!groups.length) return { error: 'choices need at least one group with two real options' };
-      pendingChoices = { cta: String(a.cta || 'Continue').trim().slice(0, 30) || 'Continue', groups };
+      let cta = String(a.cta || 'Continue').trim();
+      if (cta.length > 24) cta = cta.slice(0, 24).replace(/\s+\S*$/, '').trim() || 'Continue';
+      pendingChoices = { cta, groups };
       pendingSuggestions = (Array.isArray(a.suggestions) ? a.suggestions : []).map((x) => String(x || '').trim().slice(0, 60)).filter(Boolean).slice(0, 3);
       return { choices_shown: groups.map((g) => ({ title: g.title, selected: (g.options.find((o) => o.selected) || {}).value })), note: 'Options are shown. Nothing is added by showing choices.' };
     }
@@ -17847,7 +17857,8 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
     try {
       res = await fetch(url, { method: 'POST', signal: ctl.signal,
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-        body: JSON.stringify(Object.assign({ model, messages, tools, temperature: 0.2 },
+        body: JSON.stringify(Object.assign({ model, messages, tools: cleanAgent && (pendingChoices || cleanCartMutationDone || toolCalls >= 5) ? undefined : tools, temperature: 0.2 },
+          cleanAgent && (pendingChoices || cleanCartMutationDone || toolCalls >= 5) ? { tool_choice: 'none' } : {},
           // gpt-oss thinks before answering and the thinking counts as output:
           // 400 tokens can come back empty. Low effort + real headroom keeps it
           // fast and cheap; the visible answer is still capped by the prompt.
