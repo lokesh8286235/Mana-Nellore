@@ -20791,7 +20791,7 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
   let flV72 = false;
   const v72Skip96 = ((cartCtx || []).length &&
       /\b(remove|make it only|keep only|quantity|one more|one less)\b/.test(norm(qRaw))) ||
-    (/\bcheapest\b/.test(norm(qRaw)) && /\b(biryani|dosa|idli|roti|rice|curry|juice|lassi)\b/.test(norm(qRaw)));
+    (/\b(cheapest|least|lowest price)\b/.test(norm(qRaw)) && /\b(biryani|dosa|idli|roti|rice|curry|juice|lassi)\b/.test(norm(qRaw)));
   if (!out && !v72Skip96) {
     try {
       const ctx72 = { qRaw, q, hist, turns, cartCtx, user: req.user, loc: flLoc,
