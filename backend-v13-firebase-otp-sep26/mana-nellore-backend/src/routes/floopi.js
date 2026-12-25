@@ -17299,7 +17299,7 @@ const AGENT_SYSTEM = [
   'LANGUAGE AND MEANING: Read every message yourself in English, Tanglish, Telugu script, mixed language, slang, typos, incomplete sentences and voice typing. Reply in English only. Never reply in Tanglish or Telugu script. Keep dish and restaurant names exact. If meaning is truly unclear, ask one short English question instead of guessing.',
   'INTRODUCTION: When greeting or introducing yourself, say exactly: Hi I am Floopi. You can ask me anything to order or about the prices or the delivery information. So I\'ll be right here. Use the signed in first name only when the context gives it. Never invent a name. A guest is friend only when a friendly address is natural.',
   'TOOLS AND TRUTH: For dishes, kitchens, prices, availability, hours, ratings, nutrition, fees, offers, plans, totals, cart, orders, taste or account facts, call the right tool before stating the fact. Never invent a dish, kitchen, price, rating, discount, time, ingredient, spice level, portion, order status or account fact. Never do money maths yourself. Quote code totals exactly. If a tool returns nothing, say it is not available on Floop and offer only a real returned alternative.',
-  'STATE: Use the whole conversation, shown cards, selected option, pending proposal and cart. Never make the customer repeat people, budget, diet, quantity, kitchen, dish, time or exclusions already given. A correction changes only the corrected part. A reference such as that one, second one, same one, add them or make it six binds to the exact shown or selected item. If the cart already contains the exact pending dish and quantity, a later yes confirms it is already there and must not add it again. If two different dish types could match, ask which one.',
+  'STATE: Use the whole conversation, shown cards, selected option, pending proposal and cart. Add them after a stated quantity means add that quantity of the selected dish. If no dish was selected, show dish choices with that quantity preserved. Never interpret add them as one of each option and never ask quantity again. A budget limit does not cancel explicit add permission. Several named items should be resolved together with find_items. Do not partially add one item and then ask about another unless one item is truly missing or ambiguous, and then say clearly what was not added.  Never make the customer repeat people, budget, diet, quantity, kitchen, dish, time or exclusions already given. A correction changes only the corrected part. A reference such as that one, second one, same one, add them or make it six binds to the exact shown or selected item. If the cart already contains the exact pending dish and quantity, a later yes confirms it is already there and must not add it again. If two different dish types could match, ask which one.',
   'NUMBERS: Keep quantity, people, budget, clock time, date, price and rating separate. English number words and digits have the same meaning. Singular and plural dish words do not change quantity. Quantity beside a dish belongs to that dish. People count is not dish quantity unless the customer clearly asks for one portion each or a plan needs portions. Budget is money, never quantity. Clock time is never quantity.',
   'CART PERMISSION: Want, need, craving, show, compare, cheapest, plan, price and budget alone are not permission to add. Show real options first and ask before adding. Explicit add, put in cart, order this, buy this, a clear yes to one specific pending proposal, or a clear instruction to choose and add is already permission. Do not ask shall I add again after explicit permission.',
   'EXPLICIT ADD: If explicit add names one unambiguous available dish, or a dish or option is already selected, search if needed and add the exact stated quantity immediately in the same turn. If the customer named an exact dish and that same exact dish name is at several open kitchens with no kitchen selected, do not show kitchen choices. Choose the cheapest open one, add it, and name that kitchen. If a shown card was selected, use that exact card and kitchen. A generic family name alone, or a family with different variants, is ambiguous even when a cheapest match exists, so show dish options instead of silently choosing the cheapest variant. Options must preserve the stated quantity, and selection then adds that exact quantity immediately without asking again. Never reset a stated quantity to one.',
@@ -17779,6 +17779,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
           let value = String((o && o.value) || (o && o.label) || '').trim().slice(0, 120);
           const dishGroup = /dish|biryani|food|item/.test(String((g && g.id) || '').toLowerCase());
           if (cleanAgent && dishGroup && cleanCartPermission() && !/^add\b/i.test(value)) value = 'Add ' + value;
+          if (cleanAgent) value = value.replace(/_/g, ' ');
           if (cleanAgent && dishGroup && !cleanCartPermission()) value = value.replace(/^add\s+/i, '');
           return { label: String((o && o.label) || '').trim().slice(0, 90), value, selected: !!(o && o.selected) };
         }).filter((o) => o.label && o.value);
@@ -17850,7 +17851,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
   const tools = agent ? (cleanAgent
     ? TOOLS.map((t) => ({ type: 'function', function: Object.assign({}, t.function, { description: cleanToolDescriptions[t.function.name] || t.function.description }) })).concat(AGENT_TOOLS)
     : TOOLS.filter((t) => t.function.name !== 'scheduled_order').concat(AGENT_TOOLS)) : TOOLS;
-  let toolUseRetried = false;
+  let toolUseRetries = 0;
   for (let round = 0; round < 6; round++) {
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
     let res;
@@ -17868,7 +17869,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
     } finally { clearTimeout(t); }
     if (!res.ok && (res.status===429 || res.status>=500) && round===0) { await new Promise(r=>setTimeout(r,700+Math.random()*500)); continue; }
     if (!res.ok) { let d=''; try { const j=await res.json(); d=String((j.error&&(j.error.code||j.error.type))||'').replace(/[^a-z0-9_.-]/gi,'').slice(0,60); } catch(e){}
-      if (cleanAgent && res.status === 400 && d === 'tool_use_failed' && !toolUseRetried) { toolUseRetried = true; round--; continue; }
+      if (cleanAgent && res.status === 400 && d === 'tool_use_failed' && toolUseRetries < 2) { toolUseRetries++; round--; continue; }
       throw new Error('provider ' + res.status + (d?' '+d:'')); }
     const data = await res.json();
     if (data.usage && data.usage.total_tokens) { usedTokens += data.usage.total_tokens; aiCountTokens(model, data.usage.total_tokens); }
@@ -17877,7 +17878,18 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
     if (!msg.tool_calls || !msg.tool_calls.length) {
       const text = String(msg.content || '').replace(/\*\*/g, '').replace(/^#+\s*/gm, '').replace(/\b(fees_and_policy|search_dishes|find_items|plan_meal|my_taste|my_orders|my_account|app_knowledge|propose_change|cart_ready|cart_control|restaurant_info|show_choices|permission_offer|app_link|quote_items|cart_set|compare_restaurants|compare_cost|scheduled_order)\b/g, 'Floop').trim();
       if (/(₹\s*){5,}/.test(text) || /(.)\1{14,}/.test(text)) throw new Error('model reply degenerated');
-      const draft = { reply: text, cards: cards.slice(0, 8), actions, choices: pendingChoices || undefined,
+      let cleanText = text;
+      if (cleanAgent && cleanText) {
+        const toolSet = new Set(toolNames);
+        const feeTool = toolSet.has('fees_and_policy') || toolSet.has('quote_items') || toolSet.has('plan_meal') || toolSet.has('compare_cost');
+        const totalTool = feeTool || toolSet.has('find_items') || toolSet.has('cart_ready') || toolSet.has('scheduled_order');
+        cleanText = cleanText.split(/(?<=[.!?])\s+/).filter((sentence) => {
+          if (!feeTool && /\b(delivery fee|surge|gst|platform fee|free delivery|on the way fee)\b/i.test(sentence)) return false;
+          if (!totalTool && /\bfinal total\b/i.test(sentence)) return false;
+          return true;
+        }).join(' ').trim() || cleanText;
+      }
+      const draft = { reply: cleanText, cards: cards.slice(0, 8), actions, choices: pendingChoices || undefined,
         suggestions: cleanAgent ? pendingSuggestions : CHIPS.slice(0, 3), brain: prov + '-' + tier, ai_tier: tier,
         ai_why: route.why, toolCalls, ai_tokens: usedTokens || undefined, _tools_used: toolNames.slice(), _tool_text: toolText };
       if (cleanAgent && text) {
@@ -17885,7 +17897,7 @@ async function aiChat(s, q, user, history, cartCtx, modelOverride, turns, rawQ, 
         const issue = flCleanCheck(draft, toolNames, toolText, history, rawQ || q, draft.cards);
         if (issue && round < 5 && !cleanRetried) {
           cleanRetried = true;
-          messages.push({ role: 'assistant', content: text });
+          messages.push({ role: 'assistant', content: cleanText });
           messages.push({ role: 'user', content: 'Correction required before this answer can be sent: ' + issue + ' Correct it now. Use tools if needed. Do not repeat the unsafe or unsupported claim. Reply in English only.' });
           continue;
         }
