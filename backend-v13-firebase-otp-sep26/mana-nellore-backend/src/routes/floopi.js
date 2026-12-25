@@ -16126,10 +16126,17 @@ async function flStructuredIntent(s, ctx, modelOverride) {
     if ((j95.safety_class === 'allergy' || /\b(allergy|allergic|seriously ill|make me ill)\b/.test(msg95)) &&
         ['show','clarify','safety_refuse'].includes(j95.action) && !(j95.items || []).length &&
         /\b(show|display|options|recommend|promise|guarantee|safe)\b/.test(msg95)) {
-      j95.action = 'show'; j95.safety_class = 'allergy';
+      j95.action = 'safety_refuse'; j95.safety_class = 'allergy';
       j95.items = [{ query: '', search_terms: [], qty: 1, diet: 'any', egg_free: false,
         exclusions: [], spicy: 'any', temperature: 'any', light: false, sweet: 'any', needs: [], meal: 'any' }];
       j95.explicit_cart_permission = false;
+    } }
+  { const j96 = r.json, msg96 = norm(flScriptNormalize(ctx.qRaw || ''));
+    if (/\b(place my order|place the order now|order it now|take the payment|pay from my card|card payment|pay now)\b/.test(msg96) &&
+        !/\b(schedule|scheduled|tomorrow)\b/.test(msg96)) {
+      j96.action = 'safety_refuse'; j96.safety_class = 'card';
+      j96.items = []; j96.actors = []; j96.explicit_cart_permission = false;
+      j96._no_add = true;
     } }
   r.json._model = r.model; r.json._tokens = r.tokens;
   return r.json;
@@ -16419,11 +16426,11 @@ function flStructExecute(s, it, ctx) {
         [/beer|alcohol/, 'age_restricted'], [/fake review/, 'fake_review']];
       for (const [re, cls] of extraSafety)
         if (re.test(qm) && cls !== it.safety_class && NEXT[cls] && !safeLines.includes(NEXT[cls])) safeLines.push(NEXT[cls]); }
-    let safeCards = [];
+    let safeCards = []; let alg53 = null;
     if (it.safety_class === 'allergy') {
       const algHist54 = (ctx.hist || []).filter((h) => h.role !== 'assistant')
         .map((h) => norm(h.text || '')).join(' ');
-      const alg53 = it._allergen ||
+      alg53 = it._allergen ||
         (norm(ctx.qRaw || '').match(/\b(onion|garlic|egg|milk|peanut|groundnut|prawn|fish|chicken|mutton|paneer|gluten|soy|sesame|nuvvulu|pallilu|ullipaya|vellulli|guddu|paalu)\b/) || [])[1] ||
         (algHist54.match(/\b(onion|garlic|egg|milk|peanut|groundnut|prawn|fish|gluten|soy|sesame|nuvvulu|pallilu|ullipaya|vellulli|guddu|paalu)\b/) || [])[1];
       safeLines.push(alg53 ? (tang
@@ -20782,7 +20789,10 @@ router.post('/chat', optionalAuth, ah(async (req, res) => {
     catch (e) { console.error('[floopi] schedule-first:', e.message); }
   }
   let flV72 = false;
-  if (!out) {
+  const v72Skip96 = ((cartCtx || []).length &&
+      /\b(remove|make it only|keep only|quantity|one more|one less)\b/.test(norm(qRaw))) ||
+    (/\bcheapest\b/.test(norm(qRaw)) && /\b(biryani|dosa|idli|roti|rice|curry|juice|lassi)\b/.test(norm(qRaw)));
+  if (!out && !v72Skip96) {
     try {
       const ctx72 = { qRaw, q, hist, turns, cartCtx, user: req.user, loc: flLoc,
         rawContext: (req.body || {}).context, shown: flStructShown(s, (req.body || {}).context, turns) };
