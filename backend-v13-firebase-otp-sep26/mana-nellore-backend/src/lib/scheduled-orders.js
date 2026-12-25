@@ -92,6 +92,13 @@ function parseScheduleTime(raw, now) {
   // clock — strip it so a real clock later in the sentence ("...at
   // 10 PM") still parses, and no clock is invented from the count.
   q = q.replace(/\b(?:at|for|by|around)\s*(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:friends?|people|persons?|members?|guests?|mandi|biryanis?|dishes|plates?|items?|rotis?|dosas?|idlis?|meals?|orders?|rupees?|rs)\b/g, ' ');
+  q = q.replace(/\b(half|quarter)\s+(past|to)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g,
+    (whole, part, dir, hw) => {
+      const h = HOUR_WORDS[hw] || Number(hw);
+      const mins = part === 'half' ? 30 : 15;
+      return dir === 'past' ? ' at ' + h + ':' + String(mins).padStart(2, '0') + ' '
+        : ' at ' + ((h + 11) % 12 || 12) + ':' + String(60 - mins).padStart(2, '0') + ' ';
+    });
   const m = q.match(/(?:\b(?:at|for|by|around|@)\s*|@\s*)(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|oclock)?\b/) ||
     q.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b/) ||
     q.match(/\b(\d{1,2}):(\d{2})\b()/) ||
