@@ -1804,10 +1804,10 @@ router.put(
       // (minimize rule); otherwise it is kept until PUT .../bank verifies it.
       const appLast4 = secure.aadharLast4(app.aadhar);
       const rRes = await db.query(
-        `INSERT INTO restaurants (owner_id, name, address, lat, lng, image_url, fssai, aadhar, aadhar_last4, aadhar_verified, verified, status,
+        `INSERT INTO restaurants (owner_id, name, address, lat, lng, phone, image_url, fssai, aadhar, aadhar_last4, aadhar_verified, verified, status,
            account_holder_name, bank_account, bank_account_last4, ifsc, upi_id, cancelled_cheque_photo, bank_verified)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,'approved',$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
-        [owner.id, app.restaurant_name, app.address, app.lat, app.lng, app.photo_url, app.fssai,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,'approved',$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
+        [owner.id, app.restaurant_name, app.address, app.lat, app.lng, app.phone || null, app.photo_url, app.fssai,
          appLast4 ? null : (app.aadhar || null), appLast4, !!appLast4,
          app.account_holder_name || null, app.bank_account || null, app.bank_account_last4 || null,
          app.ifsc || null, app.upi_id || null,
