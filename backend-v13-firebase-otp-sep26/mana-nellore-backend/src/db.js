@@ -543,6 +543,13 @@ function defaultPricingRows() {
     },
     platform_fee_paise: 700, // Rs 7
     default_commission_pct: 12,
+    // Poster commission (Lokesh 2026-12-25): flat rate by that day's sales.
+    // Admin-editable in Pricing; Payouts tab reads this, never hardcoded UI.
+    commission_tiers: { tiers: [
+      { up_to_paise: 1500000, pct: 16 },
+      { up_to_paise: 3000000, pct: 14 },
+      { up_to_paise: null, pct: 12 }
+    ] },
     travel_minutes_per_km: 2,     // b951 ETA: prep_lead_minutes + this * distance km (flat eta_minutes retired)
     eta_assignment_minutes: 5,    // b985 engine: rider assignment + travel to kitchen (replaced by real actuals at >=5 orders)
     eta_buffer_minutes: 3,        // b985 engine: honest buffer (handover, gate, lift)

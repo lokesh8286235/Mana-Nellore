@@ -60,6 +60,7 @@ async function loadPricingConfig(db) {
     defaultCommissionPct: Number(
       m.default_commission_pct != null ? m.default_commission_pct : 12
     ),
+    commissionTiers: (m.commission_tiers && Array.isArray(m.commission_tiers.tiers)) ? m.commission_tiers.tiers : null,
     // ETA inputs (b951): kitchen prep lead + travel minutes per km, both
     // pricing_config rows. Missing/invalid = null, and etaMinutesFor then
     // returns null — a time is never invented. The old flat 'eta_minutes'
@@ -253,6 +254,17 @@ function computeTax(taxRates, netPaise, deliveryFeePaise, platformFeePaise) {
   };
 }
 
+// Flat commission tier for one day's sales (poster model): the whole day
+// takes ONE rate based on that day's total, not marginal slabs.
+function commissionTierFor(salesPaise, tiers) {
+  if (!Array.isArray(tiers) || !tiers.length) return null;
+  const sales = Math.max(0, Number(salesPaise) || 0);
+  for (const t of tiers) {
+    if (t.up_to_paise == null || sales <= Number(t.up_to_paise)) return t;
+  }
+  return tiers[tiers.length - 1];
+}
+
 function computeQuote({ config, distanceKm, subtotalPaise, discountPaise = 0, commissionPct, deliveryFeePaiseOverride, platformFeePaiseOverride }) {
   const net = subtotalPaise - discountPaise;
   // If distance unknown, use base fee from config (never null — DB requires it)
@@ -346,6 +358,7 @@ module.exports = {
   computeTax,
   normalizeTaxRates,
   computeQuote,
+  commissionTierFor,
   etaMinutesFor,
   validPrepMinutes,
   restaurantPrepMinutes

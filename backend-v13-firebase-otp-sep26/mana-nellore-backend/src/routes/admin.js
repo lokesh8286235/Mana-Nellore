@@ -1080,6 +1080,20 @@ function validatePricingValue(key, value) {
   switch (key) {
     case 'platform_fee_paise': return intIn(value, 0, 10000) ? null : 'platform_fee_paise must be an integer 0-10000 paise';
     case 'default_commission_pct': return numIn(value, 0, 100) ? null : 'default_commission_pct must be 0-100';
+    case 'commission_tiers': {
+      if (!value || typeof value !== 'object' || !Array.isArray(value.tiers) || !value.tiers.length) return 'commission_tiers.tiers must be a non-empty array';
+      let prev = -1;
+      for (const t of value.tiers) {
+        if (!t || typeof t !== 'object') return 'commission_tiers entries must be objects';
+        if (!numIn(t.pct, 0, 100)) return 'commission_tiers pct must be 0-100';
+        if (t.up_to_paise !== null && t.up_to_paise !== undefined) {
+          if (!intIn(t.up_to_paise, 0, 100000000)) return 'commission_tiers up_to_paise must be an integer >= 0 or null';
+          if (t.up_to_paise <= prev) return 'commission_tiers up_to_paise must increase';
+          prev = t.up_to_paise;
+        }
+      }
+      return null;
+    }
     case 'eta_minutes': return intIn(value, 1, 240) ? null : 'eta_minutes must be an integer 1-240'; // retired b951 (flat ETA), kept settable only
     case 'prep_lead_minutes': return intIn(value, 1, 240) ? null : 'prep_lead_minutes must be an integer 1-240';
     case 'travel_minutes_per_km': return numIn(value, 0.1, 30) ? null : 'travel_minutes_per_km must be 0.1-30';
@@ -1161,7 +1175,7 @@ router.put(
   '/pricing',
   ah(async (req, res) => {
     const { key, value } = req.body;
-    const allowed = ['delivery_tiers', 'rider_payout_tiers', 'platform_fee_paise', 'default_commission_pct', 'eta_minutes', 'prep_lead_minutes', 'travel_minutes_per_km', 'eta_assignment_minutes', 'eta_buffer_minutes', 'call_to_order_phone', 'support_phone', 'tax_rates', 'otw_flat_fee_paise', 'customer_fee', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'budget_threshold_paise'];
+    const allowed = ['delivery_tiers', 'rider_payout_tiers', 'platform_fee_paise', 'default_commission_pct', 'commission_tiers', 'eta_minutes', 'prep_lead_minutes', 'travel_minutes_per_km', 'eta_assignment_minutes', 'eta_buffer_minutes', 'call_to_order_phone', 'support_phone', 'tax_rates', 'otw_flat_fee_paise', 'customer_fee', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'budget_threshold_paise'];
     if (!allowed.includes(key)) return res.status(400).json({ error: 'Unknown pricing key' });
     const err = validatePricingValue(key, value);
     if (err) return res.status(400).json({ error: err });
@@ -1290,6 +1304,95 @@ router.delete(
     await db.query('DELETE FROM coupons WHERE id = $1', [req.params.id]);
     await audit(req, 'coupon_delete', 'coupon', req.params.id, {});
     res.json({ ok: true });
+  })
+);
+
+
+// ---- Restaurant payouts (poster commission model, Lokesh 2026-12-25) ----
+// GET /api/admin/payouts?end=YYYY-MM-DD&days=3
+// Read-only: computes what Floop owes each restaurant, moves no money.
+// Base = delivered orders' net food sales (subtotal - discount), excluding
+// delivery fee, platform fee, GST and tip (existing computeQuote truth:
+// commission is on net items). Refunded/void orders excluded. Each IST
+// day takes ONE flat tier rate from pricing_config commission_tiers.
+// Payable = sales - commission. COD cash sits with rider/Floop, so this
+// payable is what Floop transfers; GST collected is shown separately and
+// is NOT added to payable (restaurant GST handling unchanged).
+router.get(
+  '/payouts',
+  ah(async (req, res) => {
+    const days = Math.min(31, Math.max(1, parseInt(req.query.days, 10) || 3));
+    let end = String(req.query.end || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(end)) {
+      const r = await db.query("SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date::text AS d");
+      end = r.rows[0].d;
+    }
+    const { loadPricingConfig, commissionTierFor } = require('../lib/pricing');
+    const config = await loadPricingConfig(db);
+    const tiers = config.commissionTiers;
+    const { rows: rests } = await db.query(
+      `SELECT id, name, status, bank_account_last4, bank_verified
+       FROM restaurants ORDER BY name`);
+    const { rows: agg } = await db.query(
+      `SELECT restaurant_id,
+              (placed_at AT TIME ZONE 'Asia/Kolkata')::date::text AS day,
+              COUNT(*)::int AS orders,
+              COALESCE(SUM(GREATEST(subtotal_paise - discount_paise, 0)),0)::bigint AS sales_paise,
+              COALESCE(SUM(tax_paise),0)::bigint AS tax_paise,
+              COALESCE(SUM(CASE WHEN payment_method='cod' THEN total_paise ELSE 0 END),0)::bigint AS cod_total_paise
+       FROM orders
+       WHERE status = 'delivered'
+         AND payment_status NOT IN ('refunded','void','refund_pending')
+         AND (placed_at AT TIME ZONE 'Asia/Kolkata')::date
+             BETWEEN ($1::date - ($2::int - 1)) AND $1::date
+       GROUP BY restaurant_id, day`,
+      [end, days]
+    );
+    const byKey = {};
+    for (const a of agg) byKey[a.restaurant_id + '|' + a.day] = a;
+    const dates = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(end + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - i);
+      dates.push(d.toISOString().slice(0, 10));
+    }
+    const restaurants = rests.map((r) => {
+      const dayRows = dates.map((day) => {
+        const a = byKey[r.id + '|' + day];
+        const sales = a ? Number(a.sales_paise) : 0;
+        const tier = commissionTierFor(sales, tiers);
+        const pct = tier ? Number(tier.pct) : null;
+        const commission = pct == null ? null : Math.round((sales * pct) / 100);
+        return {
+          date: day,
+          orders: a ? a.orders : 0,
+          sales_paise: sales,
+          commission_pct: pct,
+          commission_paise: commission,
+          payable_paise: commission == null ? null : sales - commission,
+          tax_paise: a ? Number(a.tax_paise) : 0,
+          cod_total_paise: a ? Number(a.cod_total_paise) : 0
+        };
+      });
+      const sum = (k) => dayRows.reduce((t, d) => t + (d[k] || 0), 0);
+      return {
+        id: r.id, name: r.name, status: r.status,
+        bank_last4: r.bank_account_last4 || null,
+        bank_verified: !!r.bank_verified,
+        days: dayRows,
+        total_orders: sum('orders'),
+        total_sales_paise: sum('sales_paise'),
+        total_commission_paise: tiers ? sum('commission_paise') : null,
+        total_payable_paise: tiers ? sum('payable_paise') : null
+      };
+    }).sort((a, b2) => (b2.total_payable_paise || 0) - (a.total_payable_paise || 0));
+    res.json({
+      end_date: end, days, dates,
+      commission_tiers: tiers,
+      base: 'net_food_sales_excl_delivery_platform_gst_tip',
+      restaurants,
+      grand_total_payable_paise: tiers
+        ? restaurants.reduce((t, r) => t + (r.total_payable_paise || 0), 0) : null
+    });
   })
 );
 
