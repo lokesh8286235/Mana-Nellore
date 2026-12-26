@@ -207,6 +207,25 @@ router.put(
   })
 );
 
+// DELETE /api/owner/restaurant/bank — owner can remove payout details.
+// Values are never returned or logged; settlements pause until new details
+// are added and verified.
+router.delete(
+  '/restaurant/bank',
+  ah(async (req, res) => {
+    const id = await requireRestaurant(req, res);
+    if (!id) return;
+    const { rows } = await db.query(
+      `UPDATE restaurants SET account_holder_name = NULL, bank_account = NULL,
+         bank_account_last4 = NULL, ifsc = NULL, upi_id = NULL,
+         cancelled_cheque_photo = NULL, bank_verified = false
+       WHERE id = $1 RETURNING *`,
+      [id]
+    );
+    res.json({ restaurant: bank.shapeOwnerRestaurant(rows[0]) });
+  })
+);
+
 // PUT /api/owner/hours { opens_at, closes_at, opens_at_we, closes_at_we }
 router.put(
   '/hours',
@@ -218,7 +237,7 @@ router.put(
       'UPDATE restaurants SET opens_at = $1, closes_at = $2, opens_at_we = $3, closes_at_we = $4 WHERE id = $5 RETURNING *',
       [opens_at || null, closes_at || null, opens_at_we || null, closes_at_we || null, id]
     );
-    res.json({ restaurant: rows[0] });
+    res.json({ restaurant: bank.shapeOwnerRestaurant(rows[0]) });
   })
 );
 
@@ -258,7 +277,7 @@ router.put(
       try { await require('../lib/open-alerts').fireOpenAlerts(id, rows[0].name); }
       catch (e) { console.error('[open-alerts] flip failed:', e.message); }
     }
-    res.json({ restaurant: rows[0] });
+    res.json({ restaurant: bank.shapeOwnerRestaurant(rows[0]) });
   })
 );
 

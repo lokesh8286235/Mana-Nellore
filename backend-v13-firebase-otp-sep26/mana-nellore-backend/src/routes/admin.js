@@ -15,11 +15,22 @@ const { setMoments } = require('../lib/moments-cache');
 const RESTAURANT_SECRET_FIELDS = ['aadhar', 'bank_account', 'ifsc', 'upi_id'];
 const APPLICATION_SECRET_FIELDS = ['aadhar', 'bank_account', 'ifsc', 'upi_id'];
 const RIDER_SECRET_FIELDS = ['aadhaar_no', 'licence_no', 'pan_no', 'bank_account', 'ifsc', 'upi_id'];
-// Admin responses mask confidential values to last-4 (bank account, Aadhar,
-// licence, PAN). IFSC is not secret and UPI stays as-is — admins verify
-// against them. See src/lib/secure.js decryptAndMaskRow.
-const RESTAURANT_MASK_FIELDS = ['aadhar', 'bank_account'];
-const RIDER_MASK_FIELDS = ['aadhaar_no', 'licence_no', 'pan_no', 'bank_account'];
+// Admin responses mask confidential values to last-4, including IFSC and
+// UPI. Full payout details stay in the signed agreement / payout process,
+// never in routine Admin screens. See src/lib/secure.js decryptAndMaskRow.
+const RESTAURANT_MASK_FIELDS = ['aadhar', 'bank_account', 'ifsc', 'upi_id'];
+const RIDER_MASK_FIELDS = ['aadhaar_no', 'licence_no', 'pan_no', 'bank_account', 'ifsc', 'upi_id'];
+const AUDIT_SECRET_KEY = /(password|passwd|otp|token|secret|aadha+r|pan_no|licence|bank_account|ifsc|upi_id|cancelled_cheque|cheque_photo|_staff_name)/i;
+function sanitizeAuditMeta(value) {
+  if (Array.isArray(value)) return value.map(sanitizeAuditMeta);
+  if (!value || typeof value !== 'object') return value;
+  const out = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (AUDIT_SECRET_KEY.test(key)) continue;
+    out[key] = sanitizeAuditMeta(val);
+  }
+  return out;
+}
 
 // ---- Confidential-data scrub (approved 2026-11-27) ----
 // At approval the full Aadhar is replaced by its last 4 digits + a verified
@@ -113,7 +124,7 @@ async function audit(req, action, entity, entityId, meta) {
   const staffName = req.headers['x-staff-name'] || req.body._staff_name || null;
   await db.query(
     'INSERT INTO audit_logs (admin_id, staff_name, action, entity, entity_id, meta) VALUES ($1,$2,$3,$4,$5,$6::jsonb)',
-    [req.user.id, staffName, action, entity || null, entityId || null, JSON.stringify(meta || {})]
+    [req.user.id, staffName, action, entity || null, entityId || null, JSON.stringify(sanitizeAuditMeta(meta || {}))]
   );
 }
 
@@ -791,6 +802,24 @@ router.put(
     );
     if (!rows[0]) return res.status(404).json({ error: 'Restaurant not found' });
     await audit(req, 'restaurant_bank_verified', 'restaurant', req.params.id, { bank_verified: verified });
+    res.json({ restaurant: secure.decryptAndMaskRow(rows[0], RESTAURANT_SECRET_FIELDS, RESTAURANT_MASK_FIELDS) });
+  })
+);
+
+// DELETE /api/admin/restaurants/:id/bank-details — remove payout details
+// on request. Audit records only that deletion happened, never the values.
+router.delete(
+  '/restaurants/:id/bank-details',
+  ah(async (req, res) => {
+    const { rows } = await db.query(
+      `UPDATE restaurants SET account_holder_name = NULL, bank_account = NULL,
+         bank_account_last4 = NULL, ifsc = NULL, upi_id = NULL,
+         cancelled_cheque_photo = NULL, bank_verified = false, updated_at = NOW()
+       WHERE id = $1 RETURNING *`,
+      [req.params.id]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Restaurant not found' });
+    await audit(req, 'restaurant_bank_details_deleted', 'restaurant', req.params.id, {});
     res.json({ restaurant: secure.decryptAndMaskRow(rows[0], RESTAURANT_SECRET_FIELDS, RESTAURANT_MASK_FIELDS) });
   })
 );
@@ -1710,7 +1739,7 @@ router.get(
        LEFT JOIN users u ON u.id = al.admin_id
        ORDER BY al.created_at DESC LIMIT 100`
     );
-    res.json({ logs: rows });
+    res.json({ logs: rows.map((row) => ({ ...row, meta: sanitizeAuditMeta(row.meta || {}) })) });
   })
 );
 
@@ -1856,7 +1885,7 @@ router.post(
       `"${String(restaurant_name).trim()}" is verified and open for business on Mana Nellore!`);
     await audit(req, 'restaurant_onboarded_by_admin', 'restaurant', rRes.rows[0].id,
       { restaurant_name: String(restaurant_name).trim(), phone: cleanPhone });
-    res.status(201).json({ restaurant: rRes.rows[0] });
+    res.status(201).json({ restaurant: secure.decryptAndMaskRow(rRes.rows[0], RESTAURANT_SECRET_FIELDS, RESTAURANT_MASK_FIELDS) });
   })
 );
 
