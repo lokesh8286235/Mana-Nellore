@@ -297,6 +297,12 @@ async function migrate() {
   await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS upi_id text');
   await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS cancelled_cheque_photo text');
   await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS bank_verified boolean NOT NULL DEFAULT false');
+  await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS description text');
+  await q("ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS cuisines text[] NOT NULL DEFAULT '{}'");
+  await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS opens_at text');
+  await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS closes_at text');
+  await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS opens_at_we text');
+  await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS closes_at_we text');
 
   // Customer memory: preferences, favorites, coupon issuances (survive reinstalls)
   await q('ALTER TABLE users ADD COLUMN IF NOT EXISTS veg_only boolean NOT NULL DEFAULT false');
@@ -541,6 +547,7 @@ function defaultPricingRows() {
     eta_assignment_minutes: 5,    // b985 engine: rider assignment + travel to kitchen (replaced by real actuals at >=5 orders)
     eta_buffer_minutes: 3,        // b985 engine: honest buffer (handover, gate, lift)
     call_to_order_phone: '',       // support / phone-order line shown in the customer app
+    support_phone: '+917780181112', // Floop support line (forgot password etc.), admin-editable
     // Offer quality thresholds (Rs/km) for the rider app offer cards.
     offer_good_per_km: 15,
     offer_ok_per_km: 10,

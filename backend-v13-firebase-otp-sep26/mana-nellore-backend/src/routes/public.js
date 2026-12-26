@@ -61,7 +61,8 @@ router.post(
   '/applications',
   ah(async (req, res) => {
     const { restaurant_name, owner_name, phone, address, lat, lng, fssai, aadhar, photo_url,
-      account_holder_name, bank_account, ifsc, upi_id, cancelled_cheque_photo, password } = req.body || {};
+      account_holder_name, bank_account, ifsc, upi_id, cancelled_cheque_photo, password,
+      description, cuisines, opens_at, closes_at, opens_at_we, closes_at_we } = req.body || {};
     if (!restaurant_name || !owner_name || !phone) {
       return res.status(400).json({ error: 'Restaurant name, owner name and phone are required' });
     }
@@ -111,15 +112,26 @@ router.post(
     const bankErr = bank.validateBankFields({ bank_account, ifsc, upi_id });
     if (bankErr) return res.status(400).json({ error: bankErr });
     const bw = bank.bankWriteValues({ account_holder_name, bank_account, ifsc, upi_id, cancelled_cheque_photo });
+    const _time = (v) => (typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : null);
+    const _hrs = { opens_at: _time(opens_at), closes_at: _time(closes_at), opens_at_we: _time(opens_at_we), closes_at_we: _time(closes_at_we) };
+    if ((_hrs.opens_at && !_hrs.closes_at) || (!_hrs.opens_at && _hrs.closes_at) ||
+        (_hrs.opens_at_we && !_hrs.closes_at_we) || (!_hrs.opens_at_we && _hrs.closes_at_we) ||
+        (_hrs.opens_at && _hrs.opens_at >= _hrs.closes_at) || (_hrs.opens_at_we && _hrs.opens_at_we >= _hrs.closes_at_we)) {
+      return res.status(400).json({ error: 'Set both opening and closing times, opening before closing' });
+    }
+    const _cuisines = (Array.isArray(cuisines) ? cuisines : String(cuisines || '').split(','))
+      .map((c) => String(c).trim()).filter(Boolean).slice(0, 12);
+    const _desc = description ? String(description).trim().slice(0, 500) : null;
     const { rows } = await db.query(
       `INSERT INTO restaurant_applications
          (restaurant_name, owner_name, phone, address, lat, lng, fssai, aadhar, photo_url,
-          account_holder_name, bank_account, bank_account_last4, ifsc, upi_id, cancelled_cheque_photo)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id, status`,
+          account_holder_name, bank_account, bank_account_last4, ifsc, upi_id, cancelled_cheque_photo,
+          description, cuisines, opens_at, closes_at, opens_at_we, closes_at_we)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id, status`,
       [restaurant_name, owner_name, digits, address || null, lat || null, lng || null,
        fssai || null, secure.encryptField(String(aadhar).replace(/\D/g, '')), photo_url,
        bw.account_holder_name, bw.bank_account, bw.bank_account_last4, bw.ifsc, bw.upi_id,
-       bw.cancelled_cheque_photo]
+       bw.cancelled_cheque_photo, _desc, _cuisines, _hrs.opens_at, _hrs.closes_at, _hrs.opens_at_we, _hrs.closes_at_we]
     );
     // Optional password: create/find the owner's restaurant_owner profile
     // and store the hash. (The duplicate guard above already rejects a
@@ -173,7 +185,7 @@ router.get(
   '/config',
   ah(async (req, res) => {
     const { rows } = await db.query(
-      "SELECT key, value FROM pricing_config WHERE key IN ('call_to_order_phone', 'customer_fee', 'budget_threshold_paise', 'referral_reward_paise', 'tip_min_paise', 'tip_max_paise', 'prep_lead_minutes', 'travel_minutes_per_km', 'eta_assignment_minutes', 'eta_buffer_minutes', 'tax_rates', 'otw_flat_fee_paise', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'platform_fee_paise')"
+      "SELECT key, value FROM pricing_config WHERE key IN ('call_to_order_phone', 'support_phone', 'customer_fee', 'budget_threshold_paise', 'referral_reward_paise', 'tip_min_paise', 'tip_max_paise', 'prep_lead_minutes', 'travel_minutes_per_km', 'eta_assignment_minutes', 'eta_buffer_minutes', 'tax_rates', 'otw_flat_fee_paise', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'platform_fee_paise')"
     );
     const m = Object.fromEntries(rows.map((r) => [r.key, r.value]));
     // Customer delivery fee tiers (user 2026-10-15): backend-configurable, nothing hardcoded in apps
@@ -215,6 +227,7 @@ router.get(
     const platformFeePaise = m.platform_fee_paise != null ? Number(m.platform_fee_paise) : 700;
     res.json({
       call_to_order_phone: (m.call_to_order_phone) || '',
+      support_phone: (m.support_phone) || '',
       maps_key: process.env.GOOGLE_MAPS_KEY || '',
       razorpay_key: process.env.RAZORPAY_KEY_ID || '',
       customer_fee: customerFee,

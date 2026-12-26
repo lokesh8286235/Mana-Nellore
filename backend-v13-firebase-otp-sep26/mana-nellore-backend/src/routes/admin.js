@@ -1092,6 +1092,7 @@ function validatePricingValue(key, value) {
       return value === null || intIn(value, 5, 1440) ? null : 'ready_order_expiry_minutes must be null or an integer 5-1440';
     case 'dish_ratings_customer_visible':
       return typeof value === 'boolean' ? null : 'dish_ratings_customer_visible must be a boolean';
+    case 'support_phone':
     case 'call_to_order_phone':
       return typeof value === 'string' && value.length <= 20 ? null : 'call_to_order_phone must be a string of at most 20 characters';
     case 'tax_rates': {
@@ -1160,7 +1161,7 @@ router.put(
   '/pricing',
   ah(async (req, res) => {
     const { key, value } = req.body;
-    const allowed = ['delivery_tiers', 'rider_payout_tiers', 'platform_fee_paise', 'default_commission_pct', 'eta_minutes', 'prep_lead_minutes', 'travel_minutes_per_km', 'eta_assignment_minutes', 'eta_buffer_minutes', 'call_to_order_phone', 'tax_rates', 'otw_flat_fee_paise', 'customer_fee', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'budget_threshold_paise'];
+    const allowed = ['delivery_tiers', 'rider_payout_tiers', 'platform_fee_paise', 'default_commission_pct', 'eta_minutes', 'prep_lead_minutes', 'travel_minutes_per_km', 'eta_assignment_minutes', 'eta_buffer_minutes', 'call_to_order_phone', 'support_phone', 'tax_rates', 'otw_flat_fee_paise', 'customer_fee', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'budget_threshold_paise'];
     if (!allowed.includes(key)) return res.status(400).json({ error: 'Unknown pricing key' });
     const err = validatePricingValue(key, value);
     if (err) return res.status(400).json({ error: err });
@@ -1805,13 +1806,16 @@ router.put(
       const appLast4 = secure.aadharLast4(app.aadhar);
       const rRes = await db.query(
         `INSERT INTO restaurants (owner_id, name, address, lat, lng, phone, image_url, fssai, aadhar, aadhar_last4, aadhar_verified, verified, status,
-           account_holder_name, bank_account, bank_account_last4, ifsc, upi_id, cancelled_cheque_photo, bank_verified)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,'approved',$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
+           account_holder_name, bank_account, bank_account_last4, ifsc, upi_id, cancelled_cheque_photo, bank_verified,
+           description, cuisines, opens_at, closes_at, opens_at_we, closes_at_we)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,'approved',$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING *`,
         [owner.id, app.restaurant_name, app.address, app.lat, app.lng, app.phone || null, app.photo_url, app.fssai,
          appLast4 ? null : (app.aadhar || null), appLast4, !!appLast4,
          app.account_holder_name || null, app.bank_account || null, app.bank_account_last4 || null,
          app.ifsc || null, app.upi_id || null,
-         app.bank_verified ? null : (app.cancelled_cheque_photo || null), !!app.bank_verified]
+         app.bank_verified ? null : (app.cancelled_cheque_photo || null), !!app.bank_verified,
+         app.description || null, app.cuisines || [], app.opens_at || null, app.closes_at || null,
+         app.opens_at_we || null, app.closes_at_we || null]
       );
       await scrubApplication(app.id);
       await seedSuggestedCats(db, rRes.rows[0].id);
