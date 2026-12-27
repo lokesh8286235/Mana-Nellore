@@ -145,6 +145,7 @@ function riderPayoutPaise(cfg, distanceKm) {
 // Chargeable km = max(0, distance - free_km). Chargeable km are slabbed
 // like the first km: first 3 chargeable km @ Rs10/km, remaining @ Rs9/km.
 // Rs501+: 2km free; Rs801+: 3km free; Rs1201+: 5km free.
+// Tier basis is CART value before coupon/checkout discount (Lokesh 2026-12-27).
 // Example Rs501+, 4km: 2 free + 2 chargeable x Rs10 = Rs20.
 // Config: customerFee { slabs:[{up_to_km,rate_paise_per_km}],
 //   tiers:[{min_order_paise,free_km}], legacy base_*/per_km_paise }.
@@ -159,9 +160,9 @@ function slabFeePaise(slabs, chargeableKm) {
   }
   return Math.round(fee);
 }
-function customerDeliveryFeePaise(cfg, distanceKm, orderValuePaise) {
+function customerDeliveryFeePaise(cfg, distanceKm, cartValuePaise) {
   const km = Number(distanceKm) || 0;
-  const orderPaise = Number(orderValuePaise) || 0;
+  const orderPaise = Number(cartValuePaise) || 0;
   const tiers = Array.isArray(cfg.tiers) ? cfg.tiers : [];
   let freeKm = 0;
   let nextTier = null;
@@ -278,8 +279,9 @@ function computeQuote({ config, distanceKm, subtotalPaise, discountPaise = 0, co
   const net = subtotalPaise - discountPaise;
   // If distance unknown, use base fee from config (never null — DB requires it)
   const baseFee = Number(config.customerFee && (config.customerFee.unknown_distance_paise != null ? config.customerFee.unknown_distance_paise : config.customerFee.base_paise)) || 2000;
-  // Fee model (Lokesh 2026-12-27): free-km tiers, chargeable km slabbed 10/9.
-  // This matches what the checkout nudge advertises — the bill must equal the promise.
+  // Fee model (Lokesh 2026-12-27): free-km tiers use CART value
+  // (subtotal before coupon), never checkout/net value. Coupon still
+  // reduces food total, GST food base and commission via net below.
   // deliveryFeePaiseOverride (e.g. 0 for dine-in / pickup) and
   // platformFeePaiseOverride (e.g. 0 for pickup) charge GST on the fees
   // actually charged, never on a fee that was waived.
@@ -288,7 +290,7 @@ function computeQuote({ config, distanceKm, subtotalPaise, discountPaise = 0, co
       ? deliveryFeePaiseOverride
       : distanceKm == null
         ? baseFee
-        : customerDeliveryFeePaise(config.customerFee, distanceKm, net).fee_paise;
+        : customerDeliveryFeePaise(config.customerFee, distanceKm, subtotalPaise).fee_paise;
   const platformFeePaise = platformFeePaiseOverride != null ? platformFeePaiseOverride : config.platformFeePaise;
   const pct = commissionPct != null ? Number(commissionPct) : config.defaultCommissionPct;
   const commissionPaise = Math.round((net * pct) / 100);
