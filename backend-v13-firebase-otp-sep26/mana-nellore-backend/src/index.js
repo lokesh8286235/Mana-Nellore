@@ -38,6 +38,7 @@ const CORS_ORIGINS = new Set([
   'https://frontend-rider-theta.vercel.app',
   'https://frontend-restaurant-gamma.vercel.app',
   'https://restaurant.floop.co.in',
+  'https://rider.floop.co.in',
   'https://mana-nellore-admin.vercel.app',
   'https://floop.co.in',
   'https://www.floop.co.in',

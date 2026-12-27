@@ -78,6 +78,46 @@ async function upcomingStopsByRider(riderIds) {
   return map;
 }
 
+
+// Lokesh 2026-12-27 assignment rules:
+// - an on-the-way (linked trip) rider gets NO new order until trip finishes
+// - single orders: max 3 active
+// - mid-ride single order only if pickup is AHEAD on route to an upcoming
+//   stop (small detour and closer to that stop than rider), never behind.
+function isAheadPickup(riderLat, riderLng, restLat, restLng, stops) {
+  if ([riderLat,riderLng,restLat,restLng].some(v=>v==null||!Number.isFinite(Number(v)))) return false;
+  for (const st of (stops||[])) {
+    if (st.lat==null||st.lng==null) continue;
+    const riderToStop=haversineKm(+riderLat,+riderLng,+st.lat,+st.lng);
+    const riderToRest=haversineKm(+riderLat,+riderLng,+restLat,+restLng);
+    const restToStop=haversineKm(+restLat,+restLng,+st.lat,+st.lng);
+    const detour=riderToRest+restToStop-riderToStop;
+    if (detour<=ON_THE_WAY_DETOUR_KM && restToStop<riderToStop && riderToRest<=riderToStop+0.05) return true;
+  }
+  return false;
+}
+async function activeAssignmentState(riderId) {
+  const {rows}=await db.query(
+    `SELECT COUNT(DISTINCT COALESCE(trip_id::text,id::text)) AS units,
+            COUNT(*) FILTER (WHERE trip_id IS NOT NULL) AS trip_orders,
+            COUNT(*) FILTER (WHERE trip_id IS NULL) AS single_orders
+     FROM orders WHERE rider_id=$1 AND status NOT IN ('delivered','cancelled')`,[riderId]);
+  const r=rows[0]||{};
+  return {units:Number(r.units||0), tripOrders:Number(r.trip_orders||0), singleOrders:Number(r.single_orders||0)};
+}
+async function riderAssignmentCheck(rider, restLat, restLng, candidateTripId) {
+  const st=await activeAssignmentState(rider.id);
+  if (st.tripOrders>0) return {ok:false, reason:'on-the-way-trip', error:'Finish your on-the-way trip first — no new orders during this trip'};
+  if (st.units>=MAX_ACTIVE) return {ok:false, reason:'max-3', error:'You already have 3 active deliveries — complete one first'};
+  if (st.units>0 && candidateTripId) return {ok:false, reason:'trip-while-riding', error:'Finish your current delivery before taking an on-the-way trip'};
+  if (st.units>0) {
+    const stops=(await upcomingStopsByRider([rider.id])).get(String(rider.id))||[];
+    if (!isAheadPickup(rider.lat,rider.lng,restLat,restLng,stops))
+      return {ok:false, reason:'behind', error:'This order is behind you — only orders ahead on your route are assigned'};
+  }
+  return {ok:true, state:st};
+}
+
 // Rank eligible riders for an order. Returns sorted array of
 // { id, user_id, distKm, effKm, activeN } — best first.
 async function rankRiders(orderId, restLat, restLng, excludeRiderIds) {
@@ -86,20 +126,22 @@ async function rankRiders(orderId, restLat, restLng, excludeRiderIds) {
     `SELECT r.id, r.user_id, r.lat, r.lng,
             (SELECT COUNT(DISTINCT COALESCE(o.trip_id::text, o.id::text))
              FROM orders o
-             WHERE o.rider_id = r.id AND o.status NOT IN ('delivered','cancelled')) AS active_n
+             WHERE o.rider_id = r.id AND o.status NOT IN ('delivered','cancelled')) AS active_n,
+            (SELECT COUNT(*) FROM orders o WHERE o.rider_id=r.id AND o.trip_id IS NOT NULL AND o.status NOT IN ('delivered','cancelled')) AS trip_n
      FROM riders r
      WHERE r.status = 'approved' AND r.online = true
        AND NOT EXISTS (SELECT 1 FROM rider_declines rd WHERE rd.rider_id = r.id AND rd.order_id = $1)
        ${exclude.length ? `AND r.id <> ALL($2::uuid[])` : ''}`,
     exclude.length ? [orderId, exclude] : [orderId]
   );
-  const eligible = rows.filter(r => Number(r.active_n) < MAX_ACTIVE);
+  const eligible = rows.filter(r => Number(r.active_n) < MAX_ACTIVE && Number(r.trip_n||0)===0);
   if (!eligible.length) return [];
 
   const stopsByRider = await upcomingStopsByRider(eligible.filter(r => Number(r.active_n) > 0).map(r => r.id));
   const hasRest = restLat != null && restLng != null;
 
-  const ranked = eligible.map(r => {
+  const eligible2 = eligible.filter(r => Number(r.active_n)===0 || isAheadPickup(r.lat,r.lng,restLat,restLng,stopsByRider.get(String(r.id))||[]));
+  const ranked = eligible2.map(r => {
     const rlat = r.lat == null ? null : Number(r.lat);
     const rlng = r.lng == null ? null : Number(r.lng);
     let distKm = Infinity;
@@ -339,6 +381,6 @@ module.exports = {
   sweepExpiredReadyOrders,
   dispatchPendingOrders,
   clearRiderOffer,
-  rankRiders, // exported for tests (dispatch ranking unit test)
+  rankRiders, riderAssignmentCheck, isAheadPickup, activeAssignmentState,
   OFFER_WINDOW_SEC,
 };

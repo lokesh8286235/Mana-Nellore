@@ -5,7 +5,7 @@ const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { authenticate, requireRole, ah } = require('../middleware/auth');
 const { haversineKm, loadPricingConfig, riderPayoutPaise, tripPayoutPaise } = require('../lib/pricing');
-const { dispatchOrder, sweepExpiredOffers, dispatchPendingOrders, clearRiderOffer } = require('../lib/dispatch');
+const { dispatchOrder, sweepExpiredOffers, dispatchPendingOrders, clearRiderOffer, riderAssignmentCheck } = require('../lib/dispatch');
 const secure = require('../lib/secure');
 // Confidential fields encrypted at rest (see src/lib/secure.js). Decrypted
 // only for the rider's own view / the admin's verification view.
@@ -447,6 +447,13 @@ router.get(
        ORDER BY o.placed_at ASC LIMIT 50`,
       [rider.id]
     );
+    // assignmentCheckAvailable: on-the-way lock / max3 / ahead-only (backend enforced)
+    const filteredRows = [];
+    for (const o of rows) {
+      const chk = await riderAssignmentCheck(rider, o.rest_lat, o.rest_lng, o.trip_id);
+      if (chk.ok) filteredRows.push(o);
+    }
+    rows.length = 0; rows.push(...filteredRows);
     const config = await loadPricingConfig(db);
     // Group rows by trip so a multi-order trip's route is measured once
     // (single orders have no trip_id and form their own group). Live trip
@@ -861,7 +868,7 @@ router.get(
        LEFT JOIN addresses a ON a.id = o.address_id
        JOIN users u ON u.id = o.customer_id
        WHERE o.rider_id = $1 AND o.status NOT IN ('delivered','cancelled')
-       ORDER BY o.placed_at ASC LIMIT 3`,
+       ORDER BY o.placed_at ASC LIMIT 12`,
       [rider.id]
     );
     const now = Date.now();
@@ -1171,15 +1178,13 @@ router.post(
     const rider = await requireActiveRider(req, res);
     if (!rider) return;
     if (!rider.online) return res.status(409).json({ error: 'Go online to accept deliveries' });
-    // Max 3 concurrent active deliveries per rider. Trips count as 1 (not per-order).
-    const active = await db.query(
-      `SELECT COUNT(DISTINCT COALESCE(trip_id::text, id::text)) AS n
-       FROM orders WHERE rider_id = $1 AND status NOT IN ('delivered','cancelled')`,
-      [rider.id]
-    );
-    if (Number(active.rows[0].n) >= 3) {
-      return res.status(409).json({ error: 'You already have 3 active deliveries — complete one first' });
-    }
+    // Lokesh rules: on-the-way lock, single max 3, mid-ride ahead-only.
+    const cand = await db.query(
+      `SELECT o.trip_id, r.lat AS rest_lat, r.lng AS rest_lng FROM orders o JOIN restaurants r ON r.id=o.restaurant_id WHERE o.id=$1`,
+      [req.params.id]);
+    if (!cand.rows.length) return res.status(409).json({ error: 'Delivery no longer available' });
+    const assignChk = await riderAssignmentCheck(rider, cand.rows[0].rest_lat, cand.rows[0].rest_lng, cand.rows[0].trip_id);
+    if (!assignChk.ok) return res.status(409).json({ error: assignChk.error, reason: assignChk.reason });
     // Proximity dispatch: only the designated offeree (or anyone, if the
     // order is unassigned / the offer expired) may accept.
     const offerOk = await db.query(
