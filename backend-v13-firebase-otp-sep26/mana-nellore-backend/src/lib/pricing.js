@@ -26,8 +26,7 @@ async function loadPricingConfig(db) {
     deliveryTiers:
       (m.delivery_tiers && m.delivery_tiers.tiers) || [
         { up_to_km: 3, rate_paise_per_km: 1000 },
-        { up_to_km: 8, rate_paise_per_km: 900 },
-        { up_to_km: null, rate_paise_per_km: 800 }
+        { up_to_km: null, rate_paise_per_km: 900 }
       ],
     riderPayout: m.rider_payout_tiers || {
       slab1_up_to_km: 5,
@@ -45,15 +44,22 @@ async function loadPricingConfig(db) {
       per_km_paise: 800,          // Rs 8/km beyond base
       per_intermediate_stop_paise: 999  // Rs 9.99 per intermediate restaurant (user 2026-12-04)
     },
-    // Customer delivery fee with free-km tiers (user 2026-10-15, FINAL)
+    // Customer delivery fee (Lokesh 2026-12-27): chargeable km slabbed
+    // first 3 @ Rs10/km, then Rs9/km; free-km tiers 501/2, 801/3, 1201/5.
+    // Free km come off first, remaining km charge like the first km.
     customerFee: m.customer_fee || {
-      base_paise: 2000,  // Rs 20 for first 2km (below Rs 501)
-      base_km: 2,
-      per_km_paise: 800,  // Rs 8/km
+      slabs: [
+        { up_to_km: 3, rate_paise_per_km: 1000 },
+        { up_to_km: null, rate_paise_per_km: 900 }
+      ],
+      base_paise: 3000,
+      base_km: 3,
+      per_km_paise: 900,
+      unknown_distance_paise: 2000,
       tiers: [
-        { min_order_paise: 50100, free_km: 3 },   // Rs 501+: 3km free
-        { min_order_paise: 90100, free_km: 5 },   // Rs 901+: 5km free
-        { min_order_paise: 130100, free_km: 8 }   // Rs 1301+: 8km free
+        { min_order_paise: 50100, free_km: 2 },
+        { min_order_paise: 80100, free_km: 3 },
+        { min_order_paise: 120100, free_km: 5 }
       ]
     },
     platformFeePaise: Number(m.platform_fee_paise != null ? m.platform_fee_paise : 700),
@@ -102,9 +108,9 @@ async function loadPricingConfig(db) {
   };
 }
 
-// Marginal tiers: 0-3 km @ Rs 10/km, 3-8 km @ Rs 9/km, 8+ km @ Rs 8/km.
+// Marginal tiers: 0-3 km @ Rs 10/km, beyond @ Rs 9/km.
 // Legacy list fee only (on-the-way normal-fee reference). The customer delivery
-// fee is customerDeliveryFeePaise (Rs 20 base + Rs 8/km + free-km tiers).
+// fee is customerDeliveryFeePaise (same slabs on chargeable km + free-km tiers).
 function deliveryFeePaise(tiers, distanceKm) {
   let fee = 0;
   let prev = 0;
@@ -135,45 +141,48 @@ function riderPayoutPaise(cfg, distanceKm) {
   );
 }
 
-// Customer delivery fee with free-km tiers (user 2026-10-15, FINAL).
-// Below Rs 501: Rs 20 base (first 2km) + Rs 8/km beyond
-// Rs 501+: first 3km free, Rs 8/km after (no base fee)
-// Rs 901+: first 5km free, Rs 8/km after
-// Rs 1301+: first 8km free, Rs 8/km after
-// Config: customerFee { base_paise, base_km, per_km_paise, tiers: [{min_order_paise, free_km}] }
-// Returns { fee_paise, free_km, next_tier } where next_tier helps the upsell nudge.
+// Customer delivery fee (Lokesh 2026-12-27).
+// Chargeable km = max(0, distance - free_km). Chargeable km are slabbed
+// like the first km: first 3 chargeable km @ Rs10/km, remaining @ Rs9/km.
+// Rs501+: 2km free; Rs801+: 3km free; Rs1201+: 5km free.
+// Example Rs501+, 4km: 2 free + 2 chargeable x Rs10 = Rs20.
+// Config: customerFee { slabs:[{up_to_km,rate_paise_per_km}],
+//   tiers:[{min_order_paise,free_km}], legacy base_*/per_km_paise }.
+// Legacy config without slabs keeps the old base+per-km behaviour.
+function slabFeePaise(slabs, chargeableKm) {
+  let fee = 0, prev = 0;
+  for (const t of slabs) {
+    const upTo = t.up_to_km == null ? Infinity : Number(t.up_to_km);
+    fee += Math.max(0, Math.min(chargeableKm, upTo) - prev) * Number(t.rate_paise_per_km);
+    prev = upTo;
+    if (chargeableKm <= upTo) break;
+  }
+  return Math.round(fee);
+}
 function customerDeliveryFeePaise(cfg, distanceKm, orderValuePaise) {
   const km = Number(distanceKm) || 0;
   const orderPaise = Number(orderValuePaise) || 0;
-  const basePaise = Number(cfg.base_paise);
-  const baseKm = Number(cfg.base_km);
-  const perKmPaise = Number(cfg.per_km_paise);
   const tiers = Array.isArray(cfg.tiers) ? cfg.tiers : [];
-
-  // Find the highest tier the order qualifies for
   let freeKm = 0;
   let nextTier = null;
   const sorted = tiers.slice().sort((a, b) => Number(a.min_order_paise) - Number(b.min_order_paise));
   for (const t of sorted) {
-    if (orderPaise >= Number(t.min_order_paise)) {
-      freeKm = Number(t.free_km);
-    } else if (!nextTier) {
-      nextTier = t;
-    }
+    if (orderPaise >= Number(t.min_order_paise)) freeKm = Number(t.free_km);
+    else if (!nextTier) nextTier = t;
   }
-
+  const chargeableKm = Math.max(0, km - freeKm);
   let fee;
-  if (freeKm > 0) {
-    // Tier qualified: free km, then per-km rate (no base fee)
-    fee = Math.round(Math.max(0, km - freeKm) * perKmPaise);
+  if (Array.isArray(cfg.slabs) && cfg.slabs.length) {
+    fee = slabFeePaise(cfg.slabs, chargeableKm);
+  } else if (freeKm > 0) {
+    fee = Math.round(chargeableKm * Number(cfg.per_km_paise));
   } else {
-    // Below first tier: base fee covers first base_km, then per-km
-    fee = basePaise + Math.round(Math.max(0, km - baseKm) * perKmPaise);
+    fee = Number(cfg.base_paise) + Math.round(Math.max(0, km - Number(cfg.base_km)) * Number(cfg.per_km_paise));
   }
-
   return {
     fee_paise: fee,
     free_km: freeKm,
+    chargeable_km: Math.round(chargeableKm * 100) / 100,
     next_tier: nextTier ? {
       min_order_paise: Number(nextTier.min_order_paise),
       free_km: Number(nextTier.free_km),
@@ -268,8 +277,8 @@ function commissionTierFor(salesPaise, tiers) {
 function computeQuote({ config, distanceKm, subtotalPaise, discountPaise = 0, commissionPct, deliveryFeePaiseOverride, platformFeePaiseOverride }) {
   const net = subtotalPaise - discountPaise;
   // If distance unknown, use base fee from config (never null — DB requires it)
-  const baseFee = Number(config.customerFee && config.customerFee.base_paise) || 2000;
-  // FINAL fee model (user 2026-10-15): free-km tiers by order value, Rs 8/km beyond.
+  const baseFee = Number(config.customerFee && (config.customerFee.unknown_distance_paise != null ? config.customerFee.unknown_distance_paise : config.customerFee.base_paise)) || 2000;
+  // Fee model (Lokesh 2026-12-27): free-km tiers, chargeable km slabbed 10/9.
   // This matches what the checkout nudge advertises — the bill must equal the promise.
   // deliveryFeePaiseOverride (e.g. 0 for dine-in / pickup) and
   // platformFeePaiseOverride (e.g. 0 for pickup) charge GST on the fees

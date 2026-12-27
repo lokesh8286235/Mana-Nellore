@@ -508,23 +508,26 @@ function defaultPricingRows() {
     delivery_tiers: {
       tiers: [
         { up_to_km: 3, rate_paise_per_km: 1000 }, // 0-3 km: Rs 10/km
-        { up_to_km: 8, rate_paise_per_km: 900 },  // 3-8 km: Rs 9/km
-        { up_to_km: null, rate_paise_per_km: 800 } // 8+ km: Rs 8/km
+        { up_to_km: null, rate_paise_per_km: 900 } // beyond: Rs 9/km
       ]
     },
     tax_rates: { food_pct: 5, delivery_pct: 18, platform_pct: 18 },
     otw_flat_fee_paise: 500,
-    // Customer delivery fee tiers (user 2026-10-15, FINAL) — same values as
-    // the loadPricingConfig() and GET /api/config fallbacks (50100/90100/
-    // 130100). Seeded here so a fresh DB carries them as real config rows.
+    // Customer delivery fee (Lokesh 2026-12-27) — same values as the
+    // loadPricingConfig() and GET /api/config fallbacks.
     customer_fee: {
-      base_paise: 2000,
-      base_km: 2,
-      per_km_paise: 800,
+      slabs: [
+        { up_to_km: 3, rate_paise_per_km: 1000 },
+        { up_to_km: null, rate_paise_per_km: 900 }
+      ],
+      base_paise: 3000,
+      base_km: 3,
+      per_km_paise: 900,
+      unknown_distance_paise: 2000,
       tiers: [
-        { min_order_paise: 50100, free_km: 3 },
-        { min_order_paise: 90100, free_km: 5 },
-        { min_order_paise: 130100, free_km: 8 }
+        { min_order_paise: 50100, free_km: 2 },
+        { min_order_paise: 80100, free_km: 3 },
+        { min_order_paise: 120100, free_km: 5 }
       ]
     },
     tip_min_paise: 1000,
@@ -591,6 +594,26 @@ async function seed() {
     await pool.query(
       'INSERT INTO pricing_config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING',
       [key, JSON.stringify(value)]
+    );
+  }
+
+  // One-time customer delivery-charge update (Lokesh 2026-12-27): first 3
+  // chargeable km Rs10/km, then Rs9/km; free tiers 501/2km, 801/3km,
+  // 1201/5km. Marker-guarded so later admin pricing edits are preserved.
+  const cfMarker = await pool.query("SELECT 1 FROM pricing_config WHERE key = 'customer_fee_20261227_applied'");
+  if (!cfMarker.rows.length) {
+    await pool.query(
+      `INSERT INTO pricing_config (key, value) VALUES ('customer_fee', $1::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [JSON.stringify(defaultPricingRows().customer_fee)]
+    );
+    await pool.query(
+      `INSERT INTO pricing_config (key, value) VALUES ('delivery_tiers', $1::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [JSON.stringify(defaultPricingRows().delivery_tiers)]
+    );
+    await pool.query(
+      "INSERT INTO pricing_config (key, value) VALUES ('customer_fee_20261227_applied', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
     );
   }
 

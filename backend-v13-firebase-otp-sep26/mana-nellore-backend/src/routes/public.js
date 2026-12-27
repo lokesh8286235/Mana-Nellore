@@ -188,15 +188,20 @@ router.get(
       "SELECT key, value FROM pricing_config WHERE key IN ('call_to_order_phone', 'support_phone', 'customer_fee', 'budget_threshold_paise', 'referral_reward_paise', 'tip_min_paise', 'tip_max_paise', 'prep_lead_minutes', 'travel_minutes_per_km', 'eta_assignment_minutes', 'eta_buffer_minutes', 'tax_rates', 'otw_flat_fee_paise', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'platform_fee_paise')"
     );
     const m = Object.fromEntries(rows.map((r) => [r.key, r.value]));
-    // Customer delivery fee tiers (user 2026-10-15): backend-configurable, nothing hardcoded in apps
+    // Customer delivery fee (Lokesh 2026-12-27): backend-configurable, nothing hardcoded in apps
     const customerFee = m.customer_fee || {
-      base_paise: 2000,
-      base_km: 2,
-      per_km_paise: 800,
+      slabs: [
+        { up_to_km: 3, rate_paise_per_km: 1000 },
+        { up_to_km: null, rate_paise_per_km: 900 }
+      ],
+      base_paise: 3000,
+      base_km: 3,
+      per_km_paise: 900,
+      unknown_distance_paise: 2000,
       tiers: [
-        { min_order_paise: 50100, free_km: 3 },
-        { min_order_paise: 90100, free_km: 5 },
-        { min_order_paise: 130100, free_km: 8 }
+        { min_order_paise: 50100, free_km: 2 },
+        { min_order_paise: 80100, free_km: 3 },
+        { min_order_paise: 120100, free_km: 5 }
       ]
     };
     // Budget section threshold (user 2026-10-19): backend-driven, nothing hardcoded in apps

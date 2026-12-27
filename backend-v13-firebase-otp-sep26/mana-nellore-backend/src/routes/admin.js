@@ -1121,11 +1121,21 @@ function validatePricingValue(key, value) {
       if (value.base_paise !== undefined && !intIn(value.base_paise, 0, 10000)) return 'customer_fee.base_paise must be an integer 0-10000';
       if (value.free_km !== undefined && !numIn(value.free_km, 0, 50)) return 'customer_fee.free_km must be 0-50';
       if (value.per_km_paise !== undefined && !intIn(value.per_km_paise, 0, 10000)) return 'customer_fee.per_km_paise must be an integer 0-10000';
+      if (value.unknown_distance_paise !== undefined && !intIn(value.unknown_distance_paise, 0, 10000)) return 'customer_fee.unknown_distance_paise must be an integer 0-10000';
+      if (value.slabs !== undefined) {
+        if (!Array.isArray(value.slabs) || !value.slabs.length) return 'customer_fee.slabs must be a non-empty array';
+        for (const t of value.slabs) {
+          if (!t || typeof t !== 'object') return 'customer_fee.slabs entries must be objects';
+          if (t.up_to_km !== null && t.up_to_km !== undefined && !numIn(t.up_to_km, 0, 1000)) return 'customer_fee.slabs.up_to_km must be 0-1000 or null';
+          if (!intIn(t.rate_paise_per_km, 0, 10000)) return 'customer_fee.slabs.rate_paise_per_km must be an integer 0-10000';
+        }
+      }
       if (value.tiers !== undefined) {
         if (!Array.isArray(value.tiers)) return 'customer_fee.tiers must be an array';
         for (const t of value.tiers) {
           if (!t || typeof t !== 'object') return 'customer_fee.tiers entries must be objects';
           if (t.min_paise !== undefined && !intIn(t.min_paise, 0, 10000000)) return 'customer_fee.tiers.min_paise must be an integer >= 0';
+          if (t.min_order_paise !== undefined && !intIn(t.min_order_paise, 0, 10000000)) return 'customer_fee.tiers.min_order_paise must be an integer >= 0';
           if (t.free_km !== undefined && !numIn(t.free_km, 0, 50)) return 'customer_fee.tiers.free_km must be 0-50';
         }
       }
