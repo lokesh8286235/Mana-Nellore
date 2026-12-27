@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const secure = require('../lib/secure');
 const bank = require('../lib/bank');
 const { setMoments } = require('../lib/moments-cache');
+const { riderAssignmentCheck } = require('../lib/dispatch');
 // Confidential fields encrypted at rest (see src/lib/secure.js). Decrypted
 // only for the admin's verification view of pending records.
 const RESTAURANT_SECRET_FIELDS = ['aadhar', 'bank_account', 'ifsc', 'upi_id'];
@@ -1002,7 +1003,13 @@ router.post(
     if (!order) return res.status(404).json({ error: 'Order not found' });
     const rRes = await db.query("SELECT * FROM riders WHERE id = $1 AND status = 'approved'", [rider_id]);
     if (!rRes.rows[0]) return res.status(400).json({ error: 'Rider not available' });
-    await db.query('UPDATE orders SET rider_id = $1 WHERE id = $2', [rider_id, order.id]);
+    if (order.status !== 'ready' || order.rider_id || order.order_type !== 'delivery')
+      return res.status(409).json({ error: 'Order is not available for assignment' });
+    const rest = await db.query('SELECT lat,lng FROM restaurants WHERE id=$1',[order.restaurant_id]);
+    const chk = await riderAssignmentCheck(rRes.rows[0], rest.rows[0]?.lat, rest.rows[0]?.lng, order.trip_id);
+    if (!chk.ok) return res.status(409).json({ error: chk.error, reason: chk.reason });
+    if (order.trip_id) await db.query("UPDATE orders SET rider_id=$1, offered_to_rider_id=NULL, offer_expires_at=NULL WHERE trip_id=$2 AND status='ready' AND rider_id IS NULL",[rider_id,order.trip_id]);
+    else await db.query('UPDATE orders SET rider_id = $1, offered_to_rider_id=NULL, offer_expires_at=NULL WHERE id = $2', [rider_id, order.id]);
     const timeline = order.timeline || [];
     timeline.push({ status: 'rider_assigned', at: new Date().toISOString(), by: 'admin' });
     await db.query('UPDATE orders SET timeline = $1::jsonb WHERE id = $2', [

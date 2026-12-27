@@ -507,7 +507,7 @@ router.get(
         is_primary: !!o.is_primary,
         trip_distance_km: o.trip_distance_km != null ? Number(o.trip_distance_km) : null,
         trip_intermediate_stops: o.trip_intermediate_stops != null ? Number(o.trip_intermediate_stops) : 0,
-        trip_payout_breakdown: o.trip_payout_breakdown || null
+        trip_payout_breakdown: o.trip_payout_breakdown || (livePayoutById.has(o.id) ? livePayoutById.get(o.id).breakdown : null)
       };
     });
     // User 2026-10-19: 1.5 km filter REMOVED — riders see all available offers.
