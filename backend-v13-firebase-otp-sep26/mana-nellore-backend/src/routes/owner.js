@@ -841,37 +841,34 @@ router.get(
     const id = await requireRestaurant(req, res);
     if (!id) return;
     const { rows } = await db.query(
-      'SELECT * FROM settlements WHERE restaurant_id = $1 ORDER BY period_start DESC', [id]
+      `SELECT id, period_start, period_end, net_paise, status, paid_at, created_at
+       FROM settlements WHERE restaurant_id = $1 ORDER BY period_start DESC`, [id]
     );
     res.json({ settlements: rows });
   })
 );
 
 
-// GET /api/owner/commissions?days=30
-// Lokesh 2026-12-27: Restaurant Commissions tab. Own restaurant only.
-// Daily delivered net food sales (subtotal - discount; delivery/platform/
-// GST/tip excluded, refunded/void excluded), one flat poster tier per IST
-// day from pricing_config commission_tiers, payable = sales - commission.
-// Every day in range returned incl. real 0 days. Settlements (payouts
-// given) ride along with paid/pending totals so the tab shows both sides.
+// GET /api/owner/sales?days=30
+// Lokesh 2026-12-27 correction: Restaurant Sales tab shows total sales
+// per day (real time) and settlements/payouts given only. How much Floop
+// takes is never sent to the restaurant app (it varies per restaurant);
+// that stays in Admin. Own restaurant only. Daily delivered net food
+// sales (subtotal - discount; delivery/platform/GST/tip excluded,
+// refunded/void excluded). Every day in range incl. real 0 days.
 router.get(
-  '/commissions',
+  '/sales',
   ah(async (req, res) => {
     const id = await requireRestaurant(req, res);
     if (!id) return;
     const days = Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 30));
-    const { loadPricingConfig, commissionTierFor } = require('../lib/pricing');
-    const config = await loadPricingConfig(db);
-    const tiers = config.commissionTiers;
     const { rows: todayRows } = await db.query(
       "SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date::text AS d, now() AS at");
     const end = todayRows[0].d;
     const { rows: agg } = await db.query(
       `SELECT (placed_at AT TIME ZONE 'Asia/Kolkata')::date::text AS day,
               COUNT(*)::int AS orders,
-              COALESCE(SUM(GREATEST(subtotal_paise - discount_paise, 0)),0)::bigint AS sales_paise,
-              COALESCE(SUM(tax_paise),0)::bigint AS tax_paise
+              COALESCE(SUM(GREATEST(subtotal_paise - discount_paise, 0)),0)::bigint AS sales_paise
        FROM orders
        WHERE restaurant_id = $1 AND status = 'delivered'
          AND payment_status NOT IN ('refunded','void','refund_pending')
@@ -887,37 +884,26 @@ router.get(
       const d = new Date(end + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - i);
       const day = d.toISOString().slice(0, 10);
       const a = byDay[day];
-      const sales = a ? Number(a.sales_paise) : 0;
-      const tier = commissionTierFor(sales, tiers);
-      const pct = tier ? Number(tier.pct) : null;
-      const commission = pct == null ? null : Math.round((sales * pct) / 100);
       dayRows.push({
         date: day, is_today: i === 0,
         orders: a ? a.orders : 0,
-        sales_paise: sales,
-        commission_pct: pct,
-        commission_paise: commission,
-        payable_paise: commission == null ? null : sales - commission,
-        tax_paise: a ? Number(a.tax_paise) : 0
+        sales_paise: a ? Number(a.sales_paise) : 0
       });
     }
     const sum = (k) => dayRows.reduce((t, d) => t + (d[k] || 0), 0);
     const { rows: settlements } = await db.query(
-      'SELECT * FROM settlements WHERE restaurant_id = $1 ORDER BY period_start DESC, created_at DESC', [id]);
+      `SELECT id, period_start, period_end, net_paise, status, paid_at, created_at
+       FROM settlements WHERE restaurant_id = $1
+       ORDER BY period_start DESC, created_at DESC`, [id]);
     const paidTotal = settlements.filter((x) => x.status === 'paid')
       .reduce((t, x) => t + (Number(x.net_paise) || 0), 0);
     const pendingTotal = settlements.filter((x) => x.status !== 'paid')
       .reduce((t, x) => t + (Number(x.net_paise) || 0), 0);
     res.json({
       restaurant_id: id, end_date: end, days, updated_at: todayRows[0].at,
-      commission_tiers: tiers,
       base: 'net_food_sales_excl_delivery_platform_gst_tip',
       today: dayRows[0], day_rows: dayRows,
-      totals: {
-        orders: sum('orders'), sales_paise: sum('sales_paise'),
-        commission_paise: tiers ? sum('commission_paise') : null,
-        payable_paise: tiers ? sum('payable_paise') : null
-      },
+      totals: { orders: sum('orders'), sales_paise: sum('sales_paise') },
       settlements,
       settlements_paid_paise: paidTotal,
       settlements_pending_paise: pendingTotal
