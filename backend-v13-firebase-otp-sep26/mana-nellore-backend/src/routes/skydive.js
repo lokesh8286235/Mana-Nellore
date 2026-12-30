@@ -55,7 +55,7 @@ How to act:
  let r,data,used=models[0];
  for(const m of models){
    used=m;
-   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0.2,reasoning_effort:'low'})});
+   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0.2})});
    data=await r.json().catch(()=>({}));
    if(r.ok)break;
    if(!/not found|no access|does not exist/i.test(String(data?.error?.message||'')))break;
