@@ -1,5 +1,6 @@
 // FLOOPI planner: voice -> Muse Ember model -> structured actions.
-// Key lives only in Railway env MODEL_API_KEY. No payment tool exists.
+// Key lives only in Railway env MODEL_API_KEY (FLOOPI also accepted). No payment tool exists.
+const KEY=()=>process.env.MODEL_API_KEY||process.env.FLOOPI||process.env.FLOOPI_API_KEY||'';
 // Speed: primary model first; ONLY on access/5xx failure fall through to the
 // next model so a flaky model-access flap never leaves the task undone.
 const express = require('express');
@@ -19,7 +20,7 @@ function postModel(key,body){
   req.on('error',reject);req.end(payload);
  });
 }
-function warm(){const key=process.env.MODEL_API_KEY;if(!key)return;
+function warm(){const key=KEY();if(!key)return;
  const req=https.request({hostname:'api.meta.ai',path:'/v1/models',method:'GET',agent,headers:{Authorization:'Bearer '+key}},res=>{res.resume()});
  req.setTimeout(5000,()=>req.destroy());req.on('error',()=>{});req.end();}
 warm();setInterval(warm,240000).unref?.();
@@ -38,9 +39,9 @@ const TOOLS=[
  T('update_profile_name','Change name',{name:S},['name']),
  T('ask_confirmation','Confirm place/cancel/logout',{action:{type:'string',enum:['place_order','cancel_order','logout']}},['action']),
 ];
-router.get('/status',(req,res)=>res.json({configured:!!process.env.MODEL_API_KEY,model:MODEL()}));
+router.get('/status',(req,res)=>res.json({configured:!!KEY(),model:MODEL()}));
 router.post('/plan',optionalAuth,ah(async(req,res)=>{const t0=Date.now();
- const key=process.env.MODEL_API_KEY;
+ const key=KEY();
  if(!key)return res.status(503).json({error:'Floopi is not configured yet'});
  const text=String(req.body?.text||'').trim().slice(0,500);
  if(!text)return res.status(400).json({error:'Say something first'});
