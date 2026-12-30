@@ -3,7 +3,7 @@
 const express = require('express');
 const { optionalAuth, ah } = require('../middleware/auth');
 const router = express.Router();
-const MODEL = () => process.env.MODEL_ID || 'muse-spark-1.3';
+const MODEL = () => process.env.MODEL_ID || 'muse-ember-1.1';
 const TOOLS = [
  ['search_dishes','Search real dishes and show results. Use for find/show/want/craving sentences, with every constraint: max price, veg only, cheapest sort, excluded food.',{query:{type:'string',description:'dish or food words only, e.g. chicken biryani'},max_price_rupees:{type:'number'},veg_only:{type:'boolean'},sort:{type:'string',enum:['cheapest','rating']},exclude:{type:'string',description:'food the user said NOT to show'}},['query']],
  ['open_restaurant','Open a restaurant by name or id, or the first/cheapest from last_options.',{restaurant_id:{type:'string'},name:{type:'string'}},[]],
@@ -52,7 +52,7 @@ How to act:
  let r,data,used=models[0];
  for(const m of models){
    used=m;
-   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',parallel_tool_calls:true,temperature:0,max_tokens:700})});
+   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0.2})});
    data=await r.json().catch(()=>({}));
    if(r.ok)break;
    if(!/not found|no access|does not exist/i.test(String(data?.error?.message||'')))break;
