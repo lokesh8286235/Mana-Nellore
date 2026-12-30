@@ -1,6 +1,7 @@
 // FLOOPI planner: voice -> Muse Ember model -> structured actions.
 // Key lives only in Railway env MODEL_API_KEY. No payment tool exists.
-// Speed: ONE model attempt, slim prompt/tools, keep-alive TLS, warm connection.
+// Speed: primary model first; ONLY on access/5xx failure fall through to the
+// next model so a flaky model-access flap never leaves the task undone.
 const express = require('express');
 const https = require('https');
 const { optionalAuth, ah } = require('../middleware/auth');
@@ -52,20 +53,32 @@ router.post('/plan',optionalAuth,ah(async(req,res)=>{const t0=Date.now();
  const sys=`You are Floopi operating the FLOOP food app live, English only. Understand full natural sentences, act with tools, never keyword-match. State: ${JSON.stringify(slim).slice(0,1600)}
 Emit EVERY tool the sentence needs in order in one response (open+add, remove+show cart). Add sentences always add_to_cart, never search alone; remove always remove_from_cart/set_quantity. Add two=one add qty2. Correction make-it-three=set_quantity qty3 not add. First/cheapest/that/it use last_options/cart, pass dish_id when known. Think like a human using the search screen: every constraint becomes a VISIBLE search filter. under/below/within/less than/upto 1000=max_price_rupees1000 (never put price words in query), veg only=veg_only, non-veg only=veg_only false omit, not/no/without biryani=exclude, cheapest/lowest price=sort cheapest, top rated/best rated=sort rating, named restaurant=restaurant_name. Follow-ups change ONLY what they name and keep the rest from state.search: 'make it under 300'/'only under 300'/'cheaper' keep query+diet, set new max_price; 'only veg' keep query+price, veg_only true; 'remove the price filter'/'show all prices' keep query, max_price_rupees 0; 'clear filters' keep query, max_price_rupees 0, no veg/exclude. A new dish name resets filters unless sentence repeats them. Generic/ambiguous: ask which, list last_options, never guess/add. Greeting/question: friendly caption, no tool. Payments/card/UPI/OTP/refunds: refuse, no tool. Place/cancel/logout: ask_confirmation only. Numbers: quantity vs price vs people vs time by role; remove never adds. Negation exact. Family order without people count: ask people first; quote adds nothing. Caption one short sentence.
 Examples: Find biryani->search_dishes{query:biryani}; Open Asli and add two chicken biryanis->open_restaurant+add_to_cart{qty:2}; Remove one->remove_from_cart{qty:1}; No make it three->set_quantity{qty:3}; Search for biryani under 1,000->search_dishes{query:biryani,max_price_rupees:1000}; biryani below five hundred rupees->search_dishes{query:biryani,max_price_rupees:500}; veg biryani under 300 cheapest first->search_dishes{query:biryani,veg_only:true,max_price_rupees:300,sort:cheapest}; top rated dosa under 200->search_dishes{query:dosa,max_price_rupees:200,sort:rating}; [state.search q=biryani max=1000] make it under 300->search_dishes{query:biryani,max_price_rupees:300}; [state.search q=biryani max=300] only veg->search_dishes{query:biryani,max_price_rupees:300,veg_only:true}; [state.search q=biryani max=300] remove price filter->search_dishes{query:biryani,max_price_rupees:0}; Veg under 200 not biryani->search_dishes{query:food,veg_only:true,max_price_rupees:200,exclude:biryani}; Cheapest chicken biryani->search_dishes{query:chicken biryani,sort:cheapest}; Show cart->navigate{to:cart}; Pickup->set_fulfilment{pickup}; Track->navigate{to:track}; craving spicy->search_dishes{query:spicy}; remove one with cart item->remove_from_cart{qty:1} always emit tool; [state.search q=biryani] apply filters of under thousand->search_dishes{query:biryani,max_price_rupees:1000}; [state.search q=biryani max=1000,last_options first dish_id X] add it to cart->add_to_cart{dish_id:X,qty:1}; add the cart/add it->add_to_cart first last_option qty1; NEVER say done/adding/searching without emitting the tool; Pay by UPI->refuse no tool; Hi->greeting no tool.`;
- let r;
+ let r=null,usedModel=MODEL(),lastErr='';
  const payload={model:MODEL(),messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_tokens:160,parallel_tool_calls:true};
- try{r=await postModel(key,payload);}catch(e){try{r=await postModel(key,payload)}catch(e2){return res.status(502).json({error:'Floopi brain unavailable',latency_ms:Date.now()-t0})}}
+ const MODELS=[...new Set([MODEL(),'muse-ember-1.1','muse-spark-1.3','muse-ember-1.0'])];
+ for(const m of MODELS){
+  for(let attempt=0;attempt<2;attempt++){
+   try{const rr=await postModel(key,{...payload,model:m});
+    if(rr.ok){r=rr;usedModel=m;break}
+    lastErr=(rr.data&&rr.data.error&&rr.data.error.message)||String(rr.status);
+    // access flap: one short retry on primary, then next model immediately
+    if(attempt===0&&m===MODELS[0]){await new Promise(z=>setTimeout(z,450));continue}
+    break;
+   }catch(e){lastErr=String(e&&e.message||e);if(attempt===0){await new Promise(z=>setTimeout(z,350));continue}break}
+  }
+  if(r)break;
+ }
+ if(!r)return res.status(502).json({error:'Floopi brain unavailable',detail:lastErr,latency_ms:Date.now()-t0});
  const data=r.data||{};
- if(!r.ok)return res.status(502).json({error:'Floopi brain unavailable',detail:data?.error?.message||r.status,latency_ms:Date.now()-t0});
  let msg=data.choices?.[0]?.message||{};
  const parse=m=>(m.tool_calls||[]).map(tc=>{let args={};try{args=JSON.parse(tc.function.arguments||'{}')}catch(e){}return{tool:tc.function.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
  let actions=parse(msg);
  if(!actions.length&&/(adding|removing|opening|searching|updating|switching|applying|filter|added|done|got it)/i.test(String(msg.content||''))&&!/(cannot|can't|refuse|payment|upi|otp|card)/i.test(String(msg.content||''))){
-  try{const r2=await postModel(key,{model:MODEL(),messages:[{role:'system',content:sys+' Emit the tool call now.'},{role:'user',content:text}],tools:TOOLS,tool_choice:'required',temperature:0,reasoning_effort:'minimal',max_tokens:160});
+  try{const r2=await postModel(key,{model:usedModel,messages:[{role:'system',content:sys+' Emit the tool call now.'},{role:'user',content:text}],tools:TOOLS,tool_choice:'required',temperature:0,reasoning_effort:'minimal',max_tokens:160});
   if(r2.ok){const m2=r2.data.choices?.[0]?.message||{};const a2=parse(m2);if(a2.length){msg=m2;actions=a2}}}catch(e){}
  }
  const NAV={cart:'show_cart',last_order:'show_last_order',track:'track_order',profile:'show_profile',back:'go_back'};
  actions=actions.map(a=>a.tool==='navigate'?{tool:NAV[a.args.to]||'show_cart',args:{}}:a);
- res.json({caption:msg.content||'',actions,model:MODEL(),usage:data.usage||null,latency_ms:Date.now()-t0});
+ res.json({caption:msg.content||'',actions,model:usedModel,usage:data.usage||null,latency_ms:Date.now()-t0});
 }));
 module.exports=router;
