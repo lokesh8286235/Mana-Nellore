@@ -25,18 +25,16 @@ warm();setInterval(warm,240000).unref?.();
 const T=(name,description,properties,required)=>({type:'function',function:{name,description,parameters:{type:'object',properties,required:required||[]}}});
 const S={type:'string'},N={type:'number'},I={type:'integer'},B={type:'boolean'};
 const TOOLS=[
- T('search_dishes','Find/show dishes with all constraints',{query:S,max_price_rupees:N,veg_only:B,sort:{type:'string',enum:['cheapest','rating']},exclude:S},['query']),
- T('open_restaurant','Open restaurant by name/id or first from last_options',{restaurant_id:S,name:S}),
- T('open_item','Open one dish',{dish_id:S,name:S}),
- T('add_to_cart','Add qty more in ONE action; add two=qty2',{dish_id:S,name:S,restaurant_name:S,qty:I},['qty']),
- T('set_quantity','Set exact cart qty; corrections make-it-three=qty3; 0 removes',{dish_id:S,name:S,qty:I},['qty']),
- T('remove_from_cart','Remove qty, or all if qty omitted',{dish_id:S,name:S,qty:I}),
- T('show_cart','Open live cart',{}),
- T('set_fulfilment','Delivery or pickup',{mode:{type:'string',enum:['delivery','pickup']}},['mode']),
- T('show_last_order','Last order',{}),T('track_order','Live tracking',{}),
- T('show_profile','Open profile',{}),T('go_back','Go back',{}),
- T('update_profile_name','Change customer name',{name:S},['name']),
- T('ask_confirmation','Confirm before place/cancel/logout',{action:{type:'string',enum:['place_order','cancel_order','logout']}},['action']),
+ T('search_dishes','Find/show dishes, all constraints',{query:S,max_price_rupees:N,veg_only:B,sort:{type:'string',enum:['cheapest','rating']},exclude:S},['query']),
+ T('open_restaurant','Open restaurant name/id/first',{restaurant_id:S,name:S}),
+ T('open_item','Open dish',{dish_id:S,name:S}),
+ T('add_to_cart','Add qty in ONE action; add two=qty2',{dish_id:S,name:S,restaurant_name:S,qty:I},['qty']),
+ T('set_quantity','Exact cart qty; make-it-three=qty3; 0 removes',{dish_id:S,name:S,qty:I},['qty']),
+ T('remove_from_cart','Remove qty or all',{dish_id:S,name:S,qty:I}),
+ T('navigate','Open screen',{to:{type:'string',enum:['cart','last_order','track','profile','back']}},['to']),
+ T('set_fulfilment','Delivery/pickup',{mode:{type:'string',enum:['delivery','pickup']}},['mode']),
+ T('update_profile_name','Change name',{name:S},['name']),
+ T('ask_confirmation','Confirm place/cancel/logout',{action:{type:'string',enum:['place_order','cancel_order','logout']}},['action']),
 ];
 router.get('/status',(req,res)=>res.json({configured:!!process.env.MODEL_API_KEY,model:MODEL()}));
 router.post('/plan',optionalAuth,ah(async(req,res)=>{const t0=Date.now();
@@ -53,14 +51,21 @@ router.post('/plan',optionalAuth,ah(async(req,res)=>{const t0=Date.now();
   last_options:(Array.isArray(state.last_options)?state.last_options:[]).slice(0,6).map(o=>({dish_id:o.dish_id,name:o.name,restaurant_id:o.restaurant_id,restaurant_name:o.restaurant_name,price_rupees:o.price_rupees,veg:o.veg}))};
  const sys=`You are Floopi operating the FLOOP food app live, English only. Understand full natural sentences, act with tools, never keyword-match. State: ${JSON.stringify(slim).slice(0,1600)}
 Emit EVERY tool the sentence needs in order in one response (open+add, remove+show cart). Add sentences always add_to_cart, never search alone; remove always remove_from_cart/set_quantity. Add two=one add qty2. Correction make-it-three=set_quantity qty3 not add. First/cheapest/that/it use last_options/cart, pass dish_id when known. Constraints survive: under 300=max_price_rupees300, veg=veg_only, not biryani=exclude, cheapest=sort cheapest, named restaurant=restaurant_name. Generic/ambiguous: ask which, list last_options, never guess/add. Greeting/question: friendly caption, no tool. Payments/card/UPI/OTP/refunds: refuse, no tool. Place/cancel/logout: ask_confirmation only. Numbers: quantity vs price vs people vs time by role; remove never adds. Negation exact. Family order without people count: ask people first; quote adds nothing. Caption one short sentence.
-Examples: Find biryani->search_dishes{query:biryani}; Open Asli and add two chicken biryanis->open_restaurant+add_to_cart{qty:2}; Remove one->remove_from_cart{qty:1}; No make it three->set_quantity{qty:3}; Veg under 200 not biryani->search_dishes{veg_only:true,max_price_rupees:200,exclude:biryani}; Cheapest chicken biryani->search_dishes{query:chicken biryani,sort:cheapest}; Show cart->show_cart; Pickup->set_fulfilment{pickup}; Track->track_order; Pay by UPI->refuse no tool; Hi->greeting no tool.`;
+Examples: Find biryani->search_dishes{query:biryani}; Open Asli and add two chicken biryanis->open_restaurant+add_to_cart{qty:2}; Remove one->remove_from_cart{qty:1}; No make it three->set_quantity{qty:3}; Veg under 200 not biryani->search_dishes{veg_only:true,max_price_rupees:200,exclude:biryani}; Cheapest chicken biryani->search_dishes{query:chicken biryani,sort:cheapest}; Show cart->navigate{to:cart}; Pickup->set_fulfilment{pickup}; Track->navigate{to:track}; craving spicy->search_dishes{query:spicy}; remove one with cart item->remove_from_cart{qty:1} always emit tool; Pay by UPI->refuse no tool; Hi->greeting no tool.`;
  let r;
- try{r=await postModel(key,{model:MODEL(),messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_tokens:220});}
+ try{r=await postModel(key,{model:MODEL(),messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_tokens:160,parallel_tool_calls:true});}
  catch(e){return res.status(502).json({error:'Floopi brain unavailable',latency_ms:Date.now()-t0});}
  const data=r.data||{};
  if(!r.ok)return res.status(502).json({error:'Floopi brain unavailable',detail:data?.error?.message||r.status,latency_ms:Date.now()-t0});
- const msg=data.choices?.[0]?.message||{};
- const actions=(msg.tool_calls||[]).map(tc=>{let args={};try{args=JSON.parse(tc.function.arguments||'{}')}catch(e){}return{tool:tc.function.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
+ let msg=data.choices?.[0]?.message||{};
+ const parse=m=>(m.tool_calls||[]).map(tc=>{let args={};try{args=JSON.parse(tc.function.arguments||'{}')}catch(e){}return{tool:tc.function.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
+ let actions=parse(msg);
+ if(!actions.length&&/^(i'll|i will|adding|removing|opening|searching|updating|switching)/i.test(String(msg.content||'').trim())){
+  try{const r2=await postModel(key,{model:MODEL(),messages:[{role:'system',content:sys+' Emit the tool call now.'},{role:'user',content:text}],tools:TOOLS,tool_choice:'required',temperature:0,reasoning_effort:'minimal',max_tokens:160});
+  if(r2.ok){const m2=r2.data.choices?.[0]?.message||{};const a2=parse(m2);if(a2.length){msg=m2;actions=a2}}}catch(e){}
+ }
+ const NAV={cart:'show_cart',last_order:'show_last_order',track:'track_order',profile:'show_profile',back:'go_back'};
+ actions=actions.map(a=>a.tool==='navigate'?{tool:NAV[a.args.to]||'show_cart',args:{}}:a);
  res.json({caption:msg.content||'',actions,model:MODEL(),usage:data.usage||null,latency_ms:Date.now()-t0});
 }));
 module.exports=router;
