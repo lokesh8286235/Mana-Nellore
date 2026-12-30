@@ -61,7 +61,7 @@ How to act:
  let r,data,used=models[0];
  for(const m of models){
    used=m;
-   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0.2})});
+   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_tokens:600})});
    data=await r.json().catch(()=>({}));
    if(r.ok)break;
    if(!/not found|no access|does not exist/i.test(String(data?.error?.message||'')))break;
@@ -72,7 +72,7 @@ How to act:
    const flatTools=TOOLS.map(t=>({type:'function',name:t.function.name,description:t.function.description,parameters:t.function.parameters}));
    for(const m of models){
      used=m;
-     r=await fetch('https://api.meta.ai/v1/responses',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,instructions:sys,input:[...history,{role:'user',content:text}],tools:flatTools,tool_choice:'auto',reasoning:{effort:'low'}})});
+     r=await fetch('https://api.meta.ai/v1/responses',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,instructions:sys,input:[...history,{role:'user',content:text}],tools:flatTools,tool_choice:'auto',reasoning:{effort:'minimal'},max_output_tokens:600})});
      data=await r.json().catch(()=>({}));
      if(r.ok){
        const out=Array.isArray(data.output)?data.output:[];
@@ -85,8 +85,15 @@ How to act:
    }
    return res.status(502).json({error:'SkyDive brain unavailable',detail:data?.error?.message||r.status});
  }
- const msg=data.choices?.[0]?.message||{};
- const actions=(msg.tool_calls||[]).map(tc=>{let args={};try{args=JSON.parse(tc.function.arguments||'{}')}catch(e){}return{tool:tc.function.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
+ let msg=data.choices?.[0]?.message||{};
+ const parseActions=m=>(m.tool_calls||[]).map(tc=>{let args={};try{args=JSON.parse(tc.function.arguments||'{}')}catch(e){}return{tool:tc.function.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
+ let actions=parseActions(msg);
+ // A caption that promises an action with no tool call is a failed plan:
+ // retry once demanding the tool, never report success without an action.
+ if(!actions.length&&/^(i'll|i will|adding|removing|opening|searching|updating|switching)/i.test(String(msg.content||'').trim())){
+   try{const r2=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:used,messages:[{role:'system',content:sys+'\nYour last reply promised an action but emitted no tool call. Emit the tool call now.'},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_tokens:600})});
+   const d2=await r2.json().catch(()=>({}));if(r2.ok){const m2=d2.choices?.[0]?.message||{};const a2=parseActions(m2);if(a2.length){msg=m2;actions=a2;data=d2}}}catch(e){}
+ }
  res.json({caption:msg.content||'',actions,model:used,usage:data.usage||null,latency_ms:Date.now()-t0});
 }));
 module.exports=router;
