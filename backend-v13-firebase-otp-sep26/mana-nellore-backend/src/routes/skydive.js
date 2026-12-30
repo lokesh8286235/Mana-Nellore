@@ -57,7 +57,25 @@ How to act:
    if(r.ok)break;
    if(!/not found|no access|does not exist/i.test(String(data?.error?.message||'')))break;
  }
- if(!r.ok)return res.status(502).json({error:'SkyDive brain unavailable',detail:data?.error?.message||r.status});
+ if(!r.ok){
+   // Chat Completions entitlement can lag the models list; Responses API is
+   // the recommended surface, so try it before giving up.
+   const flatTools=TOOLS.map(t=>({type:'function',name:t.function.name,description:t.function.description,parameters:t.function.parameters}));
+   for(const m of models){
+     used=m;
+     r=await fetch('https://api.meta.ai/v1/responses',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,instructions:sys,input:[...history,{role:'user',content:text}],tools:flatTools,tool_choice:'auto',reasoning:{effort:'low'}})});
+     data=await r.json().catch(()=>({}));
+     if(r.ok){
+       const out=Array.isArray(data.output)?data.output:[];
+       const actions=out.filter(o=>o.type==='function_call').map(o=>{let args={};try{args=JSON.parse(o.arguments||'{}')}catch(e){}return{tool:o.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
+       let caption=data.output_text||'';
+       if(!caption){for(const o of out){if(o.type==='message'){for(const c of (o.content||[])){if(c.type==='output_text')caption+=c.text||''}}}}
+       return res.json({caption,actions,model:used,usage:data.usage||null});
+     }
+     if(!/not found|no access|does not exist/i.test(String(data?.error?.message||'')))break;
+   }
+   return res.status(502).json({error:'SkyDive brain unavailable',detail:data?.error?.message||r.status});
+ }
  const msg=data.choices?.[0]?.message||{};
  const actions=(msg.tool_calls||[]).map(tc=>{let args={};try{args=JSON.parse(tc.function.arguments||'{}')}catch(e){}return{tool:tc.function.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
  res.json({caption:msg.content||'',actions,model:used,usage:data.usage||null});
