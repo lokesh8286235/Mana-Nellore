@@ -55,7 +55,7 @@ How to act:
  let r,data,used=models[0];
  for(const m of models){
    used=m;
-   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_completion_tokens:700})});
+   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0})});
    data=await r.json().catch(()=>({}));
    if(r.ok)break;
    if(!/not found|no access|does not exist/i.test(String(data?.error?.message||'')))break;
@@ -66,7 +66,7 @@ How to act:
    const flatTools=TOOLS.map(t=>({type:'function',name:t.function.name,description:t.function.description,parameters:t.function.parameters}));
    for(const m of models){
      used=m;
-     r=await fetch('https://api.meta.ai/v1/responses',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,instructions:sys,input:[...history,{role:'user',content:text}],tools:flatTools,tool_choice:'auto',reasoning:{effort:'minimal'},max_output_tokens:700})});
+     r=await fetch('https://api.meta.ai/v1/responses',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,instructions:sys,input:[...history,{role:'user',content:text}],tools:flatTools,tool_choice:'auto',reasoning:{effort:'low'}})});
      data=await r.json().catch(()=>({}));
      if(r.ok){
        const out=Array.isArray(data.output)?data.output:[];
