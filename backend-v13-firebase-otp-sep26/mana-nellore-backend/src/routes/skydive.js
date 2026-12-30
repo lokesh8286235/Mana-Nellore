@@ -64,6 +64,7 @@ Examples: Find biryani->search_dishes{query:biryani}; Search for biryani and add
    try{const rr=await postModel(key,{...payload,model:m});
     if(rr.ok){r=rr;usedModel=m;break}
     lastErr=(rr.data&&rr.data.error&&rr.data.error.message)||String(rr.status);
+    if(rr.status===400||rr.status===404)break; // access flap: alternate model will fail same way, fail fast to app fallback
    }catch(e){lastErr=String(e&&e.message||e)}
  }
  if(!r)return res.status(502).json({error:'Floopi brain unavailable',detail:lastErr,latency_ms:Date.now()-t0});
