@@ -20,7 +20,11 @@ const TOOLS = [
  ['update_profile_name','Change the signed-in customer name.',{name:{type:'string'}},['name']],
  ['ask_confirmation','Ask on-screen confirmation before place order, cancel order, or logout. Never do these directly.',{action:{type:'string',enum:['place_order','cancel_order','logout']}},['action']],
 ].map(([name,description,properties,required])=>({type:'function',function:{name,description,parameters:{type:'object',properties,required}}}));
-router.get('/status',(req,res)=>res.json({configured:!!process.env.MODEL_API_KEY,model:MODEL()}));
+router.get('/status',ah(async(req,res)=>{
+ const key=process.env.MODEL_API_KEY;let models=null;
+ if(key){try{const r=await fetch('https://api.meta.ai/v1/models',{headers:{Authorization:'Bearer '+key}});const d=await r.json().catch(()=>({}));models=(d.data||[]).map(m=>m.id).slice(0,30)}catch(e){models=['unavailable']}}
+ res.json({configured:!!key,model:MODEL(),available_models:models});
+}));
 router.post('/plan',optionalAuth,ah(async(req,res)=>{
  const key=process.env.MODEL_API_KEY;
  if(!key)return res.status(503).json({error:'SkyDive is not configured yet'});
