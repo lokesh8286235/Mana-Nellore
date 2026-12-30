@@ -93,6 +93,7 @@ app.use('/api/maps', require('./routes/maps'));
 app.use('/api', require('./routes/public'));
 app.use('/api/backup', require('./routes/backup'));
 app.use('/api/push', require('./routes/push'));
+app.use('/api/skydive', require('./routes/skydive'));
 
 app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 
