@@ -3,7 +3,7 @@
 const express = require('express');
 const { optionalAuth, ah } = require('../middleware/auth');
 const router = express.Router();
-const MODEL = () => process.env.MODEL_ID || 'muse-ember-1.1';
+const MODEL = () => process.env.MODEL_ID || 'muse-spark-1.3';
 const TOOLS = [
  ['search_dishes','Search real dishes and show results. Use for find/show/want/craving sentences, with every constraint: max price, veg only, cheapest sort, excluded food.',{query:{type:'string',description:'dish or food words only, e.g. chicken biryani'},max_price_rupees:{type:'number'},veg_only:{type:'boolean'},sort:{type:'string',enum:['cheapest','rating']},exclude:{type:'string',description:'food the user said NOT to show'}},['query']],
  ['open_restaurant','Open a restaurant by name or id, or the first/cheapest from last_options.',{restaurant_id:{type:'string'},name:{type:'string'}},[]],
