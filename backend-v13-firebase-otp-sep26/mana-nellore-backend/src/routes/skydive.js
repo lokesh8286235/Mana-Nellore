@@ -44,11 +44,18 @@ How to act:
 - Greetings and questions get a friendly caption and no tool. Never invent a dish, price, restaurant, or order that is not in state.
 - Payments, card, UPI, OTP, refunds: refuse politely in the caption, no tool exists for them. Place order, cancel order, logout: only ask_confirmation. Profile name change: update_profile_name.
 - Caption: one short sentence saying what you are doing, in plain English.`;
- const r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:MODEL(),messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',parallel_tool_calls:true,temperature:0,max_tokens:700})});
- const data=await r.json().catch(()=>({}));
+ const models=[...new Set([MODEL(),'muse-ember-1.1','muse-ember-1.0','muse-spark-1.3'])];
+ let r,data,used=models[0];
+ for(const m of models){
+   used=m;
+   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',parallel_tool_calls:true,temperature:0,max_tokens:700})});
+   data=await r.json().catch(()=>({}));
+   if(r.ok)break;
+   if(!/not found|no access|does not exist/i.test(String(data?.error?.message||'')))break;
+ }
  if(!r.ok)return res.status(502).json({error:'SkyDive brain unavailable',detail:data?.error?.message||r.status});
  const msg=data.choices?.[0]?.message||{};
  const actions=(msg.tool_calls||[]).map(tc=>{let args={};try{args=JSON.parse(tc.function.arguments||'{}')}catch(e){}return{tool:tc.function.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
- res.json({caption:msg.content||'',actions,model:MODEL(),usage:data.usage||null});
+ res.json({caption:msg.content||'',actions,model:used,usage:data.usage||null});
 }));
 module.exports=router;
