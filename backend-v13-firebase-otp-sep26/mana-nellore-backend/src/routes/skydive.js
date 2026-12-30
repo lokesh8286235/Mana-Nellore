@@ -25,18 +25,21 @@ router.get('/status',ah(async(req,res)=>{
  if(key){try{const r=await fetch('https://api.meta.ai/v1/models',{headers:{Authorization:'Bearer '+key}});const d=await r.json().catch(()=>({}));models=(d.data||[]).map(m=>m.id).slice(0,30)}catch(e){models=['unavailable']}}
  res.json({configured:!!key,model:MODEL(),available_models:models});
 }));
-router.post('/plan',optionalAuth,ah(async(req,res)=>{
+router.post('/plan',optionalAuth,ah(async(req,res)=>{const t0=Date.now();
  const key=process.env.MODEL_API_KEY;
  if(!key)return res.status(503).json({error:'SkyDive is not configured yet'});
  const text=String(req.body?.text||'').trim().slice(0,500);
  if(!text)return res.status(400).json({error:'Say something first'});
  const state=req.body?.state||{};
- const history=(Array.isArray(state.history)?state.history:[]).slice(-8)
+ const history=(Array.isArray(state.history)?state.history:[]).slice(-6)
    .filter(h=>h&&(h.role==='user'||h.role==='assistant')&&typeof h.content==='string')
-   .map(h=>({role:h.role,content:h.content.slice(0,300)}));
+   .map(h=>({role:h.role,content:h.content.slice(0,200)}));
+ const slim={screen:state.screen,logged_in:!!state.logged_in,
+  cart:(Array.isArray(state.cart)?state.cart:[]).slice(0,10).map(i=>({id:i.id,name:i.name,qty:i.qty,rest:i.rest_name||i.restaurant_name})),
+  last_options:(Array.isArray(state.last_options)?state.last_options:[]).slice(0,8).map(o=>({dish_id:o.dish_id,name:o.name,restaurant_id:o.restaurant_id,restaurant_name:o.restaurant_name,price_rupees:o.price_rupees,veg:o.veg}))};
  const sys=`You are FLOOPI SkyDive operating the FLOOP food delivery app live, English only. The customer speaks in full natural sentences. Understand the whole sentence and act; never keyword-match and never reduce a sentence to a plain search when it asks for more.
 
-Current real app state: ${JSON.stringify({...state,history:undefined}).slice(0,4000)}
+Current real app state: ${JSON.stringify(slim).slice(0,2500)}
 
 How to act:
 - Emit EVERY tool call the sentence needs, in order, in this one response. "Open Asli and add two chicken biryanis" = open_restaurant AND add_to_cart. "Remove one and show my cart" = remove_from_cart AND show_cart. Never stop after the first action.
@@ -52,7 +55,7 @@ How to act:
  let r,data,used=models[0];
  for(const m of models){
    used=m;
-   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0.2})});
+   r=await fetch('https://api.meta.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_completion_tokens:700})});
    data=await r.json().catch(()=>({}));
    if(r.ok)break;
    if(!/not found|no access|does not exist/i.test(String(data?.error?.message||'')))break;
@@ -63,14 +66,14 @@ How to act:
    const flatTools=TOOLS.map(t=>({type:'function',name:t.function.name,description:t.function.description,parameters:t.function.parameters}));
    for(const m of models){
      used=m;
-     r=await fetch('https://api.meta.ai/v1/responses',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,instructions:sys,input:[...history,{role:'user',content:text}],tools:flatTools,tool_choice:'auto',reasoning:{effort:'low'}})});
+     r=await fetch('https://api.meta.ai/v1/responses',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:m,instructions:sys,input:[...history,{role:'user',content:text}],tools:flatTools,tool_choice:'auto',reasoning:{effort:'minimal'},max_output_tokens:700})});
      data=await r.json().catch(()=>({}));
      if(r.ok){
        const out=Array.isArray(data.output)?data.output:[];
        const actions=out.filter(o=>o.type==='function_call').map(o=>{let args={};try{args=JSON.parse(o.arguments||'{}')}catch(e){}return{tool:o.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
        let caption=data.output_text||'';
        if(!caption){for(const o of out){if(o.type==='message'){for(const c of (o.content||[])){if(c.type==='output_text')caption+=c.text||''}}}}
-       return res.json({caption,actions,model:used,usage:data.usage||null});
+       return res.json({caption,actions,model:used,usage:data.usage||null,latency_ms:Date.now()-t0});
      }
      if(!/not found|no access|does not exist/i.test(String(data?.error?.message||'')))break;
    }
@@ -78,6 +81,6 @@ How to act:
  }
  const msg=data.choices?.[0]?.message||{};
  const actions=(msg.tool_calls||[]).map(tc=>{let args={};try{args=JSON.parse(tc.function.arguments||'{}')}catch(e){}return{tool:tc.function.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
- res.json({caption:msg.content||'',actions,model:used,usage:data.usage||null});
+ res.json({caption:msg.content||'',actions,model:used,usage:data.usage||null,latency_ms:Date.now()-t0});
 }));
 module.exports=router;
