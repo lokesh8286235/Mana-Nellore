@@ -34,7 +34,7 @@ function getModels(key){
 async function discoverModels(key,force){
  if(!force&&modelCache.ids&&Date.now()-modelCache.at<300000)return modelCache.ids;
  const r=await getModels(key);
- if(r.ok){modelCache={at:Date.now(),ids:r.ids,working:modelCache.working,lastError:''};return r.ids}
+ if(r.ok){modelCache={at:r.ids.length?Date.now():Date.now()-270000,ids:r.ids,working:modelCache.working,lastError:''};return r.ids}
  modelCache.lastError=r.error||('models '+r.status);return modelCache.ids||[]}
 function candidateModels(accessible){
  const env=process.env.MODEL_ID||'';
@@ -44,10 +44,9 @@ function candidateModels(accessible){
   const other=accessible.filter(m=>/^muse-/i.test(m)&&!usable.includes(m)).sort();
   const all=[...usable,...other];
   if(all.length)return all}
- // key reports NO enabled models: try only the primary once (fast fail
- // to the app fallback) instead of six doomed calls taking ~4s; the
- // 5-minute discovery cache picks access up as soon as it is granted.
- if(accessible&&!accessible.length)return pref.slice(0,1);
+ // Key reports NO enabled models: the list flaps empty even while a
+ // model answers (2026-12-30 "Not available"), so try EVERY preferred
+ // model -- the plan handler races them in parallel, first ok wins.
  return pref}
 function warm(){const key=KEY();if(!key)return;discoverModels(key).catch(()=>{})}
 warm();setInterval(warm,240000).unref?.();
@@ -84,7 +83,7 @@ router.get('/status',ah(async(req,res)=>{
  const cand=candidateModels(ids);
  res.json({configured:!!key,model:modelCache.working||cand[0]||MODEL(),
   models_available:ids,candidates:cand,
-  brain_ok:ids.length?cand.some(m=>ids.includes(m)):false,
+  brain_ok:!!modelCache.working||(ids.length?cand.some(m=>ids.includes(m)):false),
   last_error:modelCache.lastError||undefined})}));
 router.post('/plan',optionalAuth,ah(async(req,res)=>{const t0=Date.now();
  const key=KEY();
@@ -106,17 +105,32 @@ Examples: search idli and add it to cart->search_dishes{idli}+add_to_cart{name:i
  const payload={model:MODEL(),messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_tokens:_verbCount>=3?760:420,parallel_tool_calls:true};
  const accessible=await discoverModels(key);
  const MODELS=candidateModels(accessible);
- for(const m of MODELS){
+ const tryModel=async m=>{
    try{const rr=await postModel(key,{...payload,model:m});
-    if(rr.ok){r=rr;usedModel=m;modelCache.working=m;modelCache.lastError='';break}
-    lastErr=m+': '+((rr.data&&rr.data.error&&rr.data.error.message)||String(rr.status));
-    // model-not-found/access on ONE model must try the next model this
-    // key can use -- breaking here was "brain unavailable every time".
-    if(rr.status===400||rr.status===403||rr.status===404){modelCache.at=0;if(modelCache.working===m)modelCache.working=''}
-   }catch(e){lastErr=m+': '+String(e&&e.message||e)}
+    if(rr.ok)return{rr,m};
+    return{err:m+': '+((rr.data&&rr.data.error&&rr.data.error.message)||String(rr.status)),status:rr.status,m};
+   }catch(e){return{err:m+': '+String(e&&e.message||e),status:0,m}}};
+ if(!accessible.length&&MODELS.length>1){
+  // MAX POWER: race every model at once; first success wins, a
+  // model-not-found on one never blocks the others.
+  r=await new Promise(resolve=>{
+   let left=MODELS.length,done=false;
+   MODELS.forEach(m=>{tryModel(m).then(out=>{
+    if(done)return;
+    if(out.rr){done=true;usedModel=out.m;modelCache.working=out.m;modelCache.lastError='';resolve(out.rr);return}
+    lastErr=out.err;if(--left<=0)resolve(null);
+   })})});
+  if(!r){modelCache.at=0;modelCache.working=''}
+ }else{
+  for(const m of MODELS){
+   const out=await tryModel(m);
+   if(out.rr){r=out.rr;usedModel=out.m;modelCache.working=out.m;modelCache.lastError='';break}
+   lastErr=out.err;
+   if(out.status===400||out.status===403||out.status===404){modelCache.at=0;if(modelCache.working===m)modelCache.working=''}
+  }
  }
  if(!r)modelCache.lastError=lastErr;
- if(!r)return res.status(502).json({error:'Floopi brain unavailable',detail:lastErr,latency_ms:Date.now()-t0});
+ if(!r)return res.status(502).json({error:'Floopi could not answer',detail:lastErr,latency_ms:Date.now()-t0});
  const data=r.data||{};
  let msg=data.choices?.[0]?.message||{};
  const parse=m=>(m.tool_calls||[]).map(tc=>{let args={};try{args=JSON.parse(tc.function.arguments||'{}')}catch(e){}return{tool:tc.function.name,args}}).filter(a=>TOOLS.some(t=>t.function.name===a.tool));
