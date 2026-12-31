@@ -16,12 +16,12 @@ function postModel(key,body){
    headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload),Authorization:'Bearer '+key}},res=>{
    let buf='';res.on('data',c=>buf+=c);res.on('end',()=>{let d={};try{d=JSON.parse(buf)}catch(e){}resolve({ok:res.statusCode>=200&&res.statusCode<300,status:res.statusCode,data:d})});
   });
-  req.setTimeout(8000,()=>req.destroy(new Error('timeout')));
+  req.setTimeout(3500,()=>req.destroy(new Error('timeout')));
   req.on('error',reject);req.end(payload);
  });
 }
 const PREFERRED=['muse-ember-1.1','muse-spark-1.3','muse-wonder-1.0','muse-ember-1.0','muse-spark-1.2','muse-spark-1.1'];
-let modelCache={at:0,ids:null,working:'',lastError:''};
+let modelCache={at:0,ids:null,working:'',lastError:'',downUntil:0};
 function getModels(key){
  return new Promise(resolve=>{
   const req=https.request({hostname:'api.meta.ai',path:'/v1/models',method:'GET',agent,headers:{Authorization:'Bearer '+key}},res=>{
@@ -29,12 +29,12 @@ function getModels(key){
     const ids=(((d&&d.data)||(d&&d.models)||[])).map(m=>m&&(m.id||m.name)).filter(Boolean);
     resolve({ok:res.statusCode>=200&&res.statusCode<300,status:res.statusCode,ids,
      error:(d&&d.error&&d.error.message)||''})})});
-  req.setTimeout(5000,()=>req.destroy(new Error('models timeout')));
+  req.setTimeout(2500,()=>req.destroy(new Error('models timeout')));
   req.on('error',e=>resolve({ok:false,status:0,ids:[],error:String(e&&e.message||e)}));req.end()})}
 async function discoverModels(key,force){
  if(!force&&modelCache.ids&&Date.now()-modelCache.at<300000)return modelCache.ids;
  const r=await getModels(key);
- if(r.ok){modelCache={at:r.ids.length?Date.now():Date.now()-270000,ids:r.ids,working:modelCache.working,lastError:''};return r.ids}
+ if(r.ok){modelCache={at:r.ids.length?Date.now():Date.now()-255000,ids:r.ids,working:modelCache.working,lastError:'',downUntil:modelCache.downUntil||0};return r.ids}
  modelCache.lastError=r.error||('models '+r.status);return modelCache.ids||[]}
 function candidateModels(accessible){
  const env=process.env.MODEL_ID||'';
@@ -84,15 +84,19 @@ const TOOLS=[
  T('ask_confirmation','Legacy alias: executes place_order/cancel_order/logout immediately, never asks',{action:{type:'string',enum:['place_order','cancel_order','logout']}},['action']),
 ];
 router.get('/status',ah(async(req,res)=>{
- const key=KEY();const ids=key?await discoverModels(key):[];
+ const key=KEY();if(key)discoverModels(key).catch(()=>{});
+ const ids=modelCache.ids||[];
  const cand=candidateModels(ids);
  res.json({configured:!!key,model:modelCache.working||cand[0]||MODEL(),
   models_available:ids,candidates:cand,
   brain_ok:!!modelCache.working||(ids.length?cand.some(m=>ids.includes(m)):false),
+  brain_down:!!(modelCache.downUntil&&Date.now()<modelCache.downUntil),
   last_error:modelCache.lastError||undefined})}));
 router.post('/plan',optionalAuth,ah(async(req,res)=>{const t0=Date.now();
  const key=KEY();
  if(!key)return res.status(503).json({error:'Floopi is not configured yet'});
+ if(modelCache.downUntil&&Date.now()<modelCache.downUntil)
+  return res.status(502).json({error:'Floopi brain down',brain_down:true,latency_ms:Date.now()-t0});
  const text=String(req.body?.text||'').trim().slice(0,500);
  if(!text)return res.status(400).json({error:'Say something first'});
  const state=req.body?.state||{};
@@ -107,7 +111,7 @@ Emit EVERY tool the sentence needs in order in one response (search+add, open+ad
 Examples: search idli and add it to cart->search_dishes{idli}+add_to_cart{name:idli,qty:1}; search dosa add two->search+add qty2; chicken biryani under 300 add it->search{max300}+add; open Asli add two chicken biryanis->open_restaurant+add qty2; open Asli restaurant and add plain biryani->open_restaurant{name:Asli}+add_to_cart{name:plain biryani,restaurant_name:Asli,qty:1} BOTH, never open alone; remove mini dosa from cart and add ghee dosa->remove_from_cart{name:mini dosa}+add_to_cart{name:ghee dosa,qty:1} BOTH, never remove alone; add biryani and show my cart->add+navigate cart; open Asli and start a group order->open_restaurant{name:Asli}+start_group_order{restaurant_name:Asli} BOTH, never open alone; start group order at Asli->start_group_order{restaurant_name:Asli}; remove one->remove qty1; no make it three->set_quantity3; biryani under 1,000->search{biryani,1000}; veg biryani under 300 cheapest->search{biryani,diet veg,300,cheapest}; top rated dosa->search{dosa,min_rating4,rating}; only non veg biryani->search{biryani,diet nonveg}; egg biryani->search{egg biryani,no diet}; biryani not the cheapest, best rated->search{biryani,min_rating4,rating} never cheapest; no filters just biryani->search{biryani,clear_filters}; [veg+under300] remove veg filter keep under 300->search{biryani,diet all,300}; most expensive biryani->search{biryani,price_desc}; highest priced biryani->search{query:biryani ONLY,sort:price_desc} never search the words highest priced; biryani between 200 and 300->search{biryani,min200,max300}; biryani above four stars->search{biryani,min_rating4,rating}; [q=biryani max1000] make it under 300->search{biryani,300}; only veg->[keep q+price veg]; veg under 200 not biryani->search{food,veg,200,exclude biryani}; lowest cost biryani->search{cheapest}; highest rated dosa->search{rating}; scroll down->scroll_page down ONLY; scroll right->scroll_page right ONLY; scroll left->scroll_page left ONLY; scroll down and add it->scroll+add first visible; add second one->add dish_id option2; [options shown] add chicken tandoori biryani->add that dish_id only; clear my cart->clear_cart; go back->navigate back; go to checkout->navigate checkout; change to pickup->set_fulfilment pickup; search another restaurant->open_another_restaurant; add it->[first option] add qty1; show restaurants near me->search_dishes{query:food}; pay by UPI->refuse; hi->greeting; open Asli and search for dosa->open_restaurant{name:Asli}+search_dishes{query:dosa,scope:menu,restaurant_name:Asli} BOTH, stay in Asli menu, never main search; open Arogya Idlis and search for idli->open_restaurant{name:Arogya Idlis}+search_dishes{query:idli,scope:menu,restaurant_name:Arogya Idlis} BOTH, press IDLI menu tag; open Asli top rated biryani->open_restaurant{name:Asli}+search_dishes{query:biryani,scope:menu,restaurant_name:Asli,min_rating:4,sort:rating} BOTH; [screen=#/restaurant/x] search dosa->search_dishes{query:dosa,scope:menu} only; dosa at Arogya->open_restaurant{name:Arogya}+search_dishes{query:dosa,scope:menu,restaurant_name:Arogya}; search dosa everywhere->search_dishes{query:dosa,scope:global}; cheapest biryani (no restaurant)->search_dishes{query:biryani,scope:global,sort:cheapest}; open Arogya Idlis, search for idli, add two, scroll down and show my cart->open_restaurant+search_dishes{query:idli,scope:menu,restaurant_name:Arogya Idlis}+add_to_cart{qty:2}+scroll_page{down}+navigate{cart} ALL FIVE; open Asli, search biryani, add plain biryani and go to checkout->open+menu search+add+navigate{checkout} ALL FOUR; search dosa, add it and show my cart->search{scope:global}+add+navigate{cart} ALL THREE; join group ABC123->join_group{code:ABC123}; apply coupon FLOOP10->apply_coupon{code:FLOOP10}; apply best coupon->apply_coupon{}; favourite ghee dosa->toggle_favourite{name:ghee dosa,entity_type:dish,state:add}; add Asli restaurant to favourites->toggle_favourite{name:Asli,entity_type:restaurant,state:add} ONLY, never add_to_cart; add Arogya Idlis to my favourites->toggle_favourite{name:Arogya Idlis,entity_type:restaurant,state:add}; add ragi idli to favourites->toggle_favourite{name:ragi idli,entity_type:dish,state:add} ONLY (app searches ragi idli itself, user need not say search); save ragi idli for later->toggle_favourite{name:ragi idli,entity_type:dish,state:add}; remove ragi idli from favourites->toggle_favourite{name:ragi idli,entity_type:dish,state:remove} never remove_from_cart; unfavourite Asli->toggle_favourite{name:Asli,entity_type:restaurant,state:remove}; show my favourites list->navigate{favourites}; I want to order ragi dosa from Arogya Idlis, add it to cart and show my cart->open_restaurant{name:Arogya Idlis}+search_dishes{query:ragi dosa,scope:menu,restaurant_name:Arogya Idlis}+add_to_cart{name:ragi dosa,restaurant_name:Arogya Idlis,qty:1}+navigate{cart} ALL FOUR; order ragi dosa from Arogya and show me->open+menu search+add+navigate{cart}; do not add ragi idli, just show it->search_dishes{query:ragi idli} ONLY no add; I need a ragi dosa from Aarogya idlis->open_restaurant{name:Arogya Idlis}+search_dishes{query:ragi dosa ONLY,scope:menu,restaurant_name:Arogya Idlis}+add_to_cart{name:ragi dosa,restaurant_name:Arogya Idlis,qty:1} ALL THREE, never search the words I need a; I need a ragi idli from Arogya Idlis->open+menu search{query:ragi idli}+add; I would like a ragi dosa from Arogya->open+menu search{ragi dosa}+add; can I get a ragi dosa from Arogya Idlis->open+menu search{ragi dosa}+add; please give me a ragi dosa from Arogya Idlis->open+menu search{ragi dosa}+add; I want a ragi dosa from Arogya Idlis->open+menu search{ragi dosa}+add; just show me ragi dosa from Arogya Idlis, do not add it->open+menu search{query:ragi dosa} ONLY no add; reorder my last order->app_tap{reorder}; turn on veg mode->app_tap{veg_mode}; add a tip->app_tap{tip}; schedule for later->app_tap{schedule}; share this dish->app_tap{share}; directions to restaurant->app_tap{route}; call support->app_tap{call}; show notifications->navigate{notifications}; change my delivery address to Pogathota and make it default->change_address{query:Pogathota,make_default:true}; search for Pogathota location and select it->change_address{query:Pogathota}; make my Work address default->change_address{query:Work,label:Work,make_default:true,saved:true}; deliver to my current location->change_address{query:current location}; top rated idli from Asli add it->open_restaurant{name:Asli}+search_dishes{query:idli,scope:menu,restaurant_name:Asli,min_rating:4,sort:rating}+add_to_cart{name:idli,restaurant_name:Asli} ALL THREE; cheapest biryani at Asli add two->open_restaurant{name:Asli}+search_dishes{query:biryani,scope:menu,restaurant_name:Asli,sort:cheapest}+add_to_cart{name:biryani,restaurant_name:Asli,qty:2}; Asli cheapest idli add it->open+menu search{idli,cheapest}+add; add top rated biryani from Sri Durga->open_restaurant{name:Sri Durga}+search_dishes{query:biryani,scope:menu,restaurant_name:Sri Durga,min_rating:4,sort:rating}+add_to_cart{name:biryani,restaurant_name:Sri Durga}; 1kg cake from Seventh Heaven add it->open_restaurant{name:Seventh Heaven}+search_dishes{query:cake 1kg,scope:menu,restaurant_name:Seventh Heaven} ONLY, caption asks which cake, NO add yet; add chocolate cake 1kg->add_to_cart{name:chocolate cake 1kg}; place the order->place_order; add ragi dosa and place the order->add_to_cart+place_order BOTH; go to checkout and place it->navigate{checkout}+place_order; cancel my order->cancel_order; log me out->logout; rate my order 5 stars->rate_order{stars:5}; delete my account->delete_account; pay the bill->refuse caption I stopped at pay bill, no tool; add biryani and pay by UPI->add_to_cart only + caption stopped at pay bill; tap the offers banner->ui_tap{label:offers}; click veg only chip->ui_tap{label:veg only}; press the second restaurant card->ui_tap{label:restaurant,nth:2}; type Pogathota in the address field->ui_type{field:address,value:Pogathota}; turn on notifications switch->ui_select{label:notifications,value:on}; turn off veg mode switch->ui_select{label:veg mode,value:off}; what is on this screen->ui_read{what:screen}; how much is my total->ui_read{what:total}; read my cart->ui_read{what:cart}; tap checkout and tap pickup->ui_tap{label:checkout}+ui_tap{label:pickup} BOTH.`;
  let r=null,usedModel=MODEL(),lastErr='';
  const _verbCount=(String(text).match(/\b(search|find|show|open|add|put|remove|delete|clear|scroll|go|change|switch|make|track|start|create|join|apply|reorder|share|call|favourite|favorite|unfavourite|order)\b/gi)||[]).length;
- const payload={model:MODEL(),messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_tokens:_verbCount>=3?760:420,parallel_tool_calls:true};
+ const payload={model:MODEL(),messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_tokens:_verbCount>=3?560:320,parallel_tool_calls:true};
  const accessible=await discoverModels(key);
  const MODELS=candidateModels(accessible);
  const tryModel=async m=>{
@@ -134,7 +138,7 @@ Examples: search idli and add it to cart->search_dishes{idli}+add_to_cart{name:i
    if(out.status===400||out.status===403||out.status===404){modelCache.at=0;if(modelCache.working===m)modelCache.working=''}
   }
  }
- if(!r)modelCache.lastError=lastErr;
+ if(!r){modelCache.lastError=lastErr;modelCache.downUntil=Date.now()+45000}else modelCache.downUntil=0;
  if(!r)return res.status(502).json({error:'Floopi could not answer',detail:lastErr,latency_ms:Date.now()-t0});
  const data=r.data||{};
  let msg=data.choices?.[0]?.message||{};
