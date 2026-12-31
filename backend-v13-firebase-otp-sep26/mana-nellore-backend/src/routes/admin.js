@@ -1991,9 +1991,7 @@ router.post(
     if (!address || !String(address).trim()) {
       return res.status(400).json({ error: 'Restaurant address is required' });
     }
-    if (!fssai || !String(fssai).trim()) {
-      return res.status(400).json({ error: 'FSSAI license number is required' });
-    }
+    // FSSAI optional at onboarding (collected later); null/empty -> null.
     const cleanAadhar = String(aadhar || '').replace(/\D/g, '');
     if (cleanAadhar && !/^\d{12}$/.test(cleanAadhar)) {
       return res.status(400).json({ error: 'Aadhar must be 12 digits' });
@@ -2023,7 +2021,7 @@ router.post(
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,'approved',$12,$13,$14,$15,$16,$17) RETURNING *`,
       [owner.id, String(restaurant_name).trim(), String(address).trim(),
        lat || null, lng || null, cleanPhone,
-       photo_url || null, String(fssai).trim(), null, onboardLast4, !!onboardLast4,
+       photo_url || null, (fssai && String(fssai).trim() ? String(fssai).trim() : null), null, onboardLast4, !!onboardLast4,
        bw.account_holder_name, bw.bank_account, bw.bank_account_last4, bw.ifsc, bw.upi_id,
        bw.cancelled_cheque_photo]
     );

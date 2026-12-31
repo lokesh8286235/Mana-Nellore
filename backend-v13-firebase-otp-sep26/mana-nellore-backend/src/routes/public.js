@@ -60,7 +60,9 @@ router.get(
 
 // POST /api/applications — restaurant onboarding application.
 // A photo is MANDATORY: the application cannot be submitted without one.
-// Address, FSSAI license and owner Aadhar are also mandatory.
+// Address and owner Aadhar are also mandatory. FSSAI is optional at
+// application time (collected later during onboarding); null/empty
+// is stored as null, a provided value is trimmed and stored.
 // Optional `password` (>= 8 chars) sets the owner's login password up
 // front: the restaurant_owner user row is created/found and the bcrypt
 // hash stored, so the owner can log in with a password once approved
@@ -103,9 +105,6 @@ router.post(
     if (!address || !String(address).trim()) {
       return res.status(400).json({ error: 'Restaurant address is required' });
     }
-    if (!fssai || !String(fssai).trim()) {
-      return res.status(400).json({ error: 'FSSAI license number is required' });
-    }
     if (!aadhar || !/^\d{12}$/.test(String(aadhar).replace(/\D/g, ''))) {
       return res.status(400).json({ error: 'A valid 12-digit owner Aadhar number is required' });
     }
@@ -137,7 +136,7 @@ router.post(
           description, cuisines, opens_at, closes_at, opens_at_we, closes_at_we)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id, status`,
       [restaurant_name, owner_name, digits, address || null, lat || null, lng || null,
-       fssai || null, secure.encryptField(String(aadhar).replace(/\D/g, '')), photo_url,
+       (fssai && String(fssai).trim() ? String(fssai).trim() : null), secure.encryptField(String(aadhar).replace(/\D/g, '')), photo_url,
        bw.account_holder_name, bw.bank_account, bw.bank_account_last4, bw.ifsc, bw.upi_id,
        bw.cancelled_cheque_photo, _desc, _cuisines, _hrs.opens_at, _hrs.closes_at, _hrs.opens_at_we, _hrs.closes_at_we]
     );
