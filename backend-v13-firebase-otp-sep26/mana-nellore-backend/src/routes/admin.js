@@ -691,6 +691,14 @@ router.put(
     const opens_at = clean(b.opens_at), closes_at = clean(b.closes_at);
     const opens_at_we = clean(b.opens_at_we), closes_at_we = clean(b.closes_at_we);
     const lat = clean(b.lat), lng = clean(b.lng);
+    // Description/cuisines/pure-veg (2026-12-31): only touched when the
+    // caller sends them, so existing Admin saves keep working unchanged.
+    const hasDesc = b.description !== undefined;
+    const description = hasDesc ? clean(String(b.description || '').trim()) : null;
+    const hasCuisines = Array.isArray(b.cuisines);
+    const cuisines = hasCuisines
+      ? b.cuisines.map((c) => String(c).trim()).filter(Boolean).slice(0, 8) : null;
+    const hasPureVeg = b.is_pure_veg !== undefined;
     const { rows } = await db.query(
       `UPDATE restaurants SET 
         name = COALESCE($1, name),
@@ -702,9 +710,14 @@ router.put(
         lng = COALESCE($7, lng),
         opens_at_we = COALESCE($8, opens_at_we),
         closes_at_we = COALESCE($9, closes_at_we),
+        description = CASE WHEN $11 THEN $12 ELSE description END,
+        cuisines = CASE WHEN $13 THEN $14::text[] ELSE cuisines END,
+        is_pure_veg = CASE WHEN $15 THEN $16 ELSE is_pure_veg END,
         updated_at = NOW()
        WHERE id = $10 RETURNING *`,
-      [name, address, fssai, opens_at, closes_at, lat, lng, opens_at_we, closes_at_we, req.params.id]
+      [name, address, fssai, opens_at, closes_at, lat, lng, opens_at_we, closes_at_we,
+       req.params.id, hasDesc, description, hasCuisines, cuisines,
+       hasPureVeg, hasPureVeg ? !!b.is_pure_veg : null]
     );
     if (!rows[0]) return res.status(404).json({ error: 'Restaurant not found' });
     await audit(req, 'restaurant_update', 'restaurant', req.params.id, req.body);

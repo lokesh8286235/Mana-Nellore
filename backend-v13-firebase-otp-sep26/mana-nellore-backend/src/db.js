@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const bcrypt = require('bcryptjs');
 const { Pool } = require('pg');
+const { geocodeAddress } = require('./lib/geocode');
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -29,6 +30,28 @@ async function initDb() {
     await seed();
   } catch (e) { e.phase = 'seed'; throw e; }
   console.log('Database ready');
+  // Pin backfill (2026-12-31 Play fix): approved restaurants with no pin get
+  // one from geocoding their own stored address (precise + within 25 km of
+  // Nellore only, same guard as the read-time fallback). Fire-and-forget so
+  // boot never waits on Google; only NULL pins are filled, never overwritten.
+  backfillRestaurantPins().catch((e) =>
+    console.warn('[pins] backfill skipped:', e && e.message));
+}
+
+async function backfillRestaurantPins() {
+  const { rows } = await pool.query(
+    `SELECT id, name, address FROM restaurants
+      WHERE status = 'approved' AND (lat IS NULL OR lng IS NULL)
+        AND address IS NOT NULL AND TRIM(address) <> ''
+      LIMIT 20`);
+  await Promise.all(rows.map(async (r) => {
+    const g = await geocodeAddress(r.address);
+    if (!g) { console.log('[pins] no precise geocode for', r.name); return; }
+    await pool.query(
+      'UPDATE restaurants SET lat = $1, lng = $2, updated_at = NOW() WHERE id = $3 AND lat IS NULL',
+      [g.lat, g.lng, r.id]);
+    console.log('[pins] pin set from stored address for', r.name);
+  }));
 }
 
 // Idempotent migrations for databases created before these columns existed.
@@ -600,6 +623,87 @@ async function migrate() {
       EXECUTE 'CREATE INDEX IF NOT EXISTS idx_categories_name_trgm ON categories USING gin (name gin_trgm_ops)';
     END IF;
   END $$`);
+
+  // ---- One-time data fix (2026-12-31, Lokesh: fix Play reviewer rejects) ----
+  // Guarded by a marker row so it runs exactly once; every statement is
+  // scoped to exact record ids verified against the live public list, and
+  // suspension (not deletion) keeps ghost/test records reversible in Admin.
+  await q(`CREATE TABLE IF NOT EXISTS data_fixes (
+    key text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT NOW())`);
+  const fix = await client.query(
+    "SELECT 1 FROM data_fixes WHERE key = 'playfix_20261231_v1'");
+  if (!fix.rows[0]) {
+    // Ghost/test restaurants -> suspended (off public list, reversible):
+    // 1234567890, Abc fast foods, Naga Lokesh Sai, Alla Bhavya Sree, and the
+    // duplicate Srinivasa Onions (single 'Onions' dish at Rs 299; the kept
+    // Srinivasa onions record has Large/Medium/Small onion variants).
+    await client.query(
+      `UPDATE restaurants SET status = 'suspended', updated_at = NOW()
+        WHERE status = 'approved' AND id IN (
+          '885a98a4-5880-4058-b216-d20022fa03da',
+          '66d9f95d-7b27-4663-976c-e9ae8e5272e9',
+          '66436d5c-dd5b-436d-ad13-8252b4133249',
+          'bcb6142b-ea5e-4823-8bfc-e14e210fada0',
+          '4bd24840-955e-48e8-b6ff-84a13a7700ca')`);
+    // Test nutrition (exactly 1000 kcal on all four) -> null, never invented:
+    // Sri Durga Biryani/Hi/Hi1, Arogya Idlis Ragi Dosa.
+    await client.query(
+      `UPDATE menu_items SET calories = NULL, protein_g = NULL
+        WHERE calories = 1000 AND id IN (
+          'b538f8e3-7cc1-465c-ab69-a31bb9b35c38',
+          'cfe9b1d3-37ce-4ac7-b38b-dd935a673895',
+          'e38e7633-329a-49ff-9c24-819354bcd1f3',
+          '844516c1-b0bb-449b-98b8-b4132d998f26')`);
+    // Test dishes 'Hi'/'Hi1' on Sri Durga -> hidden (reversible).
+    await client.query(
+      `UPDATE menu_items SET available = false
+        WHERE id IN ('cfe9b1d3-37ce-4ac7-b38b-dd935a673895',
+                     'e38e7633-329a-49ff-9c24-819354bcd1f3')`);
+    // Testing hours for the Feb 14 release, only where hours were empty
+    // (existing hours untouched; Admin-editable). Weekday = weekend.
+    const hours = [
+      // Arogya Idlis (idli/dosa house): 07:00-22:00
+      ['9c8efa85-6b00-4f95-ba48-4ca5d0bbf483', '07:00', '22:00'],
+      // Asli Nellore Family Dhaba: 11:00-23:00
+      ['3c2869b2-3cdb-4e94-813a-33b535b5ad4e', '11:00', '23:00'],
+      // chennai hotel: 10:00-22:00
+      ['d36eb154-a593-4d92-8de1-d8d81ffa0c3c', '10:00', '22:00'],
+      // Srinivasa onions: 09:00-21:00
+      ['99758977-4108-40d3-8bf1-4acdc1ca18bf', '09:00', '21:00'],
+    ];
+    for (const [id, opens, closes] of hours) {
+      await client.query(
+        `UPDATE restaurants
+            SET opens_at = $2, closes_at = $3, opens_at_we = $2, closes_at_we = $3,
+                updated_at = NOW()
+          WHERE id = $1 AND opens_at IS NULL AND closes_at IS NULL`,
+        [id, opens, closes]);
+    }
+    // Sri Durga already has weekday hours (kept); fill empty weekend = weekday.
+    await client.query(
+      `UPDATE restaurants SET opens_at_we = opens_at, closes_at_we = closes_at,
+              updated_at = NOW()
+        WHERE id = '98847df8-78d6-4989-b51d-b668455099c0'
+          AND opens_at_we IS NULL AND closes_at_we IS NULL`);
+    // Arogya Idlis: cuisines + description from its real menu (33 veg dishes:
+    // idlis, dosas, millet specials) and stored Ramji Nagar address.
+    await client.query(
+      `UPDATE restaurants
+          SET cuisines = ARRAY['South Indian', 'Idli', 'Dosa'],
+              description = 'Pure veg idlis, dosas and millet specials from Ramji Nagar, Nellore.',
+              updated_at = NOW()
+        WHERE id = '9c8efa85-6b00-4f95-ba48-4ca5d0bbf483'
+          AND (cuisines IS NULL OR cardinality(cuisines) = 0)`);
+    // Sri Durga: replace placeholder description with menu/address truth.
+    await client.query(
+      `UPDATE restaurants
+          SET description = 'Biryani from Stonehouse Pet, Nellore.', updated_at = NOW()
+        WHERE id = '98847df8-78d6-4989-b51d-b668455099c0'
+          AND description = 'Hi customers'`);
+    await client.query(
+      "INSERT INTO data_fixes (key) VALUES ('playfix_20261231_v1')");
+    console.log('[data-fix] playfix_20261231_v1 applied');
+  }
 
     await client.query('COMMIT');
   } catch (e) {
