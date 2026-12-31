@@ -396,8 +396,16 @@ router.post(
       return res.status(401).json({ error: 'Current password is incorrect' });
     }
     const hash = await bcrypt.hash(new_password, 12);
-    await db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, req.user.id]);
-    res.json({ ok: true });
+    // Bump token_version: every other session for this account is
+    // revoked. The fresh token in the response keeps THIS session
+    // signed in — the app must store it (older builds ignore it and
+    // simply ask for one fresh login).
+    const upd = await db.query(
+      `UPDATE users SET password_hash = $1,
+         token_version = COALESCE(token_version, 0) + 1
+       WHERE id = $2 RETURNING id, phone, name, role, token_version`,
+      [hash, req.user.id]);
+    res.json({ ok: true, token: signToken(upd.rows[0]) });
   })
 );
 

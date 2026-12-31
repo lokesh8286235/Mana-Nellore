@@ -4,10 +4,15 @@ const jwt = require('jsonwebtoken');
 const db = require('../db');
 
 function signToken(user) {
+  // Owner/admin sessions are shorter (14d) and carry a token version:
+  // bumping users.token_version (password change / admin reset) revokes
+  // every previously issued token for that account. Customer/rider keep
+  // 30d so existing apps are not logged out by this change.
+  const privileged = user.role === 'restaurant_owner' || user.role === 'admin';
   return jwt.sign(
-    { sub: user.id, role: user.role },
+    { sub: user.id, role: user.role, tv: user.token_version || 0 },
     process.env.JWT_SECRET,
-    { expiresIn: '30d' }
+    { expiresIn: privileged ? '14d' : '30d' }
   );
 }
 
@@ -22,16 +27,28 @@ async function authenticate(req, res, next) {
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
   req.user = { id: payload.sub, role: payload.role };
-  // A valid signature is not enough: the account must still exist and not be
-  // blocked. A DB error fails open (the route handler needs the DB anyway);
-  // a confirmed missing/blocked account is rejected here.
+  // A valid signature is not enough: the account must still exist, not be
+  // blocked, and the token version must still match (password change /
+  // admin reset bumps it, revoking older tokens). Legacy tokens without a
+  // tv claim count as version 0. Owner/admin fail CLOSED on a DB error —
+  // a blocked or revoked privileged account must not slip through during
+  // DB trouble; customer/rider keep the old fail-open behaviour.
   try {
-    const { rows } = await db.query('SELECT is_blocked FROM users WHERE id = $1', [payload.sub]);
+    const { rows } = await db.query(
+      'SELECT is_blocked, COALESCE(token_version, 0) AS token_version FROM users WHERE id = $1',
+      [payload.sub]);
     if (!rows[0]) return res.status(401).json({ error: 'Account no longer exists' });
     if (rows[0].is_blocked) {
       return res.status(403).json({ error: 'Your account has been blocked. Please contact support.' });
     }
+    if ((payload.tv || 0) !== Number(rows[0].token_version || 0)) {
+      return res.status(401).json({ error: 'Session expired. Please log in again.' });
+    }
   } catch (e) {
+    if (payload.role === 'restaurant_owner' || payload.role === 'admin') {
+      console.error('[auth] privileged user lookup failed, failing closed:', e.message);
+      return res.status(503).json({ error: 'Service temporarily unavailable. Please try again.' });
+    }
     console.error('[auth] user lookup failed, proceeding with JWT claims:', e.message);
   }
   next();

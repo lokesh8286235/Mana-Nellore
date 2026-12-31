@@ -74,7 +74,8 @@ router.get(
     const cached = cacheGet(cacheKey);
     if (cached) return res.json(cached);
 
-    const conditions = ["r.status = 'approved'", "COALESCE(r.is_coming_soon, false) = false"];
+    const conditions = ["r.status = 'approved'", "COALESCE(r.is_coming_soon, false) = false",
+      "COALESCE(r.is_demo, false) = false"]; // demo kitchen never reaches customers
     const params = [];
 
     if (q) {
@@ -121,7 +122,8 @@ router.get(
     // Global mean rating across rated restaurants (Bayesian prior), computed once.
     const gmRes = await db.query(
       `SELECT COALESCE(AVG(rating_avg), 0)::float AS m
-       FROM restaurants WHERE status = 'approved' AND rating_avg > 0`
+       FROM restaurants WHERE status = 'approved' AND rating_avg > 0
+         AND COALESCE(is_demo, false) = false`
     );
     const globalMean = Number(gmRes.rows[0].m) || 3.5;
 
@@ -335,7 +337,7 @@ router.get(
       const mRes = await db.query(
         `SELECT cr.collection_id, r.id, r.name, r.image_url, r.rating_avg, r.verified
          FROM collection_restaurants cr JOIN restaurants r ON r.id = cr.restaurant_id
-         WHERE cr.collection_id = ANY($1) AND r.status = 'approved'`,
+         WHERE cr.collection_id = ANY($1) AND r.status = 'approved' AND COALESCE(r.is_demo, false) = false`,
         [rows.map((c) => c.id)]
       );
       members = mRes.rows;
@@ -369,7 +371,7 @@ router.get(
        JOIN orders o ON o.id = oi.order_id
        JOIN menu_items mi ON mi.id = oi.menu_item_id AND mi.available = true
        JOIN restaurants r ON r.id = o.restaurant_id AND r.status = 'approved'
-         AND COALESCE(r.is_coming_soon, false) = false
+         AND COALESCE(r.is_coming_soon, false) = false AND COALESCE(r.is_demo, false) = false
        WHERE o.status = 'delivered' AND o.placed_at > now() - interval '7 days'
          AND oi.menu_item_id IS NOT NULL
        GROUP BY oi.menu_item_id, oi.name_snapshot, mi.image_url, mi.veg, r.name
@@ -417,6 +419,7 @@ router.get(
        LEFT JOIN (SELECT dish_id, AVG(rating) AS avg_rating, COUNT(*) AS rating_count
                   FROM dish_ratings GROUP BY dish_id) dr ON dr.dish_id = oi.menu_item_id
        WHERE o.status IN ('placed','accepted','preparing','ready','picked_up','on_way','delivered')
+         AND (r.id IS NULL OR COALESCE(r.is_demo, false) = false)
          AND o.placed_at > now() - interval '3 hours'
          AND oi.menu_item_id IS NOT NULL
        GROUP BY oi.menu_item_id, oi.name_snapshot, mi.image_url, mi.price_paise, mi.veg, r.id, r.name,
@@ -483,7 +486,8 @@ router.get(
     const { rows } = await db.query(
       `SELECT id, name, image_url, lat, lng, is_open, rating_avg AS rating
        FROM restaurants
-       WHERE status = 'approved' AND is_open = true AND lat IS NOT NULL AND lng IS NOT NULL`
+       WHERE status = 'approved' AND is_open = true AND lat IS NOT NULL AND lng IS NOT NULL
+         AND COALESCE(is_demo, false) = false`
     );
 
     // Simple: within 500m (straight-line) of the X→Z segment → on the way.
@@ -557,6 +561,7 @@ router.get(
       "r.status = 'approved'",
       'r.is_open = true',
       'COALESCE(r.is_coming_soon, false) = false',
+      'COALESCE(r.is_demo, false) = false',
     ];
     if (q) {
       // Split into words; every word must appear in the dish name (order-free,
@@ -669,7 +674,7 @@ router.get(
     // Parallelize independent queries: restaurant + live ratings + categories
     const [restRes, liveRatings, catsRes, countsRes] = await Promise.all([
       db.query(
-        "SELECT * FROM restaurants WHERE id = $1 AND status = 'approved'",
+        "SELECT * FROM restaurants WHERE id = $1 AND status = 'approved' AND COALESCE(is_demo, false) = false",
         [req.params.id]
       ),
       db.query(

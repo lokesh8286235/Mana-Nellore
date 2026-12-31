@@ -414,6 +414,9 @@ async function deliveryDetail(orderId, riderId) {
   // rider verifies the customer's code against the hash (complete endpoint).
   delete order.delivery_otp;
   delete order.pickup_otp; // rider must get this verbally from restaurant staff
+  delete order.pickup_otp_hash;
+  delete order.pickup_otp_attempts;
+  delete order.rider_pickup_attempts;
   const items = await db.query('SELECT name_snapshot, qty, unit_price_paise FROM order_items WHERE order_id = $1', [order.id]);
   return { ...order, items: items.rows };
 }
@@ -1366,9 +1369,24 @@ router.put(
     if (!providedOtp) {
       return res.status(400).json({ error: 'Pickup OTP is required. Ask the restaurant for the code.' });
     }
-    const otpRes = await db.query('SELECT pickup_otp FROM orders WHERE id = $1', [detail.id]);
-    const expectedOtp = otpRes.rows[0] && otpRes.rows[0].pickup_otp;
-    if (!expectedOtp || String(providedOtp) !== String(expectedOtp)) {
+    const otpRes = await db.query(
+      'SELECT pickup_otp, pickup_otp_hash, rider_pickup_attempts FROM orders WHERE id = $1',
+      [detail.id]);
+    const otpRow = otpRes.rows[0] || {};
+    // Wrong-code cap per order (2026-12-31): 5 tries, then locked.
+    if (Number(otpRow.rider_pickup_attempts || 0) >= 5) {
+      return res.status(429).json({
+        error: 'Too many wrong pickup codes for this order. Please contact Floop support.',
+        code: 'pickup_code_locked'
+      });
+    }
+    const otpOk = otpRow.pickup_otp_hash
+      ? await require('bcryptjs').compare(String(providedOtp), otpRow.pickup_otp_hash)
+      : (!!otpRow.pickup_otp && String(providedOtp) === String(otpRow.pickup_otp));
+    if (!otpOk) {
+      await db.query(
+        'UPDATE orders SET rider_pickup_attempts = COALESCE(rider_pickup_attempts, 0) + 1 WHERE id = $1',
+        [detail.id]);
       return res.status(400).json({ error: 'Invalid pickup OTP. Ask the restaurant for the correct code.' });
     }
 

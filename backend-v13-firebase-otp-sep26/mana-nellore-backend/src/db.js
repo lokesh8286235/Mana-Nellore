@@ -631,6 +631,20 @@ async function migrate() {
     END IF;
   END $$`);
 
+  // ---- Play-acceptance backend fixes (2026-12-31) ----
+  // is_demo: Play-reviewer demo kitchen, excluded from every customer
+  // surface. token_version: JWT revocation on password change/reset.
+  // pickup_otp_hash + attempt counters: served/rider code lockout.
+  // restaurant_applications.password_hash: the apply password is held on
+  // the application and only becomes a login at approval (no unverified
+  // owner credential is created for a phone number nobody proved).
+  await q('ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS is_demo boolean NOT NULL DEFAULT false');
+  await q('ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version int NOT NULL DEFAULT 0');
+  await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS pickup_otp_hash text');
+  await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS pickup_otp_attempts int NOT NULL DEFAULT 0');
+  await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS rider_pickup_attempts int NOT NULL DEFAULT 0');
+  await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS password_hash text');
+
   // ---- One-time data fix (2026-12-31, Lokesh: fix Play reviewer rejects) ----
   // Guarded by a marker row so it runs exactly once; every statement is
   // scoped to exact record ids verified against the live public list, and
@@ -792,6 +806,90 @@ function defaultPricingRows() {
   };
 }
 
+// Play-reviewer demo kitchen (2026-12-31, Lokesh: demo login for Play
+// Console). Created once, idempotently, at boot: a clearly-demo
+// restaurant (is_demo=true, excluded from the customer list/search/
+// ordering) whose owner can log in to the Partner app and use every
+// screen with sample dishes. The password is random bytes hashed at
+// creation — nobody knows it, it is never logged or stored in plain
+// text; Lokesh sets the real demo password himself in Admin/Studio
+// (restaurant password reset) and pastes it into Play Console.
+// No bank, Aadhaar or FSSAI details are attached (none are real).
+const DEMO_PHONE = '6000000007';
+async function seedDemoKitchen() {
+  try {
+    const clash = await pool.query(
+      "SELECT id, role FROM users WHERE phone = $1", [DEMO_PHONE]);
+    let owner = clash.rows.find((r) => r.role === 'restaurant_owner');
+    if (clash.rows.length && !owner) {
+      console.warn('[demo] demo phone belongs to another role — skipping demo seed');
+      return;
+    }
+    if (!owner) {
+      const hash = await bcrypt.hash(
+        require('crypto').randomBytes(32).toString('hex'), 12);
+      const c = await pool.query(
+        `INSERT INTO users (phone, name, role, password_hash)
+         VALUES ($1, 'Floop Demo Owner', 'restaurant_owner', $2)
+         ON CONFLICT (phone, role) DO NOTHING RETURNING id`,
+        [DEMO_PHONE, hash]);
+      owner = c.rows[0] || (await pool.query(
+        "SELECT id FROM users WHERE phone = $1 AND role = 'restaurant_owner'",
+        [DEMO_PHONE])).rows[0];
+      if (!owner) return;
+    }
+    let rest = (await pool.query(
+      'SELECT id FROM restaurants WHERE owner_id = $1', [owner.id])).rows[0];
+    if (!rest) {
+      const r = await pool.query(
+        `INSERT INTO restaurants
+           (owner_id, name, description, address, lat, lng, phone, status,
+            is_open, is_demo, verified, cuisines,
+            opens_at, closes_at, opens_at_we, closes_at_we)
+         VALUES ($1, 'Floop Demo Kitchen',
+                 'Demo kitchen for app review. Not a real restaurant — customer orders are not accepted.',
+                 'Demo Kitchen, Nellore, Andhra Pradesh 524001',
+                 14.4426, 79.9865, $2, 'approved',
+                 true, true, false, ARRAY['South Indian', 'Biryani'],
+                 '09:00', '22:00', '09:00', '22:00')
+         RETURNING id`,
+        [owner.id, DEMO_PHONE]);
+      rest = r.rows[0];
+      console.log('[demo] Floop Demo Kitchen created (password must be set in Admin/Studio)');
+    }
+    const items = await pool.query(
+      'SELECT COUNT(*)::int AS n FROM menu_items WHERE restaurant_id = $1', [rest.id]);
+    if (!items.rows[0].n) {
+      const cats = {};
+      for (const [name, sort] of [['Demo Starters', 0], ['Demo Mains', 1]]) {
+        const c = await pool.query(
+          'INSERT INTO categories (restaurant_id, name, sort_order) VALUES ($1, $2, $3) RETURNING id',
+          [rest.id, name, sort]);
+        cats[name] = c.rows[0].id;
+      }
+      const dishes = [
+        ['Demo Idli (2 pc)', 'Sample dish for app review.', 6000, true, 'Demo Starters', 10],
+        ['Demo Masala Dosa', 'Sample dish for app review.', 9000, true, 'Demo Starters', 15],
+        ['Demo Paneer Butter Masala', 'Sample dish for app review.', 18000, true, 'Demo Mains', 20],
+        ['Demo Chicken Biryani', 'Sample dish for app review.', 22000, false, 'Demo Mains', 25],
+      ];
+      for (let i = 0; i < dishes.length; i++) {
+        const d = dishes[i];
+        await pool.query(
+          `INSERT INTO menu_items
+             (restaurant_id, category_id, name, description, price_paise, veg,
+              available, prep_minutes, sort_order, meal_slot)
+           VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, '{all}')`,
+          [rest.id, cats[d[4]], d[0], d[1], d[2], d[3], d[5], i]);
+      }
+      console.log('[demo] sample menu seeded');
+    }
+  } catch (e) {
+    // Demo seeding must never block boot.
+    console.warn('[demo] seed skipped:', e.message);
+  }
+}
+
 async function seed() {
   const adminPhone = process.env.ADMIN_PHONE;
   const adminPassword = process.env.ADMIN_PASSWORD;
@@ -845,6 +943,8 @@ async function seed() {
   await pool.query(`DELETE FROM pricing_config WHERE key = 'promise_minutes'
     AND EXISTS (SELECT 1 FROM pricing_config WHERE key = 'eta_minutes')`);
   await pool.query(`UPDATE pricing_config SET key = 'eta_minutes' WHERE key = 'promise_minutes'`);
+
+  await seedDemoKitchen();
 }
 
 module.exports = { pool, query, initDb };

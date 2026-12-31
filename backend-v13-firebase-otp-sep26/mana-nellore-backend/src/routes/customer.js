@@ -548,8 +548,9 @@ router.post(
     }
     const exists = await db.query(
       entity_type === 'restaurant'
-        ? 'SELECT 1 FROM restaurants WHERE id = $1'
-        : 'SELECT 1 FROM menu_items WHERE id = $1',
+        ? 'SELECT 1 FROM restaurants WHERE id = $1 AND COALESCE(is_demo, false) = false'
+        : `SELECT 1 FROM menu_items mi JOIN restaurants r ON r.id = mi.restaurant_id
+             WHERE mi.id = $1 AND COALESCE(r.is_demo, false) = false`,
       [entity_id]
     );
     if (!exists.rows[0]) return res.status(404).json({ error: 'Item not found' });

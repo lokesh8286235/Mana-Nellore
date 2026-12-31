@@ -48,7 +48,7 @@ async function sweepOpenAlerts(now) {
   const { rows } = await db.query(
     `SELECT DISTINCT r.id, r.name, r.opens_at, r.closes_at, r.opens_at_we, r.closes_at_we
        FROM restaurants r JOIN restaurant_open_alerts a ON a.restaurant_id = r.id
-      WHERE r.is_open = true AND r.status = 'approved'
+      WHERE r.is_open = true AND r.status = 'approved' AND COALESCE(r.is_demo, false) = false
         AND COALESCE(r.is_coming_soon, false) = false
         AND a.created_at < now() - interval '5 minutes'`);
   let fired = 0;

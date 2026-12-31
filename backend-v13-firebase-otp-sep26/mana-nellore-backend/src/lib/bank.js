@@ -80,17 +80,42 @@ function bankWriteValues(b) {
 
 const OWNER_BANK_SECRET_FIELDS = ['bank_account', 'ifsc', 'upi_id'];
 
-// Owner-facing shape: decrypt the bank fields, then MASK the account number
-// to last-4 only ("••••1234"). Never returns the full decrypted number.
-// bank_account_last4 stays as stored (plain). aadhar is left exactly as
-// stored — the owner view never decrypts it.
+// Owner-facing shape (2026-12-31 Play fix): the Partner app only ever
+// receives masked identifiers — bank account, IFSC and UPI as
+// "••••<last4>" (plus *_last4 fields), Aadhaar as aadhar_last4 +
+// aadhar_verified only (the stored aadhar value, plain or ciphertext,
+// is stripped), and never the commission percentage (Admin-only; it
+// varies per restaurant and must not appear in the Partner app).
+function maskTail(v) {
+  if (v == null || v === '') return null;
+  if (v === secure.MASKED) return secure.MASKED;
+  const tail = String(v).replace(/[^A-Za-z0-9]/g, '').slice(-4);
+  return tail ? '••••' + tail : secure.MASKED;
+}
 function shapeOwnerRestaurant(row) {
   if (!row) return row;
   const out = secure.decryptRow(row, OWNER_BANK_SECRET_FIELDS);
   const last4 = out.bank_account_last4
     || (out.bank_account ? String(out.bank_account).replace(/\D/g, '').slice(-4) : null);
   out.bank_account = last4 ? '••••' + last4 : (out.bank_account ? secure.MASKED : null);
+  out.ifsc_last4 = out.ifsc && out.ifsc !== secure.MASKED
+    ? String(out.ifsc).replace(/[^A-Za-z0-9]/g, '').slice(-4) : null;
+  out.ifsc = maskTail(out.ifsc);
+  out.upi_last4 = out.upi_id && out.upi_id !== secure.MASKED
+    ? String(out.upi_id).replace(/[^A-Za-z0-9]/g, '').slice(-4) : null;
+  out.upi_id = maskTail(out.upi_id);
+  out.aadhar_last4 = out.aadhar_last4 || secure.aadharLast4(row.aadhar);
+  out.aadhar_verified = !!out.aadhar_verified;
+  delete out.aadhar;
+  delete out.commission_pct;
   return out;
+}
+
+// A bank field sent back blank or still masked means "keep the saved
+// value" — the owner app never holds the full IFSC/UPI/account, so it
+// cannot echo them back. Used by PUT /api/owner/restaurant.
+function isBlankOrMasked(v) {
+  return v == null || String(v).trim() === '' || String(v).includes('•');
 }
 
 module.exports = {
@@ -101,5 +126,6 @@ module.exports = {
   checkChequePhoto,
   bankWriteValues,
   shapeOwnerRestaurant,
+  isBlankOrMasked,
   OWNER_BANK_SECRET_FIELDS,
 };

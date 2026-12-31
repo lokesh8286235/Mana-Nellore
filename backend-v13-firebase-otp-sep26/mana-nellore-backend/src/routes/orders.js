@@ -235,7 +235,7 @@ router.post(
       return res.status(400).json({ error: 'address_id is required for delivery orders' });
     }
     const rRes = await db.query(
-      "SELECT id, lat, lng, address, commission_pct, is_open FROM restaurants WHERE id = $1 AND status = 'approved' AND COALESCE(is_coming_soon, false) = false",
+      "SELECT id, lat, lng, address, commission_pct, is_open FROM restaurants WHERE id = $1 AND status = 'approved' AND COALESCE(is_coming_soon, false) = false AND COALESCE(is_demo, false) = false",
       [restaurant_id]
     );
     const restaurant = rRes.rows[0];
@@ -337,7 +337,7 @@ router.post(
         const primaryRid = String(restaurant_id);
         const ordered = [primaryRid, ...rids.filter((r) => r !== primaryRid)];
         const rAll = await db.query(
-          "SELECT id, lat, lng, address, commission_pct FROM restaurants WHERE id = ANY($1) AND status = 'approved' AND COALESCE(is_coming_soon, false) = false",
+          "SELECT id, lat, lng, address, commission_pct FROM restaurants WHERE id = ANY($1) AND status = 'approved' AND COALESCE(is_coming_soon, false) = false AND COALESCE(is_demo, false) = false",
           [ordered]
         );
         const rMap = Object.fromEntries(rAll.rows.map((r) => [String(r.id), r]));
@@ -498,7 +498,7 @@ async function placeMultiGroupOrder(req, res) {
     const restIds = groups.map((g) => g.restaurant_id).filter(Boolean);
     if (!restIds.length) throw { status: 400, message: 'groups with restaurant_id are required' };
     const rRes = await client.query(
-      "SELECT * FROM restaurants WHERE id = ANY($1) AND status = 'approved' AND COALESCE(is_coming_soon, false) = false",
+      "SELECT * FROM restaurants WHERE id = ANY($1) AND status = 'approved' AND COALESCE(is_coming_soon, false) = false AND COALESCE(is_demo, false) = false",
       [restIds]
     );
     const restById = Object.fromEntries(rRes.rows.map((r) => [String(r.id), r]));
@@ -814,7 +814,7 @@ router.post(
       if (payMethod === null) throw { status: 400, message: 'Invalid payment_method' };
 
       const rRes = await client.query(
-        "SELECT * FROM restaurants WHERE id = $1 AND status = 'approved' AND COALESCE(is_coming_soon, false) = false",
+        "SELECT * FROM restaurants WHERE id = $1 AND status = 'approved' AND COALESCE(is_coming_soon, false) = false AND COALESCE(is_demo, false) = false",
         [restaurant_id]
       );
       const restaurant = rRes.rows[0];
@@ -1057,7 +1057,11 @@ router.get(
       pageParams
     );
     // Never expose the delivery OTP (plain or hash) in list responses.
-    for (const o of rows) { delete o.delivery_otp_hash; delete o.delivery_otp_plain; }
+    for (const o of rows) {
+      delete o.delivery_otp_hash; delete o.delivery_otp_plain;
+      delete o.pickup_otp; delete o.pickup_otp_hash;
+      delete o.pickup_otp_attempts; delete o.rider_pickup_attempts;
+    }
     res.json({ orders: rows, total: totalRes.rows[0].n, limit, offset });
   })
 );
@@ -1096,6 +1100,13 @@ router.get(
     const deliveryOtp = order.delivery_otp_plain;
     delete order.delivery_otp_hash;
     delete order.delivery_otp_plain;
+    delete order.pickup_otp_hash;
+    delete order.pickup_otp_attempts;
+    delete order.rider_pickup_attempts;
+    // The pickup code is the customer's own proof on a pickup order;
+    // on a delivery order it is the staff-to-rider code and the
+    // customer never receives it.
+    if (order.order_type !== 'pickup') delete order.pickup_otp;
     if (deliveryOtp && order.order_type !== 'pickup') order.delivery_otp = deliveryOtp;
     const items = await db.query('SELECT * FROM order_items WHERE order_id = $1', [order.id]);
     // Queue transparency: orders at this restaurant placed before mine, still active

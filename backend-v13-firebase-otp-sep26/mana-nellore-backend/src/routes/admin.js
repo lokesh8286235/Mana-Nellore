@@ -800,7 +800,9 @@ router.post(
     if (!rows[0]) return res.status(404).json({ error: 'Restaurant not found' });
     if (!rows[0].owner_id) return res.status(404).json({ error: 'Restaurant has no owner account' });
     const hash = await bcrypt.hash(password, 12);
-    await db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, rows[0].owner_id]);
+    await db.query(
+      'UPDATE users SET password_hash = $1, token_version = COALESCE(token_version, 0) + 1 WHERE id = $2',
+      [hash, rows[0].owner_id]);
     await audit(req, 'restaurant_password_reset', 'restaurant', req.params.id, {});
     res.json({ ok: true });
   })
@@ -1010,6 +1012,9 @@ router.get(
     const order = rows[0];
     if (!order) return res.status(404).json({ error: 'Order not found' });
     delete order.delivery_otp_hash;
+    delete order.pickup_otp_hash;
+    delete order.pickup_otp_attempts;
+    delete order.rider_pickup_attempts;
     const items = await db.query('SELECT * FROM order_items WHERE order_id = $1', [order.id]);
     res.json({ order: { ...order, items: items.rows } });
   })
@@ -1903,7 +1908,11 @@ router.get(
     const { rows } = await db.query(
       "SELECT * FROM restaurant_applications ORDER BY created_at DESC"
     );
-    res.json({ applications: rows.map((r) => secure.decryptAndMaskRow(r, APPLICATION_SECRET_FIELDS, RESTAURANT_MASK_FIELDS)) });
+    res.json({ applications: rows.map((r) => {
+      const shaped = secure.decryptAndMaskRow(r, APPLICATION_SECRET_FIELDS, RESTAURANT_MASK_FIELDS);
+      delete shaped.password_hash;
+      return shaped;
+    }) });
   })
 );
 
@@ -1926,18 +1935,26 @@ router.put(
       [status, admin_note || null, app.id]);
 
     if (status === 'approved') {
-      // Find or create the owner's restaurant_owner profile (same phone, own profile)
+      // Find or create the owner's restaurant_owner profile (same phone, own
+      // profile). The login password chosen at apply time was held as a
+      // hash on the application (no unverified credential existed before
+      // approval); it becomes the account password now. An existing
+      // account keeps its current password — approval never overwrites it.
       let uRes = await db.query(
         "SELECT * FROM users WHERE phone = $1 AND role = 'restaurant_owner'", [app.phone]
       );
       let owner = uRes.rows[0];
       if (!owner) {
         const c = await db.query(
-          "INSERT INTO users (phone, name, role) VALUES ($1, $2, 'restaurant_owner') RETURNING *",
-          [app.phone, app.owner_name]
+          "INSERT INTO users (phone, name, role, password_hash) VALUES ($1, $2, 'restaurant_owner', $3) RETURNING *",
+          [app.phone, app.owner_name, app.password_hash || null]
         );
         owner = c.rows[0];
+      } else if (!owner.password_hash && app.password_hash) {
+        await db.query('UPDATE users SET password_hash = $1 WHERE id = $2',
+          [app.password_hash, owner.id]);
       }
+      await db.query('UPDATE restaurant_applications SET password_hash = NULL WHERE id = $1', [app.id]);
       // Confidential storage: the restaurant keeps only the last 4 Aadhar
       // digits + a verified flag — never the full number. If the number
       // cannot be read (encrypted, no key yet) the original value is
@@ -1966,6 +1983,7 @@ router.put(
         `"${app.restaurant_name}" is verified and open for business on Mana Nellore!`);
       await audit(req, 'application_approved', 'restaurant', rRes.rows[0].id, { application_id: app.id });
     } else {
+      await db.query('UPDATE restaurant_applications SET password_hash = NULL WHERE id = $1', [app.id]);
       await audit(req, 'application_rejected', 'restaurant_application', app.id, { admin_note });
     }
     res.json({ ok: true, status });
@@ -1993,8 +2011,8 @@ router.post(
     }
     // FSSAI optional at onboarding (collected later); null/empty -> null.
     const cleanAadhar = String(aadhar || '').replace(/\D/g, '');
-    if (cleanAadhar && !/^\d{12}$/.test(cleanAadhar)) {
-      return res.status(400).json({ error: 'Aadhar must be 12 digits' });
+    if (cleanAadhar && !secure.validAadhar(cleanAadhar)) {
+      return res.status(400).json({ error: 'Enter a valid 12-digit Aadhar number' });
     }
     // Optional bank details (settlements): validated + encrypted on write.
     const bankErr = bank.validateBankFields({ bank_account, ifsc, upi_id });

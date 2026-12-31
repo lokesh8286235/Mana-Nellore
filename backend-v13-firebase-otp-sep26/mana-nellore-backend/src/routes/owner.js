@@ -1,6 +1,7 @@
 // Restaurant owner portal. Every query is scoped to the owner's own
 // restaurant — an owner can never see or touch another restaurant's data.
 const express = require('express');
+const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { authenticate, requireRole, ah } = require('../middleware/auth');
 
@@ -37,6 +38,37 @@ function normSlots(v) {
   return ok.length ? ok : ['all'];
 }
 
+// ---- Input validation helpers (2026-12-31 Play fix) ----
+// Every owner write validates types/ranges/lengths server-side and
+// answers 400, never a DB-constraint 500.
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+function validTimeOrNull(v) {
+  if (v == null || v === '') return null;
+  return typeof v === 'string' && TIME_RE.test(v) ? v.slice(0, 5) : undefined;
+}
+function validLatLng(lat, lng) {
+  const la = lat == null || lat === '' ? null : Number(lat);
+  const ln = lng == null || lng === '' ? null : Number(lng);
+  if (la !== null && (!Number.isFinite(la) || la < -90 || la > 90)) return null;
+  if (ln !== null && (!Number.isFinite(ln) || ln < -180 || ln > 180)) return null;
+  return { lat: la, lng: ln };
+}
+// Photo fields hold either an uploaded https URL or a resized
+// data:image URL from the app. Anything else (javascript:, huge
+// blobs, arbitrary strings) is rejected.
+function validPhotoUrl(v) {
+  if (v == null || v === '') return null;
+  const str = String(v);
+  if (/^https:\/\/[^\s]{1,2000}$/.test(str)) return str;
+  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(str) && str.length <= 2000000) return str;
+  return undefined;
+}
+function validPricePaise(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 10000000) return undefined;
+  return Math.round(n);
+}
+
 async function notify(dbConn, userId, title, body) {
   await dbConn.query('INSERT INTO notifications (user_id, title, body) VALUES ($1, $2, $3)', [
     userId, title, body
@@ -44,23 +76,43 @@ async function notify(dbConn, userId, title, body) {
 }
 
 let prepHistoryTableReady = false;
-async function transition(orderId, status, by) {
+// Conditional transition (2026-12-31 Play fix): the UPDATE only lands
+// when the order is still in one of `fromStatuses`, so two staff phones
+// tapping Accept and Reject at once cannot both win — the loser gets
+// rowCount 0 and the handler answers 409. Returns true when applied.
+async function transition(orderId, status, by, fromStatuses) {
   const { rows } = await db.query('SELECT timeline, restaurant_id FROM orders WHERE id = $1', [orderId]);
   const timeline = (rows[0] && rows[0].timeline) || [];
   const restaurantId = rows[0] && rows[0].restaurant_id;
   timeline.push({ status, at: new Date().toISOString(), by });
-  // "Packed fresh" stamp: the moment the kitchen taps Ready for pickup
-  // Also generate pickup OTP for the rider
+  // "Packed fresh" stamp: the moment the kitchen taps Ready for pickup.
+  // Also generate the pickup code. One code, two directions: on a
+  // delivery order staff read it TO the rider; on a pickup order the
+  // customer shows it and staff type it blind (it is stripped from the
+  // owner payload for pickup orders — see sanitizeOwnerOrder). The
+  // bcrypt hash is what verification compares; plain stays only so the
+  // rightful holder (staff for delivery, customer for pickup) can read
+  // it, exactly like delivery_otp_plain.
   let pickupOtp = null;
+  let pickupHash = null;
   if (status === 'ready') {
     pickupOtp = String(require('crypto').randomInt(1000, 10000)); // 4-digit OTP (secure RNG)
+    pickupHash = await bcrypt.hash(pickupOtp, 8);
   }
   const packed = status === 'ready' ? ', packed_at = now()' : '';
-  const otpSet = status === 'ready' ? ', pickup_otp = $4' : '';
-  const params = status === 'ready' 
-    ? [status, JSON.stringify(timeline), orderId, pickupOtp]
+  const otpSet = status === 'ready'
+    ? ', pickup_otp = $4, pickup_otp_hash = $5, pickup_otp_attempts = 0, rider_pickup_attempts = 0' : '';
+  const params = status === 'ready'
+    ? [status, JSON.stringify(timeline), orderId, pickupOtp, pickupHash]
     : [status, JSON.stringify(timeline), orderId];
-  await db.query(`UPDATE orders SET status = $1, timeline = $2::jsonb${packed}${otpSet} WHERE id = $3`, params);
+  let guard = '';
+  if (Array.isArray(fromStatuses) && fromStatuses.length) {
+    params.push(fromStatuses);
+    guard = ` AND status = ANY($${params.length})`;
+  }
+  const upd = await db.query(
+    `UPDATE orders SET status = $1, timeline = $2::jsonb${packed}${otpSet} WHERE id = $3${guard}`, params);
+  if (!upd.rowCount) return false;
   // Log prep time for restaurant readiness predictions (Phase 5)
   if (status === 'ready' && restaurantId) {
     try {
@@ -96,6 +148,7 @@ async function transition(orderId, status, by) {
   if (status === 'ready') {
     try { await dispatchOrder(orderId); } catch (e) { console.error('[dispatch] ready dispatch failed', e.message); }
   }
+  return true;
 }
 
 // ---- Restaurant profile ----
@@ -110,7 +163,12 @@ router.post(
     if (existing) return res.status(409).json({ error: 'Restaurant already registered' });
     const { name, description, address, lat, lng, phone, image_url, fssai, opens_at, closes_at, opens_at_we, closes_at_we,
       account_holder_name, bank_account, ifsc, upi_id, cancelled_cheque_photo } = req.body;
-    if (!name) return res.status(400).json({ error: 'Restaurant name is required' });
+    if (!name || !String(name).trim()) return res.status(400).json({ error: 'Restaurant name is required' });
+    if (String(name).length > 120) return res.status(400).json({ error: 'Restaurant name is too long' });
+    const pin = validLatLng(lat, lng);
+    if (!pin) return res.status(400).json({ error: 'Invalid restaurant location' });
+    const img = validPhotoUrl(image_url);
+    if (img === undefined) return res.status(400).json({ error: 'Invalid restaurant photo' });
     // Optional bank details (settlements): validated + encrypted on write.
     const bankErr = bank.validateBankFields({ bank_account, ifsc, upi_id });
     if (bankErr) return res.status(400).json({ error: bankErr });
@@ -120,9 +178,11 @@ router.post(
          (owner_id, name, description, address, lat, lng, phone, image_url, fssai, opens_at, closes_at, opens_at_we, closes_at_we,
           account_holder_name, bank_account, bank_account_last4, ifsc, upi_id, cancelled_cheque_photo)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *`,
-      [req.user.id, name, description || null, address || null, lat || null, lng || null,
-       phone || null, image_url || null, fssai || null, opens_at || null, closes_at || null,
-       opens_at_we || null, closes_at_we || null,
+      [req.user.id, String(name).trim(), description ? String(description).slice(0, 1000) : null,
+       address ? String(address).slice(0, 500) : null, pin.lat, pin.lng,
+       phone ? String(phone).slice(0, 20) : null, img, fssai ? String(fssai).trim().slice(0, 30) : null,
+       validTimeOrNull(opens_at) || null, validTimeOrNull(closes_at) || null,
+       validTimeOrNull(opens_at_we) || null, validTimeOrNull(closes_at_we) || null,
        bw.account_holder_name, bw.bank_account, bw.bank_account_last4, bw.ifsc, bw.upi_id,
        bw.cancelled_cheque_photo]
     );
@@ -153,6 +213,47 @@ router.put(
     const fields = ['name', 'description', 'address', 'lat', 'lng', 'phone', 'image_url', 'fssai',
       'chef_name', 'chef_photo', 'chef_story', 'gstin', 'birthday_dessert',
       'opens_at', 'closes_at', 'opens_at_we', 'closes_at_we', 'cuisines', 'is_pure_veg'];
+    // Server-side validation (2026-12-31): types, ranges, lengths.
+    const caps = { name: 120, description: 1000, address: 500, phone: 20, fssai: 30,
+      chef_name: 100, chef_story: 1000, gstin: 20 };
+    for (const [f, cap] of Object.entries(caps)) {
+      if (req.body[f] !== undefined && req.body[f] !== null &&
+          (typeof req.body[f] !== 'string' || req.body[f].length > cap)) {
+        return res.status(400).json({ error: `${f} is invalid or too long` });
+      }
+    }
+    if (req.body.name !== undefined && !String(req.body.name || '').trim()) {
+      return res.status(400).json({ error: 'Restaurant name is required' });
+    }
+    if (req.body.lat !== undefined || req.body.lng !== undefined) {
+      const cur = await db.query('SELECT lat, lng FROM restaurants WHERE id = $1', [id]);
+      const pin = validLatLng(
+        req.body.lat !== undefined ? req.body.lat : cur.rows[0].lat,
+        req.body.lng !== undefined ? req.body.lng : cur.rows[0].lng);
+      if (!pin) return res.status(400).json({ error: 'Invalid restaurant location' });
+      req.body.lat = pin.lat; req.body.lng = pin.lng;
+    }
+    for (const f of ['image_url', 'chef_photo']) {
+      if (req.body[f] !== undefined) {
+        const v = validPhotoUrl(req.body[f]);
+        if (v === undefined) return res.status(400).json({ error: 'Invalid photo' });
+        req.body[f] = v;
+      }
+    }
+    for (const f of ['opens_at', 'closes_at', 'opens_at_we', 'closes_at_we']) {
+      if (req.body[f] !== undefined) {
+        const v = validTimeOrNull(req.body[f]);
+        if (v === undefined) return res.status(400).json({ error: 'Opening hours must be HH:MM' });
+        req.body[f] = v;
+      }
+    }
+    if (req.body.cuisines !== undefined) {
+      if (!Array.isArray(req.body.cuisines) ||
+          req.body.cuisines.some((c) => typeof c !== 'string' || c.length > 40)) {
+        return res.status(400).json({ error: 'Cuisines must be a list of short names' });
+      }
+      req.body.cuisines = req.body.cuisines.map((c) => c.trim()).filter(Boolean).slice(0, 12);
+    }
     const sets = [];
     const params = [];
     for (const f of fields) {
@@ -163,18 +264,20 @@ router.put(
     }
     // Bank details: validated + encrypted on write. Setting a new account /
     // IFSC / UPI resets bank_verified — the new details need re-verification.
-    // EXPLICIT-CLEAR semantics (2026-11-27): a bank field PRESENT in the
-    // body with an empty value CLEARS the stored column (sets NULL); an
-    // absent field is untouched. The old code skipped null write-values, so
-    // clearing a saved field silently kept it — the fake test details on
-    // Test Kitchen could not be removed from the app at all.
-    if (req.body.bank_account !== undefined || req.body.ifsc !== undefined ||
-        req.body.upi_id !== undefined || req.body.account_holder_name !== undefined ||
-        req.body.cancelled_cheque_photo !== undefined) {
-      const bankErr = bank.validateBankFields(req.body);
+    // KEEP semantics (2026-12-31 Play fix, supersedes explicit-clear): the
+    // owner payload only ever carries masked bank values, so a bank field
+    // sent back blank or still masked ("••••1234") means KEEP the saved
+    // value — it must never overwrite the stored secret with a mask or
+    // wipe it on an unrelated profile save. Removing payout details is
+    // the explicit DELETE /api/owner/restaurant/bank.
+    const bankBody = {};
+    for (const f of ['account_holder_name', 'bank_account', 'ifsc', 'upi_id', 'cancelled_cheque_photo']) {
+      if (req.body[f] !== undefined && !bank.isBlankOrMasked(req.body[f])) bankBody[f] = req.body[f];
+    }
+    if (Object.keys(bankBody).length) {
+      const bankErr = bank.validateBankFields(bankBody);
       if (bankErr) return res.status(400).json({ error: bankErr });
-      const bw = bank.bankWriteValues(req.body);
-      // body field -> stored columns (bank_account also drives last4).
+      const bw = bank.bankWriteValues(bankBody);
       const bankColFor = {
         account_holder_name: ['account_holder_name'],
         bank_account: ['bank_account', 'bank_account_last4'],
@@ -183,19 +286,15 @@ router.put(
         cancelled_cheque_photo: ['cancelled_cheque_photo'],
       };
       for (const [bodyField, cols] of Object.entries(bankColFor)) {
-        if (req.body[bodyField] === undefined) continue;
-        const cleared = req.body[bodyField] === null || req.body[bodyField] === '';
+        if (bankBody[bodyField] === undefined) continue;
         for (const c of cols) {
-          if (cleared) {
-            params.push(null);
-            sets.push(`${c} = $${params.length}`);
-          } else if (bw[c] !== null) {
+          if (bw[c] !== null) {
             params.push(bw[c]);
             sets.push(`${c} = $${params.length}`);
           }
         }
       }
-      if (req.body.bank_account !== undefined || req.body.ifsc !== undefined || req.body.upi_id !== undefined) {
+      if (bankBody.bank_account !== undefined || bankBody.ifsc !== undefined || bankBody.upi_id !== undefined) {
         sets.push('bank_verified = false');
       }
     }
@@ -234,10 +333,19 @@ router.put(
   ah(async (req, res) => {
     const id = await requireRestaurant(req, res);
     if (!id) return;
-    const { opens_at, closes_at, opens_at_we, closes_at_we } = req.body;
+    const hrs = {};
+    for (const f of ['opens_at', 'closes_at', 'opens_at_we', 'closes_at_we']) {
+      const v = validTimeOrNull(req.body[f]);
+      if (v === undefined) return res.status(400).json({ error: 'Opening hours must be HH:MM' });
+      hrs[f] = v;
+    }
+    if ((hrs.opens_at && hrs.closes_at && hrs.opens_at >= hrs.closes_at) ||
+        (hrs.opens_at_we && hrs.closes_at_we && hrs.opens_at_we >= hrs.closes_at_we)) {
+      return res.status(400).json({ error: 'Opening time must be before closing time' });
+    }
     const { rows } = await db.query(
       'UPDATE restaurants SET opens_at = $1, closes_at = $2, opens_at_we = $3, closes_at_we = $4 WHERE id = $5 RETURNING *',
-      [opens_at || null, closes_at || null, opens_at_we || null, closes_at_we || null, id]
+      [hrs.opens_at, hrs.closes_at, hrs.opens_at_we, hrs.closes_at_we, id]
     );
     res.json({ restaurant: bank.shapeOwnerRestaurant(rows[0]) });
   })
@@ -302,10 +410,11 @@ router.post(
     const id = await requireRestaurant(req, res);
     if (!id) return;
     const { name, sort_order } = req.body;
-    if (!name) return res.status(400).json({ error: 'Category name is required' });
+    if (!name || !String(name).trim()) return res.status(400).json({ error: 'Category name is required' });
+    if (String(name).length > 80) return res.status(400).json({ error: 'Category name is too long' });
     const { rows } = await db.query(
       'INSERT INTO categories (restaurant_id, name, sort_order) VALUES ($1, $2, $3) RETURNING *',
-      [id, name, sort_order || 0]
+      [id, String(name).trim(), Number.isInteger(Number(sort_order)) ? Number(sort_order) : 0]
     );
     res.status(201).json({ category: rows[0] });
   })
@@ -412,8 +521,17 @@ router.post(
     if (!id) return;
     const { category_id, name, description, image_url, price_paise, veg, available, prep_minutes, sort_order,
       meal_slot, is_combo, allergens, calories, calories_kcal, protein_g, protein } = req.body;
-    if (!name || price_paise == null) {
+    if (!name || !String(name).trim() || price_paise == null) {
       return res.status(400).json({ error: 'Name and price_paise are required' });
+    }
+    if (String(name).length > 120) return res.status(400).json({ error: 'Dish name is too long' });
+    const price = validPricePaise(price_paise);
+    if (price === undefined) return res.status(400).json({ error: 'Price must be a valid amount' });
+    const itemImg = validPhotoUrl(image_url);
+    if (itemImg === undefined) return res.status(400).json({ error: 'Invalid dish photo' });
+    const prep = prep_minutes == null || prep_minutes === '' ? 20 : Number(prep_minutes);
+    if (!Number.isInteger(prep) || prep < 1 || prep > 240) {
+      return res.status(400).json({ error: 'Prep time must be 1-240 minutes' });
     }
     if (category_id) {
       const c = await db.query('SELECT id FROM categories WHERE id = $1 AND restaurant_id = $2', [
@@ -443,9 +561,10 @@ router.post(
          (restaurant_id, category_id, name, description, image_url, price_paise, veg, available, prep_minutes, sort_order,
           meal_slot, is_combo, allergens, calories, protein_g)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15) RETURNING *`,
-      [id, category_id || null, name, description || null, image_url || null,
-       Math.round(Number(price_paise)), !!veg, available !== false,
-       prep_minutes || 20, sort_order || 0,
+      [id, category_id || null, String(name).trim(),
+       description ? String(description).slice(0, 1000) : null, itemImg,
+       price, !!veg, available !== false,
+       prep, Number.isInteger(Number(sort_order)) ? Number(sort_order) : 0,
        normSlots(meal_slot),
        !!is_combo, JSON.stringify(Array.isArray(allergens) ? allergens : []), cal, prot]
     );
@@ -469,7 +588,24 @@ router.put(
         if (f === 'protein' && req.body.protein_g !== undefined) continue;
         let v = req.body[f];
         const col = f === 'calories_kcal' ? 'calories' : (f === 'protein' ? 'protein_g' : f);
-        if (f === 'price_paise') v = Math.round(Number(v));
+        if (f === 'price_paise') {
+          v = validPricePaise(v);
+          if (v === undefined) return res.status(400).json({ error: 'Price must be a valid amount' });
+        }
+        if (f === 'name' && (!String(v || '').trim() || String(v).length > 120)) {
+          return res.status(400).json({ error: 'Dish name is required (max 120 characters)' });
+        }
+        if (f === 'description' && v != null) v = String(v).slice(0, 1000);
+        if (f === 'image_url') {
+          v = validPhotoUrl(v);
+          if (v === undefined) return res.status(400).json({ error: 'Invalid dish photo' });
+        }
+        if (f === 'prep_minutes') {
+          v = Number(v);
+          if (!Number.isInteger(v) || v < 1 || v > 240) {
+            return res.status(400).json({ error: 'Prep time must be 1-240 minutes' });
+          }
+        }
         if (f === 'meal_slot') v = normSlots(v);
         if (f === 'calories' || f === 'calories_kcal') {
           if (v === null || v === '') v = null;
@@ -553,13 +689,32 @@ router.post(
     const id = await requireRestaurant(req, res);
     if (!id) return;
     const { name, required, max_select, options } = req.body;
-    if (!name) return res.status(400).json({ error: 'name is required' });
+    if (!name || !String(name).trim()) return res.status(400).json({ error: 'name is required' });
+    if (String(name).length > 80) return res.status(400).json({ error: 'name is too long' });
+    const ms = max_select == null ? 1 : Number(max_select);
+    if (!Number.isInteger(ms) || ms < 1 || ms > 20) {
+      return res.status(400).json({ error: 'max_select must be an integer 1-20' });
+    }
+    if (options !== undefined) {
+      if (!Array.isArray(options) || options.length > 50) {
+        return res.status(400).json({ error: 'options must be an array of at most 50' });
+      }
+      for (const o of options) {
+        if (!o || !String(o.name || '').trim() || String(o.name).length > 80) {
+          return res.status(400).json({ error: 'Every option needs a name' });
+        }
+        const op = Number(o.price_paise || 0);
+        if (!Number.isFinite(op) || op < 0 || op > 100000) {
+          return res.status(400).json({ error: 'Option price must be 0-100000 paise' });
+        }
+      }
+    }
     const chk = await db.query('SELECT id FROM menu_items WHERE id = $1 AND restaurant_id = $2', [req.params.itemId, id]);
     if (!chk.rows[0]) return res.status(404).json({ error: 'Item not found' });
     const g = await db.query(
       `INSERT INTO customization_groups (menu_item_id, name, required, max_select)
        VALUES ($1, $2, $3, $4) RETURNING *`,
-      [req.params.itemId, name, !!required, max_select || 1]
+      [req.params.itemId, String(name).trim(), !!required, ms]
     );
     const group = g.rows[0];
     if (Array.isArray(options) && options.length) {
@@ -567,7 +722,8 @@ router.post(
       await db.query(
         `INSERT INTO customization_options (group_id, name, price_paise, sort)
          SELECT $1, n, p, s FROM unnest($2::text[], $3::int[], $4::int[]) AS t(n, p, s)`,
-        [group.id, options.map((o) => o.name), options.map((o) => o.price_paise || 0), options.map((_, i) => i)]
+        [group.id, options.map((o) => String(o.name).trim()),
+         options.map((o) => Math.round(Number(o.price_paise || 0))), options.map((_, i) => i)]
       );
     }
     res.json({ group });
@@ -658,11 +814,41 @@ router.put(
 );
 
 // ---- Orders ----
-// Strip fields the restaurant must never see (customer delivery OTP, hashes)
+// Owner order payload allowlist-by-removal (2026-12-31 Play fix): the
+// kitchen keeps what the Partner UI shows — customer name + phone
+// (tap-to-call), city, items, status, rider name/phone — and nothing
+// else personal. Full home address lines, address/delivery lat-lng,
+// the share-tracking token, recipient phone and dispatch internals
+// never leave the server toward an owner token.
 function sanitizeOwnerOrder(o) {
   if (!o) return o;
   delete o.delivery_otp_hash;
   delete o.delivery_otp_plain;
+  delete o.pickup_otp_hash;
+  delete o.pickup_otp_attempts;
+  delete o.rider_pickup_attempts;
+  // Pickup code direction: on a pickup order the code is the
+  // CUSTOMER's proof — staff must type it blind, so it is never in
+  // the owner payload. On a delivery order staff read the code to
+  // the rider, so it stays only while the order is ready.
+  if (o.order_type === 'pickup' || o.status !== 'ready') delete o.pickup_otp;
+  // Customer PII the kitchen does not need.
+  delete o.line1;
+  delete o.line2;
+  delete o.customer_address;
+  delete o.address_id;
+  delete o.addr_lat;
+  delete o.addr_lng;
+  delete o.delivery_lat;
+  delete o.delivery_lng;
+  delete o.delivery_label;
+  delete o.share_token;
+  delete o.recipient_phone;
+  // Dispatch internals.
+  delete o.offered_to_rider_id;
+  delete o.offer_expires_at;
+  delete o.offer_history;
+  delete o.dispatch_attempted_at;
   // Restaurants see item prices only — never the customer bill.
   delete o.subtotal_paise;
   delete o.discount_paise;
@@ -777,18 +963,35 @@ router.put(
     }
     // Pickup handover: the customer shows a 4-digit code; verify it like the
     // rider pickup OTP (rider.js) — a bare tap must never mark it collected.
-    // Dine-in has no code, so it stays a bare tap.
+    // Dine-in has no code, so it stays a bare tap. Wrong codes are capped
+    // per order (5): after that the code is locked and support must help —
+    // 10,000 guesses must never be brute-forceable (2026-12-31 Play fix).
     if (req.params.action === 'served' && order.order_type === 'pickup') {
-      const code = String(req.body.pickup_otp || '').trim();
+      const code = String((req.body || {}).pickup_otp || '').trim();
       if (!/^\d{4}$/.test(code)) {
         return res.status(400).json({ error: 'Enter the 4-digit pickup code from the customer' });
       }
-      if (!order.pickup_otp || code !== String(order.pickup_otp)) {
+      if (Number(order.pickup_otp_attempts || 0) >= 5) {
+        return res.status(429).json({
+          error: 'Too many wrong pickup codes for this order. Please contact Floop support.',
+          code: 'pickup_code_locked'
+        });
+      }
+      const okCode = order.pickup_otp_hash
+        ? await bcrypt.compare(code, order.pickup_otp_hash)
+        : (!!order.pickup_otp && code === String(order.pickup_otp));
+      if (!okCode) {
+        await db.query(
+          'UPDATE orders SET pickup_otp_attempts = COALESCE(pickup_otp_attempts, 0) + 1 WHERE id = $1',
+          [order.id]);
         return res.status(400).json({ error: 'Wrong pickup code. Ask the customer for the correct code.' });
       }
     }
 
-    await transition(order.id, rule.to, 'restaurant_owner');
+    const applied = await transition(order.id, rule.to, 'restaurant_owner', rule.from);
+    if (!applied) {
+      return res.status(409).json({ error: 'This order was just updated by someone else. Please refresh.' });
+    }
 
     // Owner cancel (placed only — see OWNER_TRANSITIONS): COD-only today, so
     // nothing was ever paid and there is NO refund to process. Paid orders
@@ -1091,6 +1294,9 @@ router.post(
     if (id !== req.params.id) return res.status(403).json({ error: 'Not your restaurant' });
     const { photo_url } = req.body;
     if (!photo_url) return res.status(400).json({ error: 'photo_url is required' });
+    if (validPhotoUrl(photo_url) === undefined) {
+      return res.status(400).json({ error: 'Invalid photo' });
+    }
     const { rows } = await db.query(
       'INSERT INTO restaurant_photos (restaurant_id, photo_url) VALUES ($1, $2) RETURNING id, photo_url, created_at',
       [id, photo_url]
@@ -1109,5 +1315,186 @@ router.delete(
     res.json({ ok: true });
   })
 );
+
+
+// ---- Delete my Partner account (2026-12-31 Play fix) ----
+// POST /api/owner/account/delete { password }  (DELETE /api/owner/account
+// with the same body also works). Restaurant-owner only, password
+// confirmation required. Active orders block with 409 — a kitchen must
+// finish or hand over live orders first. Otherwise, in ONE transaction:
+//   * menu, categories, photos, tables, banners, collection links, open
+//     alerts and restaurant favourites are deleted;
+//   * if the restaurant has order/settlement history, the restaurant row
+//     is ANONYMIZED in place (name "Deleted restaurant", address/phone/
+//     pin/bank/Aadhaar/FSSAI/GSTIN/chef details nulled, status suspended,
+//     owner unlinked) so legally-needed order + settlement records stay
+//     intact for accounting, with no personal data attached;
+//   * with no history, the restaurant row is deleted outright;
+//   * applications for the phone (Aadhaar/bank/password hash), push
+//     tokens, notifications and the owner user row are deleted — login
+//     then fails and old tokens die with the row (authenticate 401s).
+async function deleteOwnerAccount(req, res) {
+  const password = req.body && req.body.password;
+  if (!password || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Enter your password to delete your account' });
+  }
+  const client = await db.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const uRes = await client.query(
+      'SELECT id, phone, password_hash FROM users WHERE id = $1 AND role = $2 FOR UPDATE',
+      [req.user.id, 'restaurant_owner']);
+    const user = uRes.rows[0];
+    if (!user) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Account not found' });
+    }
+    if (!user.password_hash || !(await bcrypt.compare(password, user.password_hash))) {
+      await client.query('ROLLBACK');
+      return res.status(401).json({ error: 'Password is incorrect' });
+    }
+    const rRes = await client.query(
+      'SELECT id FROM restaurants WHERE owner_id = $1 FOR UPDATE', [user.id]);
+    const restaurant = rRes.rows[0] || null;
+    let anonymizedHistory = false;
+    if (restaurant) {
+      const active = await client.query(
+        `SELECT COUNT(*)::int AS n FROM orders
+          WHERE restaurant_id = $1
+            AND status IN ('placed','accepted','preparing','ready','picked_up','on_way')`,
+        [restaurant.id]);
+      if (active.rows[0].n > 0) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: 'active_orders',
+          active_orders: active.rows[0].n,
+          message: `You have ${active.rows[0].n} active order${active.rows[0].n > 1 ? 's' : ''}. ` +
+            'Please complete them before deleting your account.'
+        });
+      }
+      const history = await client.query(
+        `SELECT (SELECT COUNT(*)::int FROM orders WHERE restaurant_id = $1) AS orders,
+                (SELECT COUNT(*)::int FROM settlements WHERE restaurant_id = $1) AS settlements`,
+        [restaurant.id]);
+      anonymizedHistory = history.rows[0].orders > 0 || history.rows[0].settlements > 0;
+      // Optional-table deletes are savepoint-guarded: a missing table
+      // must not abort the whole deletion transaction.
+      const optionalDelete = async (sql, params) => {
+        await client.query('SAVEPOINT del_sp');
+        try {
+          await client.query(sql, params);
+          await client.query('RELEASE SAVEPOINT del_sp');
+        } catch (e) {
+          await client.query('ROLLBACK TO SAVEPOINT del_sp');
+          await client.query('RELEASE SAVEPOINT del_sp');
+        }
+      };
+      // Dish favourites point at menu ids; clear them before the menu goes.
+      await optionalDelete(
+        `DELETE FROM favorites WHERE entity_type = 'dish'
+           AND entity_id IN (SELECT id::text FROM menu_items WHERE restaurant_id = $1)`,
+        [restaurant.id]);
+      await optionalDelete(
+        "DELETE FROM favorites WHERE entity_type = 'restaurant' AND entity_id = $1",
+        [String(restaurant.id)]);
+      await client.query('DELETE FROM menu_items WHERE restaurant_id = $1', [restaurant.id]);
+      await client.query('DELETE FROM categories WHERE restaurant_id = $1', [restaurant.id]);
+      await client.query('DELETE FROM restaurant_photos WHERE restaurant_id = $1', [restaurant.id]);
+      await client.query('DELETE FROM tables WHERE restaurant_id = $1', [restaurant.id]);
+      await optionalDelete('DELETE FROM banner_promotions WHERE restaurant_id = $1', [restaurant.id]);
+      await optionalDelete('DELETE FROM collection_restaurants WHERE restaurant_id = $1', [restaurant.id]);
+      await optionalDelete('DELETE FROM restaurant_open_alerts WHERE restaurant_id = $1', [restaurant.id]);
+      await optionalDelete(
+        "DELETE FROM ratings WHERE ratee_type = 'restaurant' AND ratee_id = $1",
+        [restaurant.id]);
+      if (anonymizedHistory) {
+        await client.query(
+          `UPDATE restaurants SET
+             owner_id = NULL, name = 'Deleted restaurant', description = NULL,
+             address = NULL, lat = NULL, lng = NULL, phone = NULL,
+             image_url = NULL, fssai = NULL, fssai_license = NULL,
+             aadhar = NULL, aadhar_last4 = NULL, aadhar_verified = false,
+             account_holder_name = NULL, bank_account = NULL,
+             bank_account_last4 = NULL, ifsc = NULL, upi_id = NULL,
+             cancelled_cheque_photo = NULL, bank_verified = false,
+             chef_name = NULL, chef_photo = NULL, chef_story = NULL,
+             gstin = NULL, cuisines = '{}', is_pure_veg = false,
+             is_demo = false, is_coming_soon = false, is_open = false,
+             verified = false, rating_avg = 0, status = 'suspended',
+             updated_at = NOW()
+           WHERE id = $1`,
+          [restaurant.id]);
+      } else {
+        await client.query('DELETE FROM restaurants WHERE id = $1', [restaurant.id]);
+      }
+    }
+    // Applications carry Aadhaar/bank/password hash for this phone.
+    if (user.phone) {
+      await client.query(
+        'DELETE FROM restaurant_applications WHERE RIGHT(phone, 10) = RIGHT($1, 10)',
+        [user.phone]);
+      await client.query('DELETE FROM otp_codes WHERE phone = $1', [user.phone]);
+    }
+    // Personal rows (most also cascade from users; explicit for safety
+    // where a live FK might differ from the repo schema). A failed
+    // optional-table delete must not abort the transaction, so each is
+    // savepoint-guarded via its own catch on a subtransaction.
+    const personalDeletes = [
+      ['push_tokens', 'user_id'], ['notifications', 'user_id'],
+      ['addresses', 'user_id'], ['support_tickets', 'user_id'],
+      ['callback_requests', 'user_id'], ['student_applications', 'user_id'],
+      ['restaurant_open_alerts', 'user_id'], ['coupon_issuances', 'user_id'],
+      ['notification_preferences', 'user_id'], ['push_send_log', 'user_id'],
+      ['notification_dedupe', 'user_id'],
+    ];
+    for (const [table, col] of personalDeletes) {
+      await client.query('SAVEPOINT del_sp');
+      try {
+        await client.query(`DELETE FROM ${table} WHERE ${col} = $1`, [user.id]);
+        await client.query('RELEASE SAVEPOINT del_sp');
+      } catch (e) {
+        await client.query('ROLLBACK TO SAVEPOINT del_sp');
+        await client.query('RELEASE SAVEPOINT del_sp');
+      }
+    }
+    await client.query('SAVEPOINT del_sp');
+    try {
+      await client.query("DELETE FROM favorites WHERE customer_id = $1", [user.id]);
+      await client.query('RELEASE SAVEPOINT del_sp');
+    } catch (e) {
+      await client.query('ROLLBACK TO SAVEPOINT del_sp');
+      await client.query('RELEASE SAVEPOINT del_sp');
+    }
+    // If this user row somehow also placed customer orders, anonymize
+    // them onto the shared deleted-account placeholder (customer.js).
+    const placed = await client.query(
+      'SELECT COUNT(*)::int AS n FROM orders WHERE customer_id = $1', [user.id]);
+    if (placed.rows[0].n > 0) {
+      const DELETED_ID = '00000000-0000-0000-0000-000000000000';
+      await client.query(
+        `INSERT INTO users (id, phone, name, role) VALUES ($1, NULL, 'Deleted account', 'customer')
+         ON CONFLICT (id) DO NOTHING`, [DELETED_ID]);
+      await client.query(
+        `UPDATE orders SET customer_id = $2, delivery_lat = NULL, delivery_lng = NULL,
+           delivery_label = NULL, delivery_note = NULL,
+           recipient_name = NULL, recipient_phone = NULL
+         WHERE customer_id = $1`, [user.id, DELETED_ID]);
+    }
+    const del = await client.query('DELETE FROM users WHERE id = $1', [user.id]);
+    if (!del.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Account not found' });
+    }
+    await client.query('COMMIT');
+    res.json({ ok: true, deleted: true, anonymized_history: anonymizedHistory });
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+router.post('/account/delete', ah(deleteOwnerAccount));
+router.delete('/account', ah(deleteOwnerAccount));
 
 module.exports = router;

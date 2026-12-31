@@ -11,6 +11,7 @@ const { getMoments } = require('../lib/moments-cache');
 
 const router = express.Router();
 
+
 // Rarely-changing public payloads, cached in memory (2026-12-31):
 // /config (pricing rows) 30s, banner promotions 60s. Admin pricing
 // edits invalidate the pricing cache; config/banner staleness is
@@ -27,6 +28,7 @@ router.get(
       `SELECT t.id AS table_id, t.label, r.id AS restaurant_id, r.name AS restaurant_name,
               r.image_url, r.is_open
        FROM tables t JOIN restaurants r ON r.id = t.restaurant_id
+            AND COALESCE(r.is_demo, false) = false
        WHERE t.qr_token = $1 AND r.status = 'approved'`,
       [req.params.token]
     );
@@ -63,10 +65,11 @@ router.get(
 // Address and owner Aadhar are also mandatory. FSSAI is optional at
 // application time (collected later during onboarding); null/empty
 // is stored as null, a provided value is trimmed and stored.
-// Optional `password` (>= 8 chars) sets the owner's login password up
-// front: the restaurant_owner user row is created/found and the bcrypt
-// hash stored, so the owner can log in with a password once approved
-// (approval reuses the same user row and keeps the hash).
+// Optional `password` (>= 8 chars): the bcrypt hash is held ON THE
+// APPLICATION only (2026-12-31 Play fix). No owner login is created for
+// an unverified phone number — approval creates the account with this
+// hash; rejection deletes it. Nobody can squat a restaurant's number
+// by applying with it first.
 router.post(
   '/applications',
   ah(async (req, res) => {
@@ -102,14 +105,33 @@ router.post(
           : 'You have already applied with this mobile number. Your application is under review.'
       });
     }
+    if (String(restaurant_name).length > 120 || String(owner_name).length > 100) {
+      return res.status(400).json({ error: 'Name is too long' });
+    }
     if (!address || !String(address).trim()) {
       return res.status(400).json({ error: 'Restaurant address is required' });
     }
-    if (!aadhar || !/^\d{12}$/.test(String(aadhar).replace(/\D/g, ''))) {
-      return res.status(400).json({ error: 'A valid 12-digit owner Aadhar number is required' });
+    if (String(address).length > 500) {
+      return res.status(400).json({ error: 'Address is too long' });
+    }
+    const aadharDigits = String(aadhar || '').replace(/\D/g, '');
+    if (!secure.validAadhar(aadharDigits)) {
+      return res.status(400).json({ error: 'Enter a valid 12-digit Aadhar number' });
     }
     if (!photo_url) {
       return res.status(400).json({ error: 'A restaurant photo is required to apply' });
+    }
+    const photoStr = String(photo_url);
+    const photoOk = /^https:\/\/[^\s]{1,2000}$/.test(photoStr) ||
+      (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(photoStr) && photoStr.length <= 2000000);
+    if (!photoOk) {
+      return res.status(400).json({ error: 'Invalid restaurant photo' });
+    }
+    const appLat = lat == null || lat === '' ? null : Number(lat);
+    const appLng = lng == null || lng === '' ? null : Number(lng);
+    if ((appLat !== null && (!Number.isFinite(appLat) || appLat < -90 || appLat > 90)) ||
+        (appLng !== null && (!Number.isFinite(appLng) || appLng < -180 || appLng > 180))) {
+      return res.status(400).json({ error: 'Invalid restaurant location' });
     }
     // Optional login password: when present it must be at least 8 chars.
     if (password != null && String(password).length < 8) {
@@ -129,35 +151,22 @@ router.post(
     const _cuisines = (Array.isArray(cuisines) ? cuisines : String(cuisines || '').split(','))
       .map((c) => String(c).trim()).filter(Boolean).slice(0, 12);
     const _desc = description ? String(description).trim().slice(0, 500) : null;
+    // Password hash waits on the application until approval (see header).
+    const passwordHash = password != null ? await bcrypt.hash(String(password), 12) : null;
     const { rows } = await db.query(
       `INSERT INTO restaurant_applications
          (restaurant_name, owner_name, phone, address, lat, lng, fssai, aadhar, photo_url,
           account_holder_name, bank_account, bank_account_last4, ifsc, upi_id, cancelled_cheque_photo,
-          description, cuisines, opens_at, closes_at, opens_at_we, closes_at_we)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id, status`,
-      [restaurant_name, owner_name, digits, address || null, lat || null, lng || null,
-       (fssai && String(fssai).trim() ? String(fssai).trim() : null), secure.encryptField(String(aadhar).replace(/\D/g, '')), photo_url,
+          description, cuisines, opens_at, closes_at, opens_at_we, closes_at_we, password_hash)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING id, status`,
+      [String(restaurant_name).trim(), String(owner_name).trim(), digits,
+       String(address).trim(), appLat, appLng,
+       (fssai && String(fssai).trim() ? String(fssai).trim().slice(0, 30) : null),
+       secure.encryptField(aadharDigits), photoStr,
        bw.account_holder_name, bw.bank_account, bw.bank_account_last4, bw.ifsc, bw.upi_id,
-       bw.cancelled_cheque_photo, _desc, _cuisines, _hrs.opens_at, _hrs.closes_at, _hrs.opens_at_we, _hrs.closes_at_we]
+       bw.cancelled_cheque_photo, _desc, _cuisines, _hrs.opens_at, _hrs.closes_at, _hrs.opens_at_we, _hrs.closes_at_we,
+       passwordHash]
     );
-    // Optional password: create/find the owner's restaurant_owner profile
-    // and store the hash. (The duplicate guard above already rejects a
-    // phone that has an owner profile, so this normally creates the row;
-    // the find branch covers a race.) Approval later reuses this row.
-    if (password != null) {
-      const hash = await bcrypt.hash(String(password), 12);
-      const uRes = await db.query(
-        "SELECT id FROM users WHERE phone = $1 AND role = 'restaurant_owner'", [digits]
-      );
-      if (uRes.rows[0]) {
-        await db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, uRes.rows[0].id]);
-      } else {
-        await db.query(
-          "INSERT INTO users (phone, name, role, password_hash) VALUES ($1, $2, 'restaurant_owner', $3)",
-          [digits, owner_name, hash]
-        );
-      }
-    }
     res.status(201).json({ application: rows[0] });
   })
 );
@@ -278,7 +287,7 @@ router.get(
               bp.starts_at, bp.ends_at
        FROM banner_promotions bp JOIN restaurants r ON r.id = bp.restaurant_id
        WHERE bp.starts_at <= now() AND (bp.ends_at IS NULL OR bp.ends_at > now())
-         AND r.status = 'approved'
+         AND r.status = 'approved' AND COALESCE(r.is_demo, false) = false
        ORDER BY bp.starts_at DESC, bp.created_at DESC`
     );
     const body = { promotions: rows };

@@ -5,6 +5,8 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
+const { ipKeyGenerator } = require('express-rate-limit');
+const crypto = require('crypto');
 const { initDb } = require('./db');
 
 const app = express();
@@ -26,14 +28,15 @@ app.use((req, res, next) => {
   next();
 });
 
-/* CORS: Floop's own surfaces only (bug hunt 2026-12-21: it was wide
-   open). No Origin (native apps' server calls, curl, health checks)
-   is allowed; auth is a Bearer token, never a cookie, so credentials
-   stay off. Vercel previews of our own projects keep working —
-   a preview hostname must start with one of our project names, so a
-   stranger's *.vercel.app site is still refused. Capacitor WebViews
-   (Android https://localhost, iOS capacitor://localhost) are the
-   native apps themselves. */
+/* CORS: Floop's own surfaces only, exact origins pinned
+   (2026-12-31 Play fix: the old preview regex let ANYONE register a
+   frontend-restaurant*.vercel.app project and be allowed, and
+   Origin: null was allowed — both are gone). No Origin header at all
+   (native apps' server calls, curl, health checks) is allowed; auth
+   is a Bearer token, never a cookie, so credentials stay off.
+   Capacitor WebViews (Android https://localhost, iOS
+   capacitor://localhost) are the native apps themselves. Localhost
+   http stays for local development only. */
 const CORS_ORIGINS = new Set([
   'https://frontend-customer-omega.vercel.app',
   'https://frontend-customer-zeta.vercel.app',
@@ -42,31 +45,73 @@ const CORS_ORIGINS = new Set([
   'https://frontend-restaurant-gamma.vercel.app',
   'https://restaurant.floop.co.in',
   'https://rider.floop.co.in',
+  'https://customer.floop.co.in',
+  'https://admin.floop.co.in',
   'https://mana-nellore-admin.vercel.app',
   'https://floop.co.in',
   'https://www.floop.co.in',
   'https://localhost', // Capacitor Android WebView
   'capacitor://localhost', // Capacitor iOS WebView
 ]);
-const CORS_PREVIEW = /^https:\/\/(frontend-customer|frontend-rider|frontend-restaurant|frontend-admin|mana-nellore|floop-customer|floop-rider|floop-restaurant|floop-admin)[a-z0-9-]*\.vercel\.app$/;
 const CORS_LOCAL = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 app.use(cors({
   origin(origin, cb) {
-    if (!origin || origin === 'null') return cb(null, true);
-    cb(null, CORS_ORIGINS.has(origin) || CORS_PREVIEW.test(origin) || CORS_LOCAL.test(origin));
+    if (!origin) return cb(null, true);
+    cb(null, CORS_ORIGINS.has(origin) || CORS_LOCAL.test(origin));
   },
 }));
 const path = require('path');
 app.use('/img', express.static(path.join(__dirname, '../uploads')));
 app.use(express.json({ limit: '2mb' }));
 
-// Rate limiting: general API + strict OTP/auth
+// Rate limiting (2026-12-31 Play fix): authenticated traffic is limited
+// PER TOKEN, not per IP — four staff phones polling orders on one
+// restaurant Wi-Fi/NAT share one IP and used to 429 each other
+// mid-service. Anonymous traffic stays per-IP. The token itself is
+// never stored: the bucket key is its SHA-256.
+function tokenOrIpKey(req) {
+  const h = req.headers.authorization || '';
+  if (h.startsWith('Bearer ') && h.length > 27) {
+    return 't:' + crypto.createHash('sha256').update(h.slice(7)).digest('hex');
+  }
+  return 'ip:' + ipKeyGenerator(req.ip);
+}
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
-  max: 120, // 120 requests per minute per IP
+  limit: (req) => ((req.headers.authorization || '').startsWith('Bearer ') ? 300 : 120),
+  keyGenerator: tokenOrIpKey,
   standardHeaders: true,
   legacyHeaders: false,
   message: { ok: false, error: 'Too many requests, please slow down' }
+});
+// Partner application spam + bcrypt cost: a real applicant submits once.
+const applyLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 10,
+  keyGenerator: (req) => 'ip:' + ipKeyGenerator(req.ip),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { ok: false, error: 'Too many applications from this connection. Please try again later.' }
+});
+// The check endpoint answers registered/applied for a number (the apply
+// form needs the booleans), so it gets a strict per-IP cap instead of
+// being an unlimited enumeration oracle.
+const applyCheckLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  keyGenerator: (req) => 'ip:' + ipKeyGenerator(req.ip),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { ok: false, error: 'Too many requests, please slow down' }
+});
+// Uploads burn Cloudinary quota (5MB each): cap per token/IP.
+const uploadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  keyGenerator: tokenOrIpKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { ok: false, error: 'Too many uploads, please slow down' }
 });
 const authLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -77,6 +122,10 @@ const authLimiter = rateLimit({
 });
 app.use('/api/', apiLimiter);
 app.use('/api/auth/', authLimiter);
+app.use('/api/applications', (req, res, next) =>
+  (req.method === 'POST' && req.path === '/' ? applyLimiter(req, res, next) : next()));
+app.use('/api/applications/check', applyCheckLimiter);
+app.use('/api/upload/', uploadLimiter);
 // Quota-burning endpoints get a stricter cap: maps directions (Google
 // quota) and the Floopi planner (model quota) are reachable signed-out
 // for guest browsing, so per-IP volume is the abuse brake.
@@ -91,7 +140,8 @@ app.use('/api/maps/', quotaLimiter);
 app.use('/api/skydive/', quotaLimiter);
 
 app.get('/api/health', (req, res) => {
-  res.json({ ok: !dbStatus.error, service: 'mana-nellore-backend', db: dbStatus, time: new Date().toISOString() });
+  // Public health: ready or not, nothing internal (no phase/error text).
+  res.json({ ok: !dbStatus.error, service: 'mana-nellore-backend', db: { ready: dbStatus.ready }, time: new Date().toISOString() });
 });
 
 app.use('/api/auth', require('./routes/auth'));
@@ -116,6 +166,10 @@ app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   console.error(err);
+  // Malformed JSON: generic message, never the parser's own text.
+  if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400)) {
+    return res.status(400).json({ error: 'Invalid JSON' });
+  }
   // Don't leak raw DB errors (e.g. invalid UUID syntax) to clients
   if (err.code === '22P02') {
     return res.status(404).json({ error: 'Not found' });

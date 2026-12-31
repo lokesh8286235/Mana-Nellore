@@ -54,7 +54,7 @@ router.post(
     if (!restaurant_id) return res.status(400).json({ error: 'restaurant_id required' });
     // A group can only start at a restaurant that exists and can take orders.
     const rRes = await db.query(
-      "SELECT id, lat, lng, address FROM restaurants WHERE id = $1 AND status = 'approved' AND COALESCE(is_coming_soon, false) = false",
+      "SELECT id, lat, lng, address FROM restaurants WHERE id = $1 AND status = 'approved' AND COALESCE(is_coming_soon, false) = false AND COALESCE(is_demo, false) = false",
       [restaurant_id]
     );
     if (!rRes.rows[0]) return res.status(400).json({ error: 'Restaurant is not available for ordering' });

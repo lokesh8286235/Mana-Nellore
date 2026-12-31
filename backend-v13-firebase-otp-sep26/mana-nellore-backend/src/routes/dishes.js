@@ -55,6 +55,7 @@ router.get(
          AND r.status = 'approved'
          AND r.is_open = true
          AND COALESCE(r.is_coming_soon, false) = false
+         AND COALESCE(r.is_demo, false) = false
          AND (${conds.join(' OR ')})`;
     const totalRes = await db.query(
       `SELECT COUNT(*)::int AS n
@@ -176,6 +177,7 @@ router.get(
                     AND se.dish_ids IS NOT NULL AND jsonb_typeof(se.dish_ids) = 'array'
                   GROUP BY dish_id) sc ON sc.dish_id = mi.id::text
        WHERE mi.available = true AND r.status = 'approved' AND r.is_open = true
+         AND COALESCE(r.is_demo, false) = false
          AND mi.price_paise <= $1
        ORDER BY mi.price_paise ASC, mi.id ASC LIMIT $2 OFFSET $3`,
       [maxPaise, limit, offset]
