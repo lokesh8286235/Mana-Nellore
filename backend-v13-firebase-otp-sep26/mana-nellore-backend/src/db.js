@@ -594,7 +594,14 @@ async function migrate() {
       -- otp lookup by phone + newest
       ['otp_codes', 'CREATE INDEX IF NOT EXISTS idx_otp_phone_created ON otp_codes(phone, created_at DESC)'],
       -- quests active window
-      ['quests', 'CREATE INDEX IF NOT EXISTS idx_quests_active_window ON quests(active, starts_at, ends_at)']
+      ['quests', 'CREATE INDEX IF NOT EXISTS idx_quests_active_window ON quests(active, starts_at, ends_at)'],
+      -- owner portal (2026-12-31): status-filtered order list + sales range,
+      -- menu list order, gallery/tables/settlements sorts
+      ['orders', 'CREATE INDEX IF NOT EXISTS idx_orders_rest_status_placed ON orders(restaurant_id, status, placed_at DESC)'],
+      ['menu_items', 'CREATE INDEX IF NOT EXISTS idx_menu_rest_sort ON menu_items(restaurant_id, sort_order, name)'],
+      ['restaurant_photos', 'CREATE INDEX IF NOT EXISTS idx_rest_photos_rest_created ON restaurant_photos(restaurant_id, created_at DESC)'],
+      ['tables', 'CREATE INDEX IF NOT EXISTS idx_tables_rest_label ON tables(restaurant_id, label)'],
+      ['settlements', 'CREATE INDEX IF NOT EXISTS idx_settlements_rest_period_created ON settlements(restaurant_id, period_start DESC, created_at DESC)']
     ];
     pair text[];
   BEGIN

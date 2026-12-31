@@ -43,6 +43,7 @@ async function notify(dbConn, userId, title, body) {
   ]);
 }
 
+let prepHistoryTableReady = false;
 async function transition(orderId, status, by) {
   const { rows } = await db.query('SELECT timeline, restaurant_id FROM orders WHERE id = $1', [orderId]);
   const timeline = (rows[0] && rows[0].timeline) || [];
@@ -63,7 +64,7 @@ async function transition(orderId, status, by) {
   // Log prep time for restaurant readiness predictions (Phase 5)
   if (status === 'ready' && restaurantId) {
     try {
-      await db.query(`CREATE TABLE IF NOT EXISTS restaurant_prep_history (
+      if (!prepHistoryTableReady) await db.query(`CREATE TABLE IF NOT EXISTS restaurant_prep_history (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         order_id UUID NOT NULL,
         restaurant_id UUID NOT NULL,
@@ -72,6 +73,7 @@ async function transition(orderId, status, by) {
         prep_minutes NUMERIC,
         created_at TIMESTAMPTZ DEFAULT now()
       )`);
+      prepHistoryTableReady = true;
       // Find when the restaurant accepted/started preparing (from timeline)
       let acceptedAt = null;
       for (const t of timeline) {
@@ -346,15 +348,60 @@ router.get(
     const { rows } = await db.query(
       `SELECT mi.*, mi.calories AS calories_kcal,
               COALESCE(dr.avg_rating, 0)::float AS rating_avg,
-              COALESCE(dr.rating_count, 0)::int AS rating_count
+              COALESCE(dr.rating_count, 0)::int AS rating_count,
+              COALESCE(cg.group_count, 0)::int AS customization_group_count
        FROM menu_items mi
        LEFT JOIN (
          SELECT dish_id, AVG(rating) AS avg_rating, COUNT(*) AS rating_count
          FROM dish_ratings GROUP BY dish_id
        ) dr ON dr.dish_id = mi.id
+       LEFT JOIN (
+         SELECT g.menu_item_id, COUNT(*) AS group_count
+         FROM customization_groups g
+         JOIN menu_items m2 ON m2.id = g.menu_item_id
+         WHERE m2.restaurant_id = $1
+         GROUP BY g.menu_item_id
+       ) cg ON cg.menu_item_id = mi.id
        WHERE mi.restaurant_id = $1 ORDER BY mi.sort_order, mi.name`, [id]
     );
     res.json({ items: rows });
+  })
+);
+
+// PUT /api/owner/menu/reorder { kind: 'categories'|'items', ids: [...] }
+// Bulk reorder in ONE update (was one sequential PUT per row from the app).
+// ids are in the desired order; sort_order becomes the 0-based position.
+// Scoped to the owner's restaurant: ids belonging to another restaurant
+// simply do not match and are not moved (updated count reports how many
+// of the submitted ids were actually reordered).
+router.put(
+  '/menu/reorder',
+  ah(async (req, res) => {
+    const id = await requireRestaurant(req, res);
+    if (!id) return;
+    const { kind, ids } = req.body || {};
+    const table = kind === 'categories' ? 'categories'
+      : kind === 'items' ? 'menu_items' : null;
+    if (!table) return res.status(400).json({ error: "kind must be 'categories' or 'items'" });
+    if (!Array.isArray(ids) || !ids.length || ids.length > 500) {
+      return res.status(400).json({ error: 'ids must be an array of 1-500 ids' });
+    }
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const seen = new Set();
+    const clean = [];
+    for (const raw of ids) {
+      const v = String(raw || '');
+      if (!uuidRe.test(v)) return res.status(400).json({ error: 'Every id must be a valid id' });
+      if (!seen.has(v)) { seen.add(v); clean.push(v); }
+    }
+    const { rows } = await db.query(
+      `UPDATE ${table} t SET sort_order = v.pos
+       FROM unnest($1::uuid[], $2::int[]) AS v(id, pos)
+       WHERE t.id = v.id AND t.restaurant_id = $3
+       RETURNING t.id`,
+      [clean, clean.map((_, i) => i), id]
+    );
+    res.json({ ok: true, kind, updated: rows.length });
   })
 );
 
@@ -716,7 +763,8 @@ router.put(
     if (!rule) return res.status(400).json({ error: 'Invalid action' });
 
     const { rows } = await db.query(
-      'SELECT * FROM orders WHERE id = $1 AND restaurant_id = $2',
+      `SELECT o.*, (SELECT name FROM restaurants WHERE id = o.restaurant_id) AS restaurant_name
+       FROM orders o WHERE o.id = $1 AND o.restaurant_id = $2`,
       [req.params.id, id]
     );
     const order = rows[0];
@@ -826,7 +874,7 @@ router.put(
       if (order.order_type === 'pickup' && rule.to === 'ready') {
         copy = ['Packed fresh! 📦', 'packed your order fresh — ready for pickup! Show your order code at the counter.'];
       }
-      const restName = (await db.query('SELECT name FROM restaurants WHERE id = $1', [id])).rows[0].name;
+      const restName = order.restaurant_name;
       await notify(db, order.customer_id, copy[0], `${restName} ${copy[1]}`);
       pushToUser(order.customer_id, {
         title: copy[0],
