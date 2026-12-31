@@ -890,6 +890,45 @@ async function seedDemoKitchen() {
   }
 }
 
+
+// TEMPORARY QA throwaway (2026-12-31): proves live account deletion
+// end-to-end, then this seed is removed in the next commit. Demo-flagged
+// (invisible to customers), clearly named, password hash only.
+async function seedQaThrowaway() {
+  try {
+    const phone = '6000000011';
+    let owner = (await pool.query(
+      "SELECT id FROM users WHERE phone = $1 AND role = 'restaurant_owner'", [phone])).rows[0];
+    if (!owner) {
+      const c = await pool.query(
+        `INSERT INTO users (phone, name, role, password_hash)
+         VALUES ($1, 'ZZ QA Throwaway Owner', 'restaurant_owner', $2)
+         ON CONFLICT (phone, role) DO NOTHING RETURNING id`,
+        [phone, '$2a$12$DW95Z63DIZXHcBOutt4bWOKkpK9GWmHv8pIJHIhWS.BsgOC9I98VS']);
+      owner = c.rows[0];
+      if (!owner) return;
+    }
+    let rest = (await pool.query(
+      'SELECT id FROM restaurants WHERE owner_id = $1', [owner.id])).rows[0];
+    if (!rest) {
+      const r = await pool.query(
+        `INSERT INTO restaurants (owner_id, name, description, address, lat, lng, phone,
+           status, is_open, is_demo, verified, cuisines, opens_at, closes_at, opens_at_we, closes_at_we)
+         VALUES ($1, 'ZZ QA Throwaway Kitchen', 'Temporary QA record — delete me.',
+           'Nellore, Andhra Pradesh 524001', 14.4426, 79.9865, $2,
+           'approved', true, true, false, ARRAY['South Indian'], '09:00', '22:00', '09:00', '22:00')
+         RETURNING id`, [owner.id, phone]);
+      rest = r.rows[0];
+      const cat = await pool.query(
+        "INSERT INTO categories (restaurant_id, name, sort_order) VALUES ($1, 'QA', 0) RETURNING id", [rest.id]);
+      await pool.query(
+        `INSERT INTO menu_items (restaurant_id, category_id, name, price_paise, veg, available, prep_minutes, sort_order, meal_slot)
+         VALUES ($1, $2, 'QA Test Dish', 10000, true, true, 15, 0, '{all}')`,
+        [rest.id, cat.rows[0].id]);
+    }
+  } catch (e) { console.warn('[qa] seed skipped:', e.message); }
+}
+
 async function seed() {
   const adminPhone = process.env.ADMIN_PHONE;
   const adminPassword = process.env.ADMIN_PASSWORD;
@@ -945,6 +984,7 @@ async function seed() {
   await pool.query(`UPDATE pricing_config SET key = 'eta_minutes' WHERE key = 'promise_minutes'`);
 
   await seedDemoKitchen();
+  await seedQaThrowaway();
 }
 
 module.exports = { pool, query, initDb };
