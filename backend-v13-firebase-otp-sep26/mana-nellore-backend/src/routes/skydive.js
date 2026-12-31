@@ -20,13 +20,13 @@ function postModel(key,body){
   req.on('error',reject);req.end(payload);
  });
 }
-const PREFERRED=['muse-ember-1.1','muse-spark-1.3','muse-ember-1.0','muse-spark-1.2','muse-spark-1.1','muse-spark-1.0'];
+const PREFERRED=['muse-ember-1.1','muse-spark-1.3','muse-wonder-1.0','muse-ember-1.0','muse-spark-1.2','muse-spark-1.1'];
 let modelCache={at:0,ids:null,working:'',lastError:''};
 function getModels(key){
  return new Promise(resolve=>{
   const req=https.request({hostname:'api.meta.ai',path:'/v1/models',method:'GET',agent,headers:{Authorization:'Bearer '+key}},res=>{
    let buf='';res.on('data',c=>buf+=c);res.on('end',()=>{let d={};try{d=JSON.parse(buf)}catch(e){}
-    const ids=((d&&d.data)||[]).map(m=>m&&m.id).filter(Boolean);
+    const ids=(((d&&d.data)||(d&&d.models)||[])).map(m=>m&&(m.id||m.name)).filter(Boolean);
     resolve({ok:res.statusCode>=200&&res.statusCode<300,status:res.statusCode,ids,
      error:(d&&d.error&&d.error.message)||''})})});
   req.setTimeout(5000,()=>req.destroy(new Error('models timeout')));
@@ -44,6 +44,10 @@ function candidateModels(accessible){
   const other=accessible.filter(m=>/^muse-/i.test(m)&&!usable.includes(m)).sort();
   const all=[...usable,...other];
   if(all.length)return all}
+ // key reports NO enabled models: try only the primary once (fast fail
+ // to the app fallback) instead of six doomed calls taking ~4s; the
+ // 5-minute discovery cache picks access up as soon as it is granted.
+ if(accessible&&!accessible.length)return pref.slice(0,1);
  return pref}
 function warm(){const key=KEY();if(!key)return;discoverModels(key).catch(()=>{})}
 warm();setInterval(warm,240000).unref?.();
@@ -75,7 +79,7 @@ router.get('/status',ah(async(req,res)=>{
  const cand=candidateModels(ids);
  res.json({configured:!!key,model:modelCache.working||cand[0]||MODEL(),
   models_available:ids,candidates:cand,
-  brain_ok:ids.length?cand.some(m=>ids.includes(m)):null,
+  brain_ok:ids.length?cand.some(m=>ids.includes(m)):false,
   last_error:modelCache.lastError||undefined})}));
 router.post('/plan',optionalAuth,ah(async(req,res)=>{const t0=Date.now();
  const key=KEY();
