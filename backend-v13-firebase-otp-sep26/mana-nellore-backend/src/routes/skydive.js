@@ -20,9 +20,32 @@ function postModel(key,body){
   req.on('error',reject);req.end(payload);
  });
 }
-function warm(){const key=KEY();if(!key)return;
- const req=https.request({hostname:'api.meta.ai',path:'/v1/models',method:'GET',agent,headers:{Authorization:'Bearer '+key}},res=>{res.resume()});
- req.setTimeout(5000,()=>req.destroy());req.on('error',()=>{});req.end();}
+const PREFERRED=['muse-ember-1.1','muse-spark-1.3','muse-ember-1.0','muse-spark-1.2','muse-spark-1.1','muse-spark-1.0'];
+let modelCache={at:0,ids:null,working:'',lastError:''};
+function getModels(key){
+ return new Promise(resolve=>{
+  const req=https.request({hostname:'api.meta.ai',path:'/v1/models',method:'GET',agent,headers:{Authorization:'Bearer '+key}},res=>{
+   let buf='';res.on('data',c=>buf+=c);res.on('end',()=>{let d={};try{d=JSON.parse(buf)}catch(e){}
+    const ids=((d&&d.data)||[]).map(m=>m&&m.id).filter(Boolean);
+    resolve({ok:res.statusCode>=200&&res.statusCode<300,status:res.statusCode,ids,
+     error:(d&&d.error&&d.error.message)||''})})});
+  req.setTimeout(5000,()=>req.destroy(new Error('models timeout')));
+  req.on('error',e=>resolve({ok:false,status:0,ids:[],error:String(e&&e.message||e)}));req.end()})}
+async function discoverModels(key,force){
+ if(!force&&modelCache.ids&&Date.now()-modelCache.at<300000)return modelCache.ids;
+ const r=await getModels(key);
+ if(r.ok){modelCache={at:Date.now(),ids:r.ids,working:modelCache.working,lastError:''};return r.ids}
+ modelCache.lastError=r.error||('models '+r.status);return modelCache.ids||[]}
+function candidateModels(accessible){
+ const env=process.env.MODEL_ID||'';
+ const pref=[...new Set([modelCache.working,env,...PREFERRED].filter(Boolean))];
+ if(accessible&&accessible.length){
+  const usable=pref.filter(m=>accessible.includes(m));
+  const other=accessible.filter(m=>/^muse-/i.test(m)&&!usable.includes(m)).sort();
+  const all=[...usable,...other];
+  if(all.length)return all}
+ return pref}
+function warm(){const key=KEY();if(!key)return;discoverModels(key).catch(()=>{})}
 warm();setInterval(warm,240000).unref?.();
 const T=(name,description,properties,required)=>({type:'function',function:{name,description,parameters:{type:'object',properties,required:required||[]}}});
 const S={type:'string'},N={type:'number'},I={type:'integer'},B={type:'boolean'};
@@ -47,7 +70,13 @@ const TOOLS=[
  T('change_address','Change delivery address/location: open Addresses, search the place live, select the matching suggestion; query=place name or saved label (Home/Work) or current location; make_default=true when user says make/set it default; label=Home/Work when named',{query:S,label:S,make_default:B,saved:B},['query']),
  T('ask_confirmation','Confirm place/cancel/logout',{action:{type:'string',enum:['place_order','cancel_order','logout']}},['action']),
 ];
-router.get('/status',(req,res)=>res.json({configured:!!KEY(),model:MODEL()}));
+router.get('/status',ah(async(req,res)=>{
+ const key=KEY();const ids=key?await discoverModels(key):[];
+ const cand=candidateModels(ids);
+ res.json({configured:!!key,model:modelCache.working||cand[0]||MODEL(),
+  models_available:ids,candidates:cand,
+  brain_ok:ids.length?cand.some(m=>ids.includes(m)):null,
+  last_error:modelCache.lastError||undefined})}));
 router.post('/plan',optionalAuth,ah(async(req,res)=>{const t0=Date.now();
  const key=KEY();
  if(!key)return res.status(503).json({error:'Floopi is not configured yet'});
@@ -66,14 +95,18 @@ Examples: search idli and add it to cart->search_dishes{idli}+add_to_cart{name:i
  let r=null,usedModel=MODEL(),lastErr='';
  const _verbCount=(String(text).match(/\b(search|find|show|open|add|put|remove|delete|clear|scroll|go|change|switch|make|track|start|create|join|apply|reorder|share|call|favourite|favorite|unfavourite|order)\b/gi)||[]).length;
  const payload={model:MODEL(),messages:[{role:'system',content:sys},...history,{role:'user',content:text}],tools:TOOLS,tool_choice:'auto',temperature:0,reasoning_effort:'minimal',max_tokens:_verbCount>=3?760:420,parallel_tool_calls:true};
- const MODELS=[...new Set([MODEL(),'muse-ember-1.0'])];
+ const accessible=await discoverModels(key);
+ const MODELS=candidateModels(accessible);
  for(const m of MODELS){
    try{const rr=await postModel(key,{...payload,model:m});
-    if(rr.ok){r=rr;usedModel=m;break}
-    lastErr=(rr.data&&rr.data.error&&rr.data.error.message)||String(rr.status);
-    if(rr.status===400||rr.status===404)break; // access flap: alternate model will fail same way, fail fast to app fallback
-   }catch(e){lastErr=String(e&&e.message||e)}
+    if(rr.ok){r=rr;usedModel=m;modelCache.working=m;modelCache.lastError='';break}
+    lastErr=m+': '+((rr.data&&rr.data.error&&rr.data.error.message)||String(rr.status));
+    // model-not-found/access on ONE model must try the next model this
+    // key can use -- breaking here was "brain unavailable every time".
+    if(rr.status===400||rr.status===403||rr.status===404){modelCache.at=0;if(modelCache.working===m)modelCache.working=''}
+   }catch(e){lastErr=m+': '+String(e&&e.message||e)}
  }
+ if(!r)modelCache.lastError=lastErr;
  if(!r)return res.status(502).json({error:'Floopi brain unavailable',detail:lastErr,latency_ms:Date.now()-t0});
  const data=r.data||{};
  let msg=data.choices?.[0]?.message||{};
@@ -147,7 +180,7 @@ Examples: search idli and add it to cart->search_dishes{idli}+add_to_cart{name:i
  actions=actions.map(a=>a.tool==='navigate'?{tool:NAV[a.args.to]||'show_cart',args:{}}:a);
  // Dish-only guard: strip sentence words + restaurant tail from query/name.
  const cleanDish=(q,rest)=>{q=String(q||'').replace(/[,.;!?]+$/,'').replace(/\s+/g,' ').trim();
-  const lead=/^(?:please\s+|i\s+(?:need|want|wanna|would\s+like|am\s+craving|crave)(?:\s+to\s+(?:order|get|have|eat))?\s+|can\s+i\s+(?:get|have|order)\s+|could\s+you\s+(?:please\s+)?(?:get|give|bring|order|find|search|show)(?:\s+me)?\s+|(?:give|get|bring|order)\s+me\s+|order\s+|search(?:\s+for)?\s+|find\s+|show(?:\s+me)?\s+|looking\s+for\s+|just\s+(?:show(?:\s+me)?\s+)?|only\s+show(?:\s+me)?\s+|add\s+)/i;
+  const lead=/^(?:please\s+|(?:ineda|ineeda|inida|needa|iwanta|wanta|ineed|iwant)\s+|i\s+(?:needa|wanta)\s+|i\s+(?:need|want|wanna|would\s+like|am\s+craving|crave)(?:\s+to\s+(?:order|get|have|eat))?\s+|can\s+i\s+(?:get|have|order)\s+|could\s+you\s+(?:please\s+)?(?:get|give|bring|order|find|search|show)(?:\s+me)?\s+|(?:give|get|bring|order)\s+me\s+|order\s+|search(?:\s+for)?\s+|find\s+|show(?:\s+me)?\s+|looking\s+for\s+|just\s+(?:show(?:\s+me)?\s+)?|only\s+show(?:\s+me)?\s+|add\s+)/i;
   let prev='';while(q&&q!==prev){prev=q;q=q.replace(lead,'').replace(/^(?:a|an|the|some)\s+/i,'').trim()}
   q=q.replace(/\s+(?:please|for me)$/i,'').replace(/\s+to\s+(?:the\s+)?cart$/i,'').trim();
   const rn=String(rest||'').replace(/\brestaurant\b/gi,'').replace(/\s+/g,' ').trim();
