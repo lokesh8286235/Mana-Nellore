@@ -145,14 +145,18 @@ async function deliverCampaign(c) {
   const userIds = await audienceUserIds(c.audience, c.target_user_id);
   let sent = 0, failed = 0, tokens = 0, suppressed = 0;
   const suppressed_reasons = {}; const results = [];
-  for (const uid of userIds) {
-    const res = await sendToUser(uid, payloadFor(c), { adminInitiated: true });
-    sent += res.sent || 0; failed += res.failed || 0; tokens += res.tokens || 0;
-    if (res.suppressed) {
-      suppressed++;
-      suppressed_reasons[res.suppressed] = (suppressed_reasons[res.suppressed] || 0) + 1;
+  // Bounded-parallel (10 at a time) instead of one user at a time.
+  for (let i = 0; i < userIds.length; i += 10) {
+    const batch = await Promise.all(userIds.slice(i, i + 10).map((uid) =>
+      sendToUser(uid, payloadFor(c), { adminInitiated: true })));
+    for (const res of batch) {
+      sent += res.sent || 0; failed += res.failed || 0; tokens += res.tokens || 0;
+      if (res.suppressed) {
+        suppressed++;
+        suppressed_reasons[res.suppressed] = (suppressed_reasons[res.suppressed] || 0) + 1;
+      }
+      for (const x of res.results || []) if (results.length < 20) results.push(x);
     }
-    for (const x of res.results || []) if (results.length < 20) results.push(x);
   }
   return { configured: true, tokens, users: userIds.length, sent, failed,
     suppressed, suppressed_reasons, results };

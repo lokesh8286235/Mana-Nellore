@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const secure = require('../lib/secure');
 const bank = require('../lib/bank');
 const { setMoments } = require('../lib/moments-cache');
+const { invalidatePricingConfig } = require('../lib/pricing');
 const { riderAssignmentCheck } = require('../lib/dispatch');
 // Confidential fields encrypted at rest (see src/lib/secure.js). Decrypted
 // only for the admin's verification view of pending records.
@@ -316,12 +317,20 @@ async function sendToAllCustomers(payload, opts) {
   // explicitly pressing Send passes adminInitiated and delivers.
   const { sendToUser } = require('../lib/fcm');
   const { rows } = await db.query("SELECT DISTINCT user_id FROM push_tokens WHERE role IN ('customer', 'admin')");
-  let sent = 0; let failed = 0; let tokens = 0; let suppressed = 0; const suppressed_reasons = {}; const results = [];
-  for (const r of rows) {
-    const res = await sendToUser(r.user_id, payload, opts);
-    sent += res.sent || 0; failed += res.failed || 0; tokens += res.tokens || 0;
-    if (res.suppressed) { suppressed++; suppressed_reasons[res.suppressed] = (suppressed_reasons[res.suppressed] || 0) + 1; }
-    for (const x of res.results || []) results.push(x);
+  let sent = 0; let failed = 0; let tokens = 0; let suppressed = 0;
+  const suppressed_reasons = {}; const results = [];
+  // Bounded-parallel (10 at a time): per-user policy checks stay intact,
+  // but a broadcast no longer waits on one user at a time.
+  for (let i = 0; i < rows.length; i += 10) {
+    const batch = await Promise.all(rows.slice(i, i + 10).map((r) => sendToUser(r.user_id, payload, opts)));
+    for (const res of batch) {
+      sent += res.sent || 0; failed += res.failed || 0; tokens += res.tokens || 0;
+      if (res.suppressed) {
+        suppressed++;
+        suppressed_reasons[res.suppressed] = (suppressed_reasons[res.suppressed] || 0) + 1;
+      }
+      for (const x of res.results || []) results.push(x);
+    }
   }
   return { configured: true, tokens, users: rows.length, sent, failed, suppressed, suppressed_reasons, results };
 }
@@ -1203,6 +1212,7 @@ router.put(
        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value RETURNING *`,
       [JSON.stringify(value), key]
     );
+    invalidatePricingConfig(); // admin edit applies now, not after the 30s cache
     await audit(req, 'pricing_update', 'pricing_config', key, { value });
     res.json({ pricing: rows[0] });
   })
@@ -2137,13 +2147,17 @@ router.get(
   '/collections',
   ah(async (req, res) => {
     const { rows } = await db.query('SELECT * FROM collections ORDER BY sort_order, name');
-    for (const c of rows) {
+    // One batched member query for ALL collections (was one query per
+    // collection — N+1; mirrors the public collections route).
+    if (rows.length) {
       const rs = await db.query(
-        `SELECT r.id, r.name FROM collection_restaurants cr
-         JOIN restaurants r ON r.id = cr.restaurant_id WHERE cr.collection_id = $1`,
-        [c.id]
+        `SELECT cr.collection_id, r.id, r.name FROM collection_restaurants cr
+         JOIN restaurants r ON r.id = cr.restaurant_id WHERE cr.collection_id = ANY($1)`,
+        [rows.map((c) => c.id)]
       );
-      c.restaurants = rs.rows;
+      const byCollection = {};
+      for (const m of rs.rows) (byCollection[m.collection_id] = byCollection[m.collection_id] || []).push({ id: m.id, name: m.name });
+      for (const c of rows) c.restaurants = byCollection[c.id] || [];
     }
     res.json({ collections: rows });
   })
@@ -2159,13 +2173,13 @@ router.post(
        VALUES ($1,$2,$3,$4) RETURNING *`,
       [name, description || null, image_url || null, sort_order || 0]
     );
-    if (Array.isArray(restaurant_ids)) {
-      for (const rid of restaurant_ids) {
-        await db.query(
-          'INSERT INTO collection_restaurants (collection_id, restaurant_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
-          [rows[0].id, rid]
-        );
-      }
+    if (Array.isArray(restaurant_ids) && restaurant_ids.length) {
+      // Bulk insert (was one INSERT per restaurant — N+1).
+      await db.query(
+        `INSERT INTO collection_restaurants (collection_id, restaurant_id)
+         SELECT $1, unnest($2::uuid[]) ON CONFLICT DO NOTHING`,
+        [rows[0].id, restaurant_ids]
+      );
     }
     await audit(req, 'collection_create', 'collection', rows[0].id, { name });
     res.status(201).json({ collection: rows[0] });
@@ -2187,10 +2201,11 @@ router.put(
     if (!rows[0]) return res.status(404).json({ error: 'Collection not found' });
     if (Array.isArray(restaurant_ids)) {
       await db.query('DELETE FROM collection_restaurants WHERE collection_id = $1', [req.params.id]);
-      for (const rid of restaurant_ids) {
+      if (restaurant_ids.length) {
         await db.query(
-          'INSERT INTO collection_restaurants (collection_id, restaurant_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
-          [req.params.id, rid]
+          `INSERT INTO collection_restaurants (collection_id, restaurant_id)
+           SELECT $1, unnest($2::uuid[]) ON CONFLICT DO NOTHING`,
+          [req.params.id, restaurant_ids]
         );
       }
     }

@@ -11,11 +11,17 @@ const { pushToUser } = require('./fcm');
 async function fireOpenAlerts(restaurantId, name) {
   const claimed = await db.query(
     'DELETE FROM restaurant_open_alerts WHERE restaurant_id = $1 RETURNING user_id', [restaurantId]);
+  const title = name + ' is open now';
+  const body = 'You asked Floop to tell you. The kitchen is taking orders.';
+  if (claimed.rows.length) {
+    // One bulk notifications insert (was one INSERT per subscriber — N+1).
+    await db.query(
+      `INSERT INTO notifications (user_id, title, body)
+       SELECT unnest($1::uuid[]), $2, $3`,
+      [claimed.rows.map((s) => s.user_id), title, body]
+    ).catch(() => {});
+  }
   for (const sub of claimed.rows) {
-    const title = name + ' is open now';
-    const body = 'You asked Floop to tell you. The kitchen is taking orders.';
-    await db.query('INSERT INTO notifications (user_id, title, body) VALUES ($1, $2, $3)',
-      [sub.user_id, title, body]).catch(() => {});
     pushToUser(sub.user_id, { title, body,
       data: { type: 'restaurant_open', restaurant_id: restaurantId, restaurant_name: name } });
   }

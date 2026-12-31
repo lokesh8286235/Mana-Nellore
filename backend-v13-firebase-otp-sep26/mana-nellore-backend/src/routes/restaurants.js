@@ -29,6 +29,16 @@ function cacheSet(key, data) {
   if (listCache.size > 200) listCache.clear();
   listCache.set(key, { at: Date.now(), data });
 }
+// Collections + food charts change rarely / are 7-day aggregates:
+// 60s cache in the same map (keys prefixed so they never collide
+// with restaurant-list keys).
+const SLOW_CACHE_MS = 60 * 1000;
+function slowCacheGet(key) {
+  const hit = listCache.get(key);
+  if (hit && Date.now() - hit.at < SLOW_CACHE_MS) return hit.data;
+  if (hit) listCache.delete(key);
+  return null;
+}
 
 function isOpenNow(r) {
   // The partner's Open/Closed toggle is the master switch — it overrides
@@ -313,6 +323,8 @@ router.get(
 router.get(
   '/collections/list',
   ah(async (req, res) => {
+    const hit = slowCacheGet('collections:list');
+    if (hit) return res.json(hit);
     const { rows } = await db.query(
       `SELECT c.* FROM collections c WHERE c.active = true ORDER BY c.sort_order, c.name`
     );
@@ -338,7 +350,9 @@ router.get(
         return { ...rest, rating_avg: Number(r.rating_avg) };
       });
     }
-    res.json({ collections: rows });
+    const out = { collections: rows };
+    cacheSet('collections:list', out);
+    res.json(out);
   })
 );
 
@@ -346,6 +360,8 @@ router.get(
 router.get(
   '/charts/top-dishes',
   ah(async (req, res) => {
+    const hit = slowCacheGet('charts:top-dishes');
+    if (hit) return res.json(hit);
     const { rows } = await db.query(
       `SELECT oi.menu_item_id, oi.name_snapshot AS name, mi.image_url, mi.veg,
               r.name AS restaurant_name, COUNT(*) AS orders
@@ -359,7 +375,9 @@ router.get(
        GROUP BY oi.menu_item_id, oi.name_snapshot, mi.image_url, mi.veg, r.name
        ORDER BY orders DESC LIMIT 20`
     );
-    res.json({ top_dishes: rows.map((x) => ({ ...x, orders: Number(x.orders) })) });
+    const out = { top_dishes: rows.map((x) => ({ ...x, orders: Number(x.orders) })) };
+    cacheSet('charts:top-dishes', out);
+    res.json(out);
   })
 );
 
@@ -385,6 +403,8 @@ router.get(
 router.get(
   '/charts/trending-now',
   ah(async (req, res) => {
+    const hit = slowCacheGet('charts:trending-now');
+    if (hit) return res.json(hit);
     const { rows } = await db.query(
       `SELECT oi.menu_item_id, oi.name_snapshot AS name, mi.image_url, mi.price_paise,
               mi.veg, r.id AS restaurant_id, r.name AS restaurant_name, COUNT(*) AS orders,
@@ -403,7 +423,9 @@ router.get(
                 dr.avg_rating, dr.rating_count
        ORDER BY orders DESC LIMIT 10`
     );
-    res.json({ trending: rows.map((x) => ({ ...x, orders: Number(x.orders) })) });
+    const out = { trending: rows.map((x) => ({ ...x, orders: Number(x.orders) })) };
+    cacheSet('charts:trending-now', out);
+    res.json(out);
   })
 );
 

@@ -487,12 +487,15 @@ router.get(
        WHERE g.menu_item_id = $1 AND mi.restaurant_id = $2 ORDER BY g.sort, g.name`,
       [req.params.itemId, id]
     );
-    for (const g of groups.rows) {
+    // One batched options query for ALL groups (was one per group — N+1).
+    if (groups.rows.length) {
       const opts = await db.query(
-        'SELECT * FROM customization_options WHERE group_id = $1 ORDER BY sort, name',
-        [g.id]
+        'SELECT * FROM customization_options WHERE group_id = ANY($1) ORDER BY sort, name',
+        [groups.rows.map((g) => g.id)]
       );
-      g.options = opts.rows;
+      const byGroup = {};
+      for (const o of opts.rows) (byGroup[o.group_id] = byGroup[o.group_id] || []).push(o);
+      for (const g of groups.rows) g.options = byGroup[g.id] || [];
     }
     res.json({ groups: groups.rows });
   })
@@ -512,15 +515,13 @@ router.post(
       [req.params.itemId, name, !!required, max_select || 1]
     );
     const group = g.rows[0];
-    if (Array.isArray(options)) {
-      for (let i = 0; i < options.length; i++) {
-        const o = options[i];
-        await db.query(
-          `INSERT INTO customization_options (group_id, name, price_paise, sort)
-           VALUES ($1, $2, $3, $4)`,
-          [group.id, o.name, o.price_paise || 0, i]
-        );
-      }
+    if (Array.isArray(options) && options.length) {
+      // Bulk insert (was one INSERT per option — N+1).
+      await db.query(
+        `INSERT INTO customization_options (group_id, name, price_paise, sort)
+         SELECT $1, n, p, s FROM unnest($2::text[], $3::int[], $4::int[]) AS t(n, p, s)`,
+        [group.id, options.map((o) => o.name), options.map((o) => o.price_paise || 0), options.map((_, i) => i)]
+      );
     }
     res.json({ group });
   })
@@ -589,11 +590,14 @@ router.put(
     const out = upd.rows[0];
     if (options !== undefined) {
       await db.query('DELETE FROM customization_options WHERE group_id = $1', [req.params.groupId]);
-      for (let i = 0; i < options.length; i++) {
+      if (options.length) {
         await db.query(
           `INSERT INTO customization_options (group_id, name, price_paise, sort)
-           VALUES ($1, $2, $3, $4)`,
-          [req.params.groupId, String(options[i].name).trim(), Math.round(Number(options[i].price_paise || 0)), i]
+           SELECT $1, n, p, s FROM unnest($2::text[], $3::int[], $4::int[]) AS t(n, p, s)`,
+          [req.params.groupId,
+           options.map((o) => String(o.name).trim()),
+           options.map((o) => Math.round(Number(o.price_paise || 0))),
+           options.map((_, i) => i)]
         );
       }
     }

@@ -370,8 +370,9 @@ async function sendToUser(userId, payloadIn, opts) {
     return { configured: true, tokens: 0, sent: 0, failed: 0, error: e.message, results: [] };
   }
   let sent = 0; let failed = 0; const results = [];
-  for (const r of rows) {
-    const res = await sendToToken(r.token, payload, opts);
+  // All of one user's devices in parallel (was one token at a time).
+  const sends = await Promise.all(rows.map((r) => sendToToken(r.token, payload, opts)));
+  for (const res of sends) {
     if (res.ok) sent++;
     else { failed++; results.push({ error: res.unregistered ? 'unregistered (token removed)' : (res.error || 'send failed') }); }
   }

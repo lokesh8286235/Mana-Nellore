@@ -311,32 +311,44 @@ async function sweepExpiredReadyOrders() {
   } catch (e) { console.error('[dispatch] ready-expiry config load failed', e.message); return 0; }
   if (minutes == null || !Number.isFinite(minutes) || minutes <= 0) return 0; // disabled
   const mins = Math.floor(minutes);
+  // Owner comes back with the UPDATE (JOIN) — the old loop re-queried
+  // timeline + restaurant per expired order (N+1).
   const { rows } = await db.query(
-    `UPDATE orders SET status = 'cancelled', cancel_reason = 'No rider available — order expired',
+    `UPDATE orders o SET status = 'cancelled', cancel_reason = 'No rider available — order expired',
        offered_to_rider_id = NULL, offer_expires_at = NULL, offer_history = '{}'
-     WHERE rider_id IS NULL AND status = 'ready' AND order_type = 'delivery'
-       AND packed_at IS NOT NULL AND packed_at < now() - ($1 || ' minutes')::interval
-       AND (offered_to_rider_id IS NULL OR offer_expires_at < now())
-     RETURNING id, customer_id, restaurant_id, order_number`,
+     FROM restaurants r
+     WHERE r.id = o.restaurant_id
+       AND o.rider_id IS NULL AND o.status = 'ready' AND o.order_type = 'delivery'
+       AND o.packed_at IS NOT NULL AND o.packed_at < now() - ($1 || ' minutes')::interval
+       AND (o.offered_to_rider_id IS NULL OR o.offer_expires_at < now())
+     RETURNING o.id, o.customer_id, o.restaurant_id, o.order_number, r.owner_id`,
     [mins]
   );
-  for (const o of rows) {
-    // Timeline stamp + notify both sides; best-effort, never breaks dispatch.
+  if (rows.length) {
+    // One bulk timeline append for every expired order.
     try {
-      const t = await db.query('SELECT timeline FROM orders WHERE id = $1', [o.id]);
-      const timeline = (t.rows[0] && t.rows[0].timeline) || [];
-      timeline.push({ status: 'cancelled', at: new Date().toISOString(), by: 'system', reason: 'ready_order_expired' });
-      await db.query('UPDATE orders SET timeline = $1::jsonb WHERE id = $2', [JSON.stringify(timeline), o.id]);
-    } catch (e) { console.error('[dispatch] ready-expiry timeline failed', o.id, e.message); }
+      await db.query(
+        `UPDATE orders SET timeline = COALESCE(timeline, '[]'::jsonb) || $1::jsonb
+         WHERE id = ANY($2::uuid[])`,
+        [JSON.stringify([{ status: 'cancelled', at: new Date().toISOString(), by: 'system', reason: 'ready_order_expired' }]),
+         rows.map((o) => o.id)]
+      );
+    } catch (e) { console.error('[dispatch] ready-expiry timeline failed', e.message); }
+    // One bulk notifications insert for customers + owners.
     try {
-      await notifyUser(o.customer_id, 'Order cancelled',
-        `Your order #${o.order_number || o.id} was cancelled — no rider was available in time. Please try again.`);
-      const own = await db.query('SELECT owner_id, name FROM restaurants WHERE id = $1', [o.restaurant_id]);
-      if (own.rows[0] && own.rows[0].owner_id) {
-        await notifyUser(own.rows[0].owner_id, 'Order expired',
-          `Order #${o.order_number || o.id} expired unassigned after ${mins} minutes without a rider.`);
+      const notes = [];
+      for (const o of rows) {
+        notes.push([o.customer_id, 'Order cancelled',
+          `Your order #${o.order_number || o.id} was cancelled — no rider was available in time. Please try again.`]);
+        if (o.owner_id) notes.push([o.owner_id, 'Order expired',
+          `Order #${o.order_number || o.id} expired unassigned after ${mins} minutes without a rider.`]);
       }
-    } catch (e) { console.error('[dispatch] ready-expiry notify failed', o.id, e.message); }
+      await db.query(
+        `INSERT INTO notifications (user_id, title, body)
+         SELECT u, t, b FROM unnest($1::uuid[], $2::text[], $3::text[]) AS x(u, t, b)`,
+        [notes.map((n) => n[0]), notes.map((n) => n[1]), notes.map((n) => n[2])]
+      );
+    } catch (e) { console.error('[dispatch] ready-expiry notify failed', e.message); }
   }
   if (rows.length) console.log(`[dispatch] expired ${rows.length} ready order(s) older than ${mins}m`);
   return rows.length;

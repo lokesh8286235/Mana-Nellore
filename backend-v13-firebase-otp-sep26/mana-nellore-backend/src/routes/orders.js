@@ -650,11 +650,20 @@ async function placeMultiGroupOrder(req, res) {
          snap.name, snap.phone, snap.address]
       );
       const order = oRes.rows[0];
-      for (const s of snapshots) {
+      if (snapshots.length) {
+        // Bulk insert (was one INSERT per item inside the transaction — N+1).
         await client.query(
           `INSERT INTO order_items (order_id, menu_item_id, name_snapshot, unit_price_paise, qty, instructions, person_name)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-          [order.id, s.menu_item_id, s.name_snapshot, s.unit_price_paise, s.qty, s.instructions, s.person_name]
+           SELECT $1, mi, nm, up, q, ins, pn
+             FROM unnest($2::uuid[], $3::text[], $4::int[], $5::int[], $6::text[], $7::text[])
+               AS t(mi, nm, up, q, ins, pn)`,
+          [order.id,
+           snapshots.map((s) => s.menu_item_id),
+           snapshots.map((s) => s.name_snapshot),
+           snapshots.map((s) => s.unit_price_paise),
+           snapshots.map((s) => s.qty),
+           snapshots.map((s) => s.instructions),
+           snapshots.map((s) => s.person_name)]
         );
       }
       const { delivery_otp_hash: _h1, delivery_otp_plain: _p1, ...orderSafe } = order;
@@ -917,11 +926,20 @@ router.post(
       );
       const order = oRes.rows[0];
 
-      for (const s of snapshots) {
+      if (snapshots.length) {
+        // Bulk insert (was one INSERT per item inside the transaction — N+1).
         await client.query(
           `INSERT INTO order_items (order_id, menu_item_id, name_snapshot, unit_price_paise, qty, instructions, person_name)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-          [order.id, s.menu_item_id, s.name_snapshot, s.unit_price_paise, s.qty, s.instructions, s.person_name]
+           SELECT $1, mi, nm, up, q, ins, pn
+             FROM unnest($2::uuid[], $3::text[], $4::int[], $5::int[], $6::text[], $7::text[])
+               AS t(mi, nm, up, q, ins, pn)`,
+          [order.id,
+           snapshots.map((s) => s.menu_item_id),
+           snapshots.map((s) => s.name_snapshot),
+           snapshots.map((s) => s.unit_price_paise),
+           snapshots.map((s) => s.qty),
+           snapshots.map((s) => s.instructions),
+           snapshots.map((s) => s.person_name)]
         );
       }
       await client.query('COMMIT');

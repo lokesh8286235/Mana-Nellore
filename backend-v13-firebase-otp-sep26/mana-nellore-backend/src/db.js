@@ -493,6 +493,112 @@ async function migrate() {
   await q('CREATE INDEX IF NOT EXISTS idx_notif_campaigns_due ON notification_campaigns(status, next_run_at)');
   await q('CREATE INDEX IF NOT EXISTS idx_notif_campaigns_created ON notification_campaigns(created_at DESC)');
 
+  // ---- Performance indexes (2026-12-31): columns searched / sorted /
+  // joined on hot paths that had no index. Guarded per-table so a fresh
+  // database missing a legacy table (customization_*, notifications,
+  // audit_logs are not in schema.sql) still boots; on the live DB every
+  // table exists and every index is created. Idempotent.
+  await q(`DO $$
+  DECLARE
+    idx text[][] := ARRAY[
+      -- orders: customer/restaurant/rider history lists sort by placed_at
+      ['orders', 'CREATE INDEX IF NOT EXISTS idx_orders_customer_placed ON orders(customer_id, placed_at DESC)'],
+      ['orders', 'CREATE INDEX IF NOT EXISTS idx_orders_restaurant_placed ON orders(restaurant_id, placed_at DESC)'],
+      ['orders', 'CREATE INDEX IF NOT EXISTS idx_orders_rider_placed ON orders(rider_id, placed_at DESC)'],
+      ['orders', 'CREATE INDEX IF NOT EXISTS idx_orders_status_placed ON orders(status, placed_at DESC)'],
+      ['orders', 'CREATE INDEX IF NOT EXISTS idx_orders_offered_rider ON orders(offered_to_rider_id) WHERE offered_to_rider_id IS NOT NULL'],
+      -- menu search / category pages / price sort
+      ['menu_items', 'CREATE INDEX IF NOT EXISTS idx_menu_rest_avail_sort ON menu_items(restaurant_id, available, sort_order, name)'],
+      ['menu_items', 'CREATE INDEX IF NOT EXISTS idx_menu_category ON menu_items(category_id)'],
+      ['menu_items', 'CREATE INDEX IF NOT EXISTS idx_menu_price ON menu_items(price_paise) WHERE available = true'],
+      ['categories', 'CREATE INDEX IF NOT EXISTS idx_categories_rest_sort ON categories(restaurant_id, sort_order, name)'],
+      -- restaurant discovery: approved list + rating sort + owner lookup
+      ['restaurants', 'CREATE INDEX IF NOT EXISTS idx_restaurants_status_rating ON restaurants(status, rating_avg DESC)'],
+      ['restaurants', 'CREATE INDEX IF NOT EXISTS idx_restaurants_owner ON restaurants(owner_id)'],
+      ['restaurants', 'CREATE INDEX IF NOT EXISTS idx_restaurants_created ON restaurants(created_at DESC)'],
+      -- order_items joins for charts / people-ordered aggregates
+      ['order_items', 'CREATE INDEX IF NOT EXISTS idx_order_items_menu ON order_items(menu_item_id)'],
+      -- ratings aggregates + review photos
+      ['ratings', 'CREATE INDEX IF NOT EXISTS idx_ratings_ratee_created ON ratings(ratee_type, ratee_id, created_at DESC)'],
+      ['ratings', 'CREATE INDEX IF NOT EXISTS idx_ratings_order ON ratings(order_id)'],
+      -- notifications inbox (user + newest first)
+      ['notifications', 'CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC)'],
+      -- addresses default-first list
+      ['addresses', 'CREATE INDEX IF NOT EXISTS idx_addresses_user_default ON addresses(user_id, is_default DESC, label)'],
+      -- favorites lookup by entity
+      ['favorites', 'CREATE INDEX IF NOT EXISTS idx_favorites_entity ON favorites(entity_type, entity_id)'],
+      -- coupons / issuances
+      ['coupons', 'CREATE INDEX IF NOT EXISTS idx_coupons_active_created ON coupons(active, created_at DESC)'],
+      ['coupon_issuances', 'CREATE INDEX IF NOT EXISTS idx_coupon_issuances_user_issued ON coupon_issuances(user_id, issued_at DESC)'],
+      -- settlements / payouts / cod by owner + period/status
+      ['settlements', 'CREATE INDEX IF NOT EXISTS idx_settlements_rest_period ON settlements(restaurant_id, period_start DESC)'],
+      ['rider_payouts', 'CREATE INDEX IF NOT EXISTS idx_rider_payouts_rider_created ON rider_payouts(rider_id, created_at DESC)'],
+      ['rider_cod_ledger', 'CREATE INDEX IF NOT EXISTS idx_cod_rider_settled ON rider_cod_ledger(rider_id, settled, created_at DESC)'],
+      -- support / callbacks queues
+      ['support_tickets', 'CREATE INDEX IF NOT EXISTS idx_tickets_user_created ON support_tickets(user_id, created_at DESC)'],
+      ['support_tickets', 'CREATE INDEX IF NOT EXISTS idx_tickets_status_created ON support_tickets(status, created_at DESC)'],
+      ['callback_requests', 'CREATE INDEX IF NOT EXISTS idx_callbacks_user_created ON callback_requests(user_id, created_at DESC)'],
+      -- applications / student queues
+      ['restaurant_applications', 'CREATE INDEX IF NOT EXISTS idx_applications_status_created ON restaurant_applications(status, created_at DESC)'],
+      ['student_applications', 'CREATE INDEX IF NOT EXISTS idx_student_apps_status_created ON student_applications(status, created_at DESC)'],
+      ['student_applications', 'CREATE INDEX IF NOT EXISTS idx_student_apps_user ON student_applications(user_id)'],
+      -- riders: online dispatch scan + status lists
+      ['riders', 'CREATE INDEX IF NOT EXISTS idx_riders_status_online ON riders(status, online)'],
+      ['riders', 'CREATE INDEX IF NOT EXISTS idx_riders_created ON riders(created_at DESC)'],
+      -- users: role scans (admins, audiences) + referral count
+      ['users', 'CREATE INDEX IF NOT EXISTS idx_users_role_created ON users(role, created_at DESC)'],
+      ['users', 'CREATE INDEX IF NOT EXISTS idx_users_referred_by ON users(referred_by)'],
+      -- collections membership reverse lookup
+      ['collection_restaurants', 'CREATE INDEX IF NOT EXISTS idx_collection_rests_restaurant ON collection_restaurants(restaurant_id)'],
+      ['collections', 'CREATE INDEX IF NOT EXISTS idx_collections_active_sort ON collections(active, sort_order, name)'],
+      -- open alerts sweep (restaurant + age)
+      ['restaurant_open_alerts', 'CREATE INDEX IF NOT EXISTS idx_open_alerts_restaurant ON restaurant_open_alerts(restaurant_id, created_at)'],
+      -- banner promotions active window
+      ['banner_promotions', 'CREATE INDEX IF NOT EXISTS idx_banner_active_window ON banner_promotions(starts_at DESC, created_at DESC)'],
+      -- customization sort order
+      ['customization_groups', 'CREATE INDEX IF NOT EXISTS idx_cust_groups_item_sort ON customization_groups(menu_item_id, sort, name)'],
+      ['customization_options', 'CREATE INDEX IF NOT EXISTS idx_cust_opts_group_sort ON customization_options(group_id, sort, name)'],
+      -- audit log newest first
+      ['audit_logs', 'CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC)'],
+      -- dish ratings newest first per dish
+      ['dish_ratings', 'CREATE INDEX IF NOT EXISTS idx_dish_ratings_dish_created ON dish_ratings(dish_id, created_at DESC)'],
+      -- group order items by group + time
+      ['group_order_items', 'CREATE INDEX IF NOT EXISTS idx_goi_group_added ON group_order_items(group_id, added_at)'],
+      -- push tokens by role (broadcast audience)
+      ['push_tokens', 'CREATE INDEX IF NOT EXISTS idx_push_tokens_role_user ON push_tokens(role, user_id)'],
+      -- otp lookup by phone + newest
+      ['otp_codes', 'CREATE INDEX IF NOT EXISTS idx_otp_phone_created ON otp_codes(phone, created_at DESC)'],
+      -- quests active window
+      ['quests', 'CREATE INDEX IF NOT EXISTS idx_quests_active_window ON quests(active, starts_at, ends_at)']
+    ];
+    pair text[];
+  BEGIN
+    FOREACH pair SLICE 1 IN ARRAY idx LOOP
+      IF to_regclass('public.' || pair[1]) IS NOT NULL THEN
+        EXECUTE pair[2];
+      END IF;
+    END LOOP;
+  END $$`);
+  // Trigram indexes for ILIKE '%word%' dish/restaurant search. Guarded:
+  // if the extension cannot be created, search still works (seq scan).
+  await q(`DO $$ BEGIN
+    BEGIN
+      CREATE EXTENSION IF NOT EXISTS pg_trgm;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE 'pg_trgm unavailable, skipping trigram indexes';
+      RETURN;
+    END;
+    IF to_regclass('public.menu_items') IS NOT NULL THEN
+      EXECUTE 'CREATE INDEX IF NOT EXISTS idx_menu_name_trgm ON menu_items USING gin (name gin_trgm_ops)';
+    END IF;
+    IF to_regclass('public.restaurants') IS NOT NULL THEN
+      EXECUTE 'CREATE INDEX IF NOT EXISTS idx_restaurants_name_trgm ON restaurants USING gin (name gin_trgm_ops)';
+    END IF;
+    IF to_regclass('public.categories') IS NOT NULL THEN
+      EXECUTE 'CREATE INDEX IF NOT EXISTS idx_categories_name_trgm ON categories USING gin (name gin_trgm_ops)';
+    END IF;
+  END $$`);
+
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
@@ -590,12 +696,14 @@ async function seed() {
   }
 
   const rows = defaultPricingRows();
-  for (const [key, value] of Object.entries(rows)) {
-    await pool.query(
-      'INSERT INTO pricing_config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING',
-      [key, JSON.stringify(value)]
-    );
-  }
+  const entries = Object.entries(rows);
+  // One bulk seed insert (was one INSERT per key at every boot — N+1).
+  await pool.query(
+    `INSERT INTO pricing_config (key, value)
+     SELECT k, v::jsonb FROM unnest($1::text[], $2::text[]) AS t(k, v)
+     ON CONFLICT (key) DO NOTHING`,
+    [entries.map((e) => e[0]), entries.map((e) => JSON.stringify(e[1]))]
+  );
 
   // One-time customer delivery-charge update (Lokesh 2026-12-27): first 3
   // chargeable km Rs10/km, then Rs9/km; free tiers 501/2km, 801/3km,

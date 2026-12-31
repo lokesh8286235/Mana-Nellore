@@ -19,10 +19,21 @@ function positiveOrNull(v) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+// Pricing config changes rarely (admin edits) but is read on nearly
+// every request (list, quote, order, dispatch). 30s in-memory cache;
+// the admin pricing route invalidates it on write so edits still apply
+// immediately. Callers must not mutate the returned object.
+let _pricingCache = null; // { at, value }
+const PRICING_CACHE_MS = 30 * 1000;
+function invalidatePricingConfig() { _pricingCache = null; }
+
 async function loadPricingConfig(db) {
+  if (_pricingCache && Date.now() - _pricingCache.at < PRICING_CACHE_MS) {
+    return _pricingCache.value;
+  }
   const { rows } = await db.query('SELECT key, value FROM pricing_config');
   const m = Object.fromEntries(rows.map((r) => [r.key, r.value]));
-  return {
+  const cfg = {
     deliveryTiers:
       (m.delivery_tiers && m.delivery_tiers.tiers) || [
         { up_to_km: 3, rate_paise_per_km: 1000 },
@@ -106,6 +117,8 @@ async function loadPricingConfig(db) {
     // aggregate endpoint stays 403 (gated) until the owner opens it.
     dishRatingsCustomerVisible: m.dish_ratings_customer_visible === true,
   };
+  _pricingCache = { at: Date.now(), value: cfg };
+  return cfg;
 }
 
 // Marginal tiers: 0-3 km @ Rs 10/km, beyond @ Rs 9/km.
@@ -372,5 +385,6 @@ module.exports = {
   commissionTierFor,
   etaMinutesFor,
   validPrepMinutes,
-  restaurantPrepMinutes
+  restaurantPrepMinutes,
+  invalidatePricingConfig
 };

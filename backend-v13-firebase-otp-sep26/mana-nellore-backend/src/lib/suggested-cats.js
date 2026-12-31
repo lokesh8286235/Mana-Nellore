@@ -10,12 +10,14 @@ async function seedSuggestedCats(db, restaurantId) {
     [restaurantId]
   );
   const have = new Set(rows.map(r => r.n));
-  let order = 0;
-  for (const name of SUGGESTED_CATS) {
-    if (have.has(name.toLowerCase())) continue; // idempotent: never duplicate
+  const missing = SUGGESTED_CATS.filter((name) => !have.has(name.toLowerCase()));
+  if (missing.length) {
+    // One bulk insert (was one INSERT per category — N+1); sort_order
+    // keeps the same 0..n sequence the loop produced.
     await db.query(
-      'INSERT INTO categories (restaurant_id, name, sort_order) VALUES ($1, $2, $3)',
-      [restaurantId, name, order++]
+      `INSERT INTO categories (restaurant_id, name, sort_order)
+       SELECT $1, n, s FROM unnest($2::text[], $3::int[]) AS t(n, s)`,
+      [restaurantId, missing, missing.map((_, i) => i)]
     );
   }
 }
