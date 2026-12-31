@@ -2,7 +2,7 @@
 // Photos survive Railway redeploys.
 const express = require('express');
 const crypto = require('crypto');
-const { ah, authenticate } = require('../middleware/auth');
+const { ah, authenticate, requireRole } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -50,6 +50,9 @@ async function uploadToCloudinary(dataUrl, folder) {
 router.post(
   '/image',
   authenticate,
+  // Role check (2026-12-31): any signed-in customer could upload images
+  // to our Cloudinary. Admin/owner/rider are the only real uploaders.
+  requireRole('admin', 'restaurant_owner', 'rider'),
   ah(async (req, res) => {
     const { image, folder } = req.body || {};
     if (!image || typeof image !== 'string') {

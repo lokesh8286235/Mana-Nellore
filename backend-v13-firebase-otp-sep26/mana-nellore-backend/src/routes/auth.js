@@ -104,6 +104,15 @@ router.post(
     const phone = normalizePhone(req.body.phone);
     if (!phone) return res.status(400).json({ error: 'Enter a valid 10-digit mobile number' });
 
+    // Per-phone send cap (the IP limiter alone lets a botnet spam one number).
+    const recent = await db.query(
+      "SELECT count(*)::int AS n FROM otp_codes WHERE phone = $1 AND created_at > now() - interval '60 minutes'",
+      [phone]
+    );
+    if (recent.rows[0] && recent.rows[0].n >= 10) {
+      return res.status(429).json({ error: 'Too many codes requested for this number. Please try again in an hour.' });
+    }
+
     const code = String(require('crypto').randomInt(100000, 1000000));
     const codeHash = await bcrypt.hash(code, 8);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
@@ -114,12 +123,28 @@ router.post(
       [phone, codeHash, expiresAt.toISOString()]
     );
 
+    // SECURITY (2026-12-31): DEV_OTP was ON in production and this returned
+    // the code for ANY phone number — anyone could log in as any existing
+    // customer/rider/owner. The test code is now returned ONLY when the
+    // number has no existing account in any role (new-number test flow,
+    // equivalent to open registration), or when the caller proves the
+    // DEV_OTP_SECRET header (team testing; unset = never). Existing
+    // accounts must use real SMS (Firebase) — their code never leaves here.
+    // existing_name is gone too: it leaked a person's name + account
+    // existence to unauthenticated callers, and no app used it.
     if (process.env.DEV_OTP === 'true') {
-      const { rows } = await db.query('SELECT name FROM users WHERE phone = $1', [phone]);
-      return res.json({ ok: true, dev_code: code, existing_name: rows[0]?.name || null });
+      const secret = process.env.DEV_OTP_SECRET || '';
+      const given = String(req.headers['x-dev-otp-secret'] || '');
+      const secretOk = !!secret && given.length === secret.length &&
+        require('crypto').timingSafeEqual(Buffer.from(given), Buffer.from(secret));
+      let mayShow = secretOk;
+      if (!mayShow) {
+        const { rows } = await db.query('SELECT 1 FROM users WHERE phone = $1 LIMIT 1', [phone]);
+        mayShow = !rows[0];
+      }
+      if (mayShow) return res.json({ ok: true, dev_code: code });
     }
-    const { rows } = await db.query('SELECT name FROM users WHERE phone = $1', [phone]);
-    res.json({ ok: true, message: 'OTP sent', existing_name: rows[0]?.name || null });
+    res.json({ ok: true, message: 'OTP sent' });
   })
 );
 
@@ -131,7 +156,9 @@ router.post(
     const phone = normalizePhone(req.body.phone);
     const { code, name } = req.body;
     let role = req.body.role || 'customer';
-    if (!['customer', 'restaurant_owner', 'rider'].includes(role)) {
+    // restaurant_owner removed 2026-12-31: owners log in with password;
+    // OTP must never mint an owner session.
+    if (!['customer', 'rider'].includes(role)) {
       return res.status(400).json({ error: 'Invalid role' });
     }
     if (!phone || !code) {
@@ -145,7 +172,15 @@ router.post(
       [phone]
     );
     const otp = rows[0];
-    if (!otp || !(await bcrypt.compare(String(code), otp.code_hash))) {
+    if (!otp) {
+      return res.status(401).json({ error: 'Invalid or expired OTP' });
+    }
+    if (!(await bcrypt.compare(String(code), otp.code_hash))) {
+      // Brute-force lockout: 5 wrong tries kill the code (2026-12-31).
+      await db.query(
+        'UPDATE otp_codes SET attempts = COALESCE(attempts, 0) + 1, used = (COALESCE(attempts, 0) + 1 >= 5) WHERE id = $1',
+        [otp.id]
+      );
       return res.status(401).json({ error: 'Invalid or expired OTP' });
     }
     await db.query('UPDATE otp_codes SET used = true WHERE id = $1', [otp.id]);
@@ -360,7 +395,7 @@ router.post(
     if (!user || !user.password_hash || !(await bcrypt.compare(old_password, user.password_hash))) {
       return res.status(401).json({ error: 'Current password is incorrect' });
     }
-    const hash = await bcrypt.hash(new_password, 8);
+    const hash = await bcrypt.hash(new_password, 12);
     await db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, req.user.id]);
     res.json({ ok: true });
   })

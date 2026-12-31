@@ -61,6 +61,8 @@ async function migrate() {
   await q('ALTER TABLE users ADD COLUMN IF NOT EXISTS email text');
   // Welcome push (once per customer): timestamp of the first welcome sent.
   await q('ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_push_sent_at timestamptz');
+  // OTP brute-force lockout (2026-12-31 security fix): wrong-code attempts per code.
+  await q('ALTER TABLE otp_codes ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0');
   await q('ALTER TABLE users ALTER COLUMN phone DROP NOT NULL');
   await q('CREATE UNIQUE INDEX IF NOT EXISTS users_email_role_key ON users (email, role)');
   await q(`DO $$ BEGIN

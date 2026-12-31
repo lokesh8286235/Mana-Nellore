@@ -786,7 +786,7 @@ router.post(
     const { rows } = await db.query('SELECT owner_id FROM restaurants WHERE id = $1', [req.params.id]);
     if (!rows[0]) return res.status(404).json({ error: 'Restaurant not found' });
     if (!rows[0].owner_id) return res.status(404).json({ error: 'Restaurant has no owner account' });
-    const hash = await bcrypt.hash(password, 8);
+    const hash = await bcrypt.hash(password, 12);
     await db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, rows[0].owner_id]);
     await audit(req, 'restaurant_password_reset', 'restaurant', req.params.id, {});
     res.json({ ok: true });

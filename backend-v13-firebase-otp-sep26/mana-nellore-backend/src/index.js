@@ -9,6 +9,9 @@ const { initDb } = require('./db');
 
 const app = express();
 app.disable('x-powered-by'); // never advertise the stack
+// Railway sits in front of us: trust ONE proxy hop so rate limiting sees
+// the real client IP (without this every user shares one IP bucket).
+app.set('trust proxy', 1);
 
 /* Security headers, hand-rolled (helmet is not installed; no new
    dependency for five headers). No Cross-Origin-Resource-Policy:
@@ -74,6 +77,18 @@ const authLimiter = rateLimit({
 });
 app.use('/api/', apiLimiter);
 app.use('/api/auth/', authLimiter);
+// Quota-burning endpoints get a stricter cap: maps directions (Google
+// quota) and the Floopi planner (model quota) are reachable signed-out
+// for guest browsing, so per-IP volume is the abuse brake.
+const quotaLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { ok: false, error: 'Too many requests, please slow down' }
+});
+app.use('/api/maps/', quotaLimiter);
+app.use('/api/skydive/', quotaLimiter);
 
 app.get('/api/health', (req, res) => {
   res.json({ ok: !dbStatus.error, service: 'mana-nellore-backend', db: dbStatus, time: new Date().toISOString() });
@@ -105,7 +120,9 @@ app.use((err, req, res, next) => {
   if (err.code === '22P02') {
     return res.status(404).json({ error: 'Not found' });
   }
-  res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+  // 5xx details stay in the server log; clients get a generic message.
+  const status = err.status || 500;
+  res.status(status).json({ error: status >= 500 ? 'Internal server error' : (err.message || 'Request failed') });
 });
 
 const PORT = process.env.PORT || 8080;

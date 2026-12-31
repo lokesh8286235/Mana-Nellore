@@ -146,7 +146,7 @@ router.post(
     // phone that has an owner profile, so this normally creates the row;
     // the find branch covers a race.) Approval later reuses this row.
     if (password != null) {
-      const hash = await bcrypt.hash(String(password), 8);
+      const hash = await bcrypt.hash(String(password), 12);
       const uRes = await db.query(
         "SELECT id FROM users WHERE phone = $1 AND role = 'restaurant_owner'", [digits]
       );
