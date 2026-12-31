@@ -93,7 +93,8 @@ async function findOrCreateUserByEmail(email, role, name) {
 }
 
 // POST /api/auth/send-otp { phone }
-// THE OTP API. With DEV_OTP=true the code is returned in the response for testing.
+// THE OTP API. The code is NEVER returned to a public caller (2026-12-31):
+// only a caller proving the DEV_OTP_SECRET header (team testing) sees it.
 // Otherwise a real SMS provider must send the code — WIRE IT HERE (see OTP_SPEC.md):
 // call the provider with `+91${phone}` and the 6-digit `code` right after the
 // otp_codes INSERT below. If the provider call fails, delete the row / return 500
@@ -123,26 +124,21 @@ router.post(
       [phone, codeHash, expiresAt.toISOString()]
     );
 
-    // SECURITY (2026-12-31): DEV_OTP was ON in production and this returned
-    // the code for ANY phone number — anyone could log in as any existing
-    // customer/rider/owner. The test code is now returned ONLY when the
-    // number has no existing account in any role (new-number test flow,
-    // equivalent to open registration), or when the caller proves the
-    // DEV_OTP_SECRET header (team testing; unset = never). Existing
-    // accounts must use real SMS (Firebase) — their code never leaves here.
-    // existing_name is gone too: it leaked a person's name + account
-    // existence to unauthenticated callers, and no app used it.
+    // SECURITY (2026-12-31, Lokesh: fix it like Play would verify):
+    // DEV_OTP=true in production used to return the code in the response —
+    // first for ANY number (impersonation), then only for brand-new numbers
+    // (anyone could still mint fresh customer/rider accounts with the shown
+    // code, no phone ownership proven). The code now leaves the server ONLY
+    // to a caller proving the DEV_OTP_SECRET header (team testing; unset =
+    // never, regardless of DEV_OTP). Public callers — new or existing
+    // number — get no code; real login is Firebase SMS (customer) / a wired
+    // SMS provider. The apps' test pill therefore stays empty in production.
     if (process.env.DEV_OTP === 'true') {
       const secret = process.env.DEV_OTP_SECRET || '';
       const given = String(req.headers['x-dev-otp-secret'] || '');
       const secretOk = !!secret && given.length === secret.length &&
         require('crypto').timingSafeEqual(Buffer.from(given), Buffer.from(secret));
-      let mayShow = secretOk;
-      if (!mayShow) {
-        const { rows } = await db.query('SELECT 1 FROM users WHERE phone = $1 LIMIT 1', [phone]);
-        mayShow = !rows[0];
-      }
-      if (mayShow) return res.json({ ok: true, dev_code: code });
+      if (secretOk) return res.json({ ok: true, dev_code: code });
     }
     res.json({ ok: true, message: 'OTP sent' });
   })

@@ -194,9 +194,17 @@ router.get(
 );
 
 // GET /api/config — public app config.
-// maps_key / razorpay_key are public-by-design browser keys (domain-restricted
-// in their dashboards). Empty string = not configured yet; the apps hide the
-// Maps and online-payment UI until the owner adds the keys.
+// maps_key / razorpay_key are public-by-design browser keys. SECURITY
+// (2026-12-31): maps_key must be the SEPARATE browser key
+// (GOOGLE_MAPS_BROWSER_KEY), HTTP-referrer-restricted to the Floop domains
+// and API-restricted to Maps JavaScript + Places in Google Cloud — never
+// the server GOOGLE_MAPS_KEY (geocode/directions/distance-matrix), which
+// must stay server-only. Live probe 2026-12-31: the single shared key was
+// fully unrestricted (geocode + JS API worked from a foreign referrer), so
+// anyone could burn the quota/billing. Fallback to GOOGLE_MAPS_KEY keeps
+// maps working until the browser key is set in Railway; once set, restrict
+// the server key to its server APIs in Google Cloud. Empty string = not
+// configured yet; the apps hide the Maps UI until the owner adds the keys.
 router.get(
   '/config',
   ah(async (req, res) => {
@@ -250,7 +258,7 @@ router.get(
     const body = {
       call_to_order_phone: (m.call_to_order_phone) || '',
       support_phone: (m.support_phone) || '',
-      maps_key: process.env.GOOGLE_MAPS_KEY || '',
+      maps_key: process.env.GOOGLE_MAPS_BROWSER_KEY || process.env.GOOGLE_MAPS_KEY || '',
       razorpay_key: process.env.RAZORPAY_KEY_ID || '',
       customer_fee: customerFee,
       budget_threshold_paise: budgetThreshold,
