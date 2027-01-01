@@ -1,0 +1,13 @@
+# Secrets — never commit real values (see .env.example for names only)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+service-account*.json
+
+# Dependencies and runtime files
+node_modules/
+uploads/
+*.log

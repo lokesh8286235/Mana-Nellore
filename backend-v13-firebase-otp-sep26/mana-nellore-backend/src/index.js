@@ -4,9 +4,9 @@ require('dotenv').config();
 
 const express = require('express');
 const cors = require('cors');
-const rateLimit = require('express-rate-limit');
-const { ipKeyGenerator } = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
 const db = require('./db');
 const { initDb } = db;
 
@@ -88,16 +88,37 @@ app.use((req, res, next) => {
 // restaurant Wi-Fi/NAT share one IP and used to 429 each other
 // mid-service. Anonymous traffic stays per-IP. The token itself is
 // never stored: the bucket key is its SHA-256.
-function tokenOrIpKey(req) {
+//
+// SECURITY (2027-01-01): only a JWT whose signature verifies against
+// JWT_SECRET earns a per-token bucket (and the higher limit). Any
+// other Bearer value — fake, expired, or rotated garbage — falls back
+// to the caller's IP bucket, so minting fresh fake tokens can no
+// longer mint fresh rate-limit buckets. Verification is memoised on
+// the request so limit + keyGenerator share one HMAC check.
+function verifiedBearerToken(req) {
+  if (req._verifiedBearer !== undefined) return req._verifiedBearer;
+  let token = null;
   const h = req.headers.authorization || '';
-  if (h.startsWith('Bearer ') && h.length > 27) {
-    return 't:' + crypto.createHash('sha256').update(h.slice(7)).digest('hex');
+  if (h.startsWith('Bearer ') && h.length > 27 && process.env.JWT_SECRET) {
+    const candidate = h.slice(7);
+    try {
+      jwt.verify(candidate, process.env.JWT_SECRET);
+      token = candidate;
+    } catch (e) { token = null; }
+  }
+  req._verifiedBearer = token;
+  return token;
+}
+function tokenOrIpKey(req) {
+  const token = verifiedBearerToken(req);
+  if (token) {
+    return 't:' + crypto.createHash('sha256').update(token).digest('hex');
   }
   return 'ip:' + ipKeyGenerator(req.ip);
 }
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
-  limit: (req) => ((req.headers.authorization || '').startsWith('Bearer ') ? 300 : 120),
+  limit: (req) => (verifiedBearerToken(req) ? 300 : 120),
   keyGenerator: tokenOrIpKey,
   standardHeaders: true,
   legacyHeaders: false,
