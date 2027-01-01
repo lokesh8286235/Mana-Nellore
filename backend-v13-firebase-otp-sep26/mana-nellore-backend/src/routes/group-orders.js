@@ -38,7 +38,7 @@ function optionalCustomer(req) {
   const header = req.headers.authorization || '';
   if (!header.startsWith('Bearer ')) return null;
   try {
-    const payload = jwt.verify(header.slice(7), process.env.JWT_SECRET);
+    const payload = jwt.verify(header.slice(7), process.env.JWT_SECRET, { algorithms: ['HS256'] });
     if (payload && payload.role === 'customer') return { id: payload.sub };
     return null;
   } catch (e) {
@@ -144,7 +144,7 @@ router.post(
     const { rows: inserted } = await db.query(
       `INSERT INTO group_order_items (group_id, dish_id, qty, person_name, added_by_user_id, customizations)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING *`,
-      [group.id, dish_id, Math.max(1, Math.min(20, qty || 1)), String(person_name).slice(0, 50),
+      [group.id, dish_id, Math.max(1, Math.min(20, Math.floor(Number(qty)) || 1)), String(person_name).slice(0, 50),
        caller ? caller.id : null, JSON.stringify(cust.snapshot)]
     );
     inserted[0].customizations = normalizeStoredCustomizations(inserted[0].customizations);

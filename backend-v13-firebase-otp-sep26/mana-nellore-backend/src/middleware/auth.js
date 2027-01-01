@@ -22,20 +22,21 @@ async function authenticate(req, res, next) {
   if (!token) return res.status(401).json({ error: 'Missing Authorization token' });
   let payload;
   try {
-    payload = jwt.verify(token, process.env.JWT_SECRET);
+    payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
   } catch (e) {
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
-  req.user = { id: payload.sub, role: payload.role };
-  // A valid signature is not enough: the account must still exist, not be
-  // blocked, and the token version must still match (password change /
-  // admin reset bumps it, revoking older tokens). Legacy tokens without a
-  // tv claim count as version 0. Owner/admin fail CLOSED on a DB error —
-  // a blocked or revoked privileged account must not slip through during
-  // DB trouble; customer/rider keep the old fail-open behaviour.
+  // A valid signature is not enough (2027-01-01 session audit): the
+  // account must still exist, not be blocked, and the token version must
+  // still match (password change / admin reset / logout bumps it,
+  // revoking older tokens). Legacy tokens without a tv claim count as
+  // version 0. The ROLE comes from the database, never the token claim —
+  // a demoted account's old token must not keep its old role. Every role
+  // fails CLOSED on a DB error: a blocked/revoked/deleted account must
+  // not slip through during DB trouble on JWT claims alone.
   try {
     const { rows } = await db.query(
-      'SELECT is_blocked, COALESCE(token_version, 0) AS token_version FROM users WHERE id = $1',
+      'SELECT role, is_blocked, COALESCE(token_version, 0) AS token_version FROM users WHERE id = $1',
       [payload.sub]);
     if (!rows[0]) return res.status(401).json({ error: 'Account no longer exists' });
     if (rows[0].is_blocked) {
@@ -44,12 +45,10 @@ async function authenticate(req, res, next) {
     if ((payload.tv || 0) !== Number(rows[0].token_version || 0)) {
       return res.status(401).json({ error: 'Session expired. Please log in again.' });
     }
+    req.user = { id: payload.sub, role: rows[0].role };
   } catch (e) {
-    if (payload.role === 'restaurant_owner' || payload.role === 'admin') {
-      console.error('[auth] privileged user lookup failed, failing closed:', e.message);
-      return res.status(503).json({ error: 'Service temporarily unavailable. Please try again.' });
-    }
-    console.error('[auth] user lookup failed, proceeding with JWT claims:', e.message);
+    console.error('[auth] user lookup failed, failing closed:', e.message);
+    return res.status(503).json({ error: 'Service temporarily unavailable. Please try again.' });
   }
   next();
 }
@@ -69,17 +68,25 @@ function ah(fn) {
 }
 
 // Optional auth: for public endpoints that personalize when the caller is
-// signed in (e.g. search logging) but must keep working signed-out. A valid
-// Bearer token sets req.user; a missing/invalid token leaves req.user
-// undefined and the request proceeds — never rejects. No blocked-account
-// lookup here: attribution only, the endpoint stays public and fast.
+// signed in (e.g. search logging) but must keep working signed-out. A
+// token only sets req.user when it verifies AND the account still
+// exists, is not blocked, and its token version still matches (a
+// revoked/logged-out token must not keep attributing actions); the role
+// is the database role. Any failure = signed-out behaviour, never a
+// rejection — the endpoint stays public.
 async function optionalAuth(req, res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) return next();
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = { id: payload.sub, role: payload.role };
+    const payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    const { rows } = await db.query(
+      'SELECT role, is_blocked, COALESCE(token_version, 0) AS token_version FROM users WHERE id = $1',
+      [payload.sub]);
+    if (rows[0] && !rows[0].is_blocked &&
+        (payload.tv || 0) === Number(rows[0].token_version || 0)) {
+      req.user = { id: payload.sub, role: rows[0].role };
+    }
   } catch (e) {
     // Signed-out behaviour: ignore a stale/bad token on a public endpoint.
   }

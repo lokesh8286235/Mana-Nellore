@@ -64,7 +64,7 @@ router.get(
     const authH = req.headers.authorization || '';
     if (authH.startsWith('Bearer ')) {
       try {
-        const payload = jwt.verify(authH.slice(7), process.env.JWT_SECRET);
+        const payload = jwt.verify(authH.slice(7), process.env.JWT_SECRET, { algorithms: ['HS256'] });
         if (payload && payload.role === 'customer') customerId = payload.sub;
       } catch (e) { /* anonymous */ }
     }

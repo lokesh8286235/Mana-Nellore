@@ -1309,10 +1309,11 @@ router.post(
     // Food photos: client-resized data URLs only, capped to protect the DB.
     let photo = null;
     if (photo_url) {
-      if (typeof photo_url !== 'string' || !photo_url.startsWith('data:image/') || photo_url.length > 600000) {
+      const { validImageValue } = require('../lib/image');
+      photo = validImageValue(photo_url, 600000);
+      if (!photo) {
         return res.status(400).json({ error: 'Invalid photo' });
       }
-      photo = photo_url;
     }
     // Ratings are 1-5 integers only. Unvalidated values (100, -5, "great")
     // would flow straight into AVG() and corrupt every restaurant/rider
@@ -1528,6 +1529,11 @@ router.post(
       return res.status(502).json({ error: 'Payment gateway error. Please try again.' });
     }
     const rpOrder = await rpRes.json();
+    // Bind this gateway order to THIS order (2027-01-01 webhook audit):
+    // verify must only accept the razorpay_order_id issued here, so a
+    // signature from a small/foreign payment cannot mark this order paid.
+    await db.query('UPDATE orders SET razorpay_order_id = $1 WHERE id = $2',
+      [rpOrder.id, order.id]);
     res.json({ razorpay_order_id: rpOrder.id, amount_paise: order.total_paise, key_id: keyId });
   })
 );
@@ -1545,18 +1551,35 @@ router.post(
     const crypto = require('crypto');
     const expected = crypto
       .createHmac('sha256', keySecret)
-      .update(razorpay_order_id + '|' + razorpay_payment_id)
+      .update(String(razorpay_order_id) + '|' + String(razorpay_payment_id))
       .digest('hex');
-    if (expected !== razorpay_signature) {
+    const givenSig = String(razorpay_signature);
+    const sigOk = givenSig.length === expected.length &&
+      crypto.timingSafeEqual(Buffer.from(givenSig), Buffer.from(expected));
+    if (!sigOk) {
       return res.status(400).json({ error: 'Payment verification failed' });
     }
-    const { rows } = await db.query(
-      "SELECT * FROM orders WHERE id = $1 AND customer_id = $2 AND payment_status = 'pending'",
-      [req.params.id, req.user.id]
-    );
-    const order = rows[0];
+    // The signature alone proves SOME payment happened — it must be the
+    // payment for the gateway order issued for THIS order, and one
+    // payment id can settle exactly one order (unique index + atomic
+    // pending->paid transition; replay across orders is rejected).
+    let upd;
+    try {
+      upd = await db.query(
+        `UPDATE orders SET payment_status = 'paid', payment_method = 'razorpay',
+           razorpay_payment_id = $1
+         WHERE id = $2 AND customer_id = $3 AND payment_status = 'pending'
+           AND razorpay_order_id = $4
+         RETURNING *`,
+        [String(razorpay_payment_id), req.params.id, req.user.id, String(razorpay_order_id)]);
+    } catch (e) {
+      if (e.code === '23505') {
+        return res.status(409).json({ error: 'This payment has already been used' });
+      }
+      throw e;
+    }
+    const order = upd.rows[0];
     if (!order) return res.status(404).json({ error: 'Order not found or already paid' });
-    await db.query("UPDATE orders SET payment_status = 'paid', payment_method = 'razorpay' WHERE id = $1", [order.id]);
     const timeline = order.timeline || [];
     timeline.push({ status: 'paid', at: new Date().toISOString(), by: 'razorpay' });
     await db.query('UPDATE orders SET timeline = $1::jsonb WHERE id = $2', [JSON.stringify(timeline), order.id]);

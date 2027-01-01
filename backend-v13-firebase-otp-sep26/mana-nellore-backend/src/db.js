@@ -196,6 +196,9 @@ async function migrate() {
   await q('ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now()');
   await q('ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS fssai_license text');
   await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_otp_plain text');
+  await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS razorpay_order_id text');
+  await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS razorpay_payment_id text');
+  await q('CREATE UNIQUE INDEX IF NOT EXISTS orders_razorpay_payment_id_key ON orders (razorpay_payment_id) WHERE razorpay_payment_id IS NOT NULL');
   await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_lat double precision');
   await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_lng double precision');
   await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_label text');

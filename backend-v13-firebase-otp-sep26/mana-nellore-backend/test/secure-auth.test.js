@@ -16,8 +16,10 @@ require.cache[dbPath] = {
     initDb: async () => {},
     query: async (sql, params) => {
       const id = params && params[0];
-      if (id === 1) return { rows: [{ is_blocked: false }] };
-      if (id === 2) return { rows: [{ is_blocked: true }] };
+      if (id === 1) return { rows: [{ role: 'customer', is_blocked: false, token_version: 0 }] };
+      if (id === 2) return { rows: [{ role: 'customer', is_blocked: true, token_version: 0 }] };
+      if (id === 3) throw new Error('db down');
+      if (id === 4) return { rows: [{ role: 'customer', is_blocked: false, token_version: 5 }] };
       return { rows: [] };
     },
   },
@@ -108,4 +110,30 @@ test('optionalAuth: bad token still proceeds signed-out', async () => {
   let nexted = false;
   await auth.optionalAuth(req, mockRes(), () => { nexted = true; });
   assert.equal(nexted, true); assert.equal(req.user, undefined);
+});
+
+test('authenticate: DB role wins over token claim (demoted admin token)', async () => {
+  const token = auth.signToken({ id: 1, role: 'admin' });
+  const req = { headers: { authorization: 'Bearer ' + token } };
+  let nexted = false;
+  await auth.authenticate(req, mockRes(), () => { nexted = true; });
+  assert.equal(nexted, true);
+  assert.equal(req.user.role, 'customer');
+});
+
+test('authenticate: DB error fails closed for customer too -> 503', async () => {
+  const token = auth.signToken({ id: 3, role: 'customer' });
+  const res = mockRes(); let nexted = false;
+  await auth.authenticate({ headers: { authorization: 'Bearer ' + token } }, res, () => { nexted = true; });
+  assert.equal(res.statusCode, 503); assert.equal(nexted, false);
+});
+
+test('authenticate + optionalAuth: revoked token_version rejected / guest', async () => {
+  const token = auth.signToken({ id: 4, role: 'customer', token_version: 0 });
+  const res = mockRes(); let nexted = false;
+  await auth.authenticate({ headers: { authorization: 'Bearer ' + token } }, res, () => { nexted = true; });
+  assert.equal(res.statusCode, 401); assert.equal(nexted, false);
+  const req = { headers: { authorization: 'Bearer ' + token } };
+  await auth.optionalAuth(req, mockRes(), () => {});
+  assert.equal(req.user, undefined);
 });

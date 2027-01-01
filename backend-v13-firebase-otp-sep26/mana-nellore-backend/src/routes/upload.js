@@ -15,14 +15,31 @@ const ALLOWED_MIME = {
   'image/png': 'png',
   'image/webp': 'webp',
 };
+// Public-delivery folders only (2027-01-01 audit): Cloudinary URLs are
+// public to anyone holding the link, so identity/KYC documents must
+// NEVER be uploaded here (the old rider app used folder 'rider-docs').
+// Rider documents stay as data URLs in Postgres via /api/rider/*, where
+// approval scrubbing actually deletes them. Unknown folders are refused
+// instead of silently creating new public buckets.
+const ALLOWED_FOLDERS = new Set([
+  'restaurants', 'menu', 'banner-promotions', 'notifications', 'misc',
+]);
+const { validImageValue, magicMatches } = require('../lib/image');
 
 // Upload a base64 data URL to Cloudinary, return the secure URL
 async function uploadToCloudinary(dataUrl, folder) {
   if (!CLOUD_NAME || !API_KEY || !API_SECRET) {
     throw new Error('Cloudinary not configured');
   }
+  if (!/^[a-z0-9_-]+$/i.test(CLOUD_NAME)) throw new Error('Cloudinary not configured');
   const timestamp = Math.floor(Date.now() / 1000);
-  const safeFolder = String(folder || 'misc').replace(/[^a-z0-9_-]/gi, '').slice(0, 20) || 'misc';
+  const safeFolder = ALLOWED_FOLDERS.has(String(folder || ''))
+    ? String(folder) : null;
+  if (!safeFolder) {
+    const err = new Error('Invalid upload folder');
+    err.status = 400;
+    throw err;
+  }
   // Signature: sha1 of sorted params + api_secret
   const toSign = `folder=mana-nellore/${safeFolder}&timestamp=${timestamp}${API_SECRET}`;
   const signature = crypto.createHash('sha1').update(toSign).digest('hex');
@@ -59,12 +76,12 @@ router.post(
       return res.status(400).json({ error: 'Missing image data' });
     }
 
-    const match = image.match(/^data:(image\/(jpeg|png|webp));base64,(.+)$/);
+    const match = image.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/);
     if (!match) {
       return res.status(400).json({ error: 'Invalid image format. Use data:image/jpeg|png|webp;base64,...' });
     }
 
-    const data = Buffer.from(match[3], 'base64');
+    const data = Buffer.from(match[2], 'base64');
 
     // 5MB max
     if (data.length > 5 * 1024 * 1024) {
@@ -74,13 +91,13 @@ router.post(
       return res.status(400).json({ error: 'Invalid image data' });
     }
 
-    // Basic magic-byte check
-    const header = data.slice(0, 4);
-    const isJpeg = header[0] === 0xff && header[1] === 0xd8;
-    const isPng = header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47;
-    const isWebp = data.slice(0, 4).toString() === 'RIFF' && data.slice(8, 12).toString() === 'WEBP';
-    if (!isJpeg && !isPng && !isWebp) {
+    // Magic bytes must MATCH the declared type (2027-01-01 audit): the
+    // old any-of check let e.g. PNG/HTML bytes ride in as image/jpeg.
+    if (!magicMatches(match[1], data)) {
       return res.status(400).json({ error: 'File is not a valid image' });
+    }
+    if (!ALLOWED_FOLDERS.has(String(folder || 'misc'))) {
+      return res.status(400).json({ error: 'Invalid upload folder' });
     }
 
     const url = await uploadToCloudinary(image, folder);

@@ -59,12 +59,10 @@ function validLatLng(lat, lng) {
 // Photo fields hold either an uploaded https URL or a resized
 // data:image URL from the app. Anything else (javascript:, huge
 // blobs, arbitrary strings) is rejected.
+const { validImageValue } = require('../lib/image');
 function validPhotoUrl(v) {
-  if (v == null || v === '') return null;
-  const str = String(v);
-  if (/^https:\/\/[^\s]{1,2000}$/.test(str)) return str;
-  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(str) && str.length <= 2000000) return str;
-  return undefined;
+  // Shared strict rule incl. magic-byte match (2027-01-01 audit).
+  return validImageValue(v, 2000000);
 }
 function validPricePaise(v) {
   const n = Number(v);

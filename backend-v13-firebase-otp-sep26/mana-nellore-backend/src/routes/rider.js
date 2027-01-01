@@ -96,17 +96,9 @@ router.put(
     if (name && String(name).trim()) {
       await db.query('UPDATE users SET name = $1 WHERE id = $2', [String(name).trim().slice(0, 60), req.user.id]);
     }
-    const checkPhoto = (p) => {
-      if (p == null) return null;
-      const s = String(p);
-      const okPrefix = s.startsWith('data:image/') || s.startsWith('http');
-      if (!okPrefix || s.length > 1500000) {
-        const err = new Error('Photo must be an image under ~1.5MB.');
-        err.status = 400;
-        throw err;
-      }
-      return s;
-    };
+    const { checkImageValue } = require('../lib/image');
+    const checkPhoto = (p) =>
+      checkImageValue(p, 1500000, 'Photo must be an image under ~1.5MB.');
     const { rows } = await db.query(
       `UPDATE riders SET vehicle_type = COALESCE($1, vehicle_type),
                          vehicle_number = COALESCE($2, vehicle_number),
@@ -138,17 +130,9 @@ router.put(
   '/registration',
   ah(async (req, res) => {
     const b = req.body || {};
-    const checkPhoto = (p) => {
-      if (p == null || p === '') return null;
-      const s = String(p);
-      const okPrefix = s.startsWith('data:image/') || s.startsWith('http');
-      if (!okPrefix || s.length > 1500000) {
-        const err = new Error('Photo must be an image under ~1.5MB.');
-        err.status = 400;
-        throw err;
-      }
-      return s;
-    };
+    const { checkImageValue } = require('../lib/image');
+    const checkPhoto = (p) =>
+      checkImageValue(p, 1500000, 'Photo must be an image under ~1.5MB.');
     const str = (v, max) => {
       if (v == null || v === '') return null;
       return String(v).trim().slice(0, max || 100);
@@ -1353,9 +1337,9 @@ router.put(
 
     let photo = null;
     if (req.body.photo != null) {
-      photo = String(req.body.photo);
-      const okPrefix = photo.startsWith('data:image/') || photo.startsWith('http');
-      if (!okPrefix || photo.length > 1500000) {
+      const { validImageValue } = require('../lib/image');
+      photo = validImageValue(req.body.photo, 1500000);
+      if (!photo) {
         return res.status(400).json({ error: 'Photo must be an image under ~1.5MB' });
       }
     }
@@ -1613,7 +1597,12 @@ router.post(
     // the same step as the status change. Prepaid siblings keep 'paid'.
     // The cash was handed over in the same stop as the completed order
     // (one shared delivery OTP), so the sibling's total is its cash.
-    const deliveryPhoto = req.body.delivery_photo || null;
+    const { validImageValue } = require('../lib/image');
+    const deliveryPhoto = req.body.delivery_photo
+      ? validImageValue(req.body.delivery_photo, 1500000) : null;
+    if (req.body.delivery_photo && !deliveryPhoto) {
+      return res.status(400).json({ error: 'Invalid delivery photo' });
+    }
     if (order.trip_id) {
       const tripOrders = await db.query(
         "SELECT id, payment_method, payment_status, total_paise FROM orders WHERE trip_id = $1 AND rider_id = $2 AND status = 'on_way'",

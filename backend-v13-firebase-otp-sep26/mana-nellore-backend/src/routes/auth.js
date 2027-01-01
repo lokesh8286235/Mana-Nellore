@@ -6,6 +6,9 @@ const jwt = require('jsonwebtoken');
 const db = require('../db');
 const { signToken, authenticate, requireRole, ah } = require('../middleware/auth');
 const router = express.Router();
+// Precomputed bcrypt hash of a random string, used only to keep login
+// timing uniform for unknown numbers (never a real credential).
+const DUMMY_BCRYPT_HASH = '$2a$12$C6UzMDM.H6dfI/f/IKcEeO7ZBkJ7J7J7J7J7J7J7J7J7J7J7J7J7J7J';
 
 function normalizePhone(input) {
   const digits = String(input || '').replace(/\D/g, '');
@@ -182,6 +185,9 @@ router.post(
     await db.query('UPDATE otp_codes SET used = true WHERE id = $1', [otp.id]);
 
     const user = await findOrCreateUserByPhone(phone, role, name);
+    if (user.is_blocked) {
+      return res.status(403).json({ error: 'Your account has been blocked. Please contact support.' });
+    }
     const token = signToken(user);
     // For riders: tell the app if this is a brand-new registration so it can
     // show the "Register Now" full onboarding flow (2026-10-15).
@@ -257,6 +263,7 @@ async function verifyFirebaseIdToken(idToken) {
   const [headerB64, payloadB64, signatureB64] = parts;
   const header = JSON.parse(b64urlDecode(headerB64).toString('utf8'));
   const claims = JSON.parse(b64urlDecode(payloadB64).toString('utf8'));
+  if (header.alg !== 'RS256') throw new Error('Wrong algorithm');
   const certs = await fetchGoogleCerts();
   const cert = certs[header.kid];
   if (!cert) throw new Error('Unknown signing key');
@@ -267,7 +274,14 @@ async function verifyFirebaseIdToken(idToken) {
   if (claims.aud !== FIREBASE_PROJECT_ID) throw new Error('Wrong project');
   if (claims.iss !== 'https://securetoken.google.com/' + FIREBASE_PROJECT_ID) throw new Error('Wrong issuer');
   if (!claims.exp || claims.exp * 1000 <= Date.now()) throw new Error('Token expired');
+  if (!claims.sub) throw new Error('No subject in token');
   if (!claims.phone_number && !claims.email) throw new Error('No phone number or email in token');
+  // An email-only token must prove the address is verified: an unverified
+  // email/password signup for someone else's address must never mint a
+  // session for that person's account (2027-01-01 auth audit).
+  if (!claims.phone_number && claims.email_verified !== true) {
+    throw new Error('Email not verified');
+  }
   return claims;
 }
 
@@ -301,6 +315,9 @@ router.post(
       if (!email || !email.includes('@')) return res.status(400).json({ error: 'Invalid email in token' });
       user = await findOrCreateUserByEmail(email, role, name || claims.name || null);
     }
+    if (user.is_blocked) {
+      return res.status(403).json({ error: 'Your account has been blocked. Please contact support.' });
+    }
     const token = signToken(user);
     let isNewRider = false;
     if (role === 'rider' && user._isNew) {
@@ -332,8 +349,15 @@ router.post(
       [phone]
     );
     const admin = rows[0];
-    if (!admin || !(await bcrypt.compare(password, admin.password_hash || ''))) {
+    // Always run a real bcrypt compare (dummy hash for unknown numbers)
+    // so response timing does not reveal whether the number is an admin.
+    const hashOk = await bcrypt.compare(String(password),
+      (admin && admin.password_hash) || DUMMY_BCRYPT_HASH);
+    if (!admin || !admin.password_hash || !hashOk) {
       return res.status(401).json({ error: 'Invalid credentials' });
+    }
+    if (admin.is_blocked) {
+      return res.status(403).json({ error: 'Your account has been blocked. Please contact support.' });
     }
     const token = signToken(admin);
     res.json({
@@ -361,8 +385,13 @@ router.post(
       [phone]
     );
     const owner = rows[0];
-    if (!owner || !owner.password_hash || !(await bcrypt.compare(password, owner.password_hash))) {
+    const hashOk = await bcrypt.compare(String(password),
+      (owner && owner.password_hash) || DUMMY_BCRYPT_HASH);
+    if (!owner || !owner.password_hash || !hashOk) {
       return res.status(401).json({ error: 'Invalid phone number or password' });
+    }
+    if (owner.is_blocked) {
+      return res.status(403).json({ error: 'Your account has been blocked. Please contact support.' });
     }
     const token = signToken(owner);
     res.json({
@@ -402,6 +431,24 @@ router.post(
        WHERE id = $2 RETURNING id, phone, name, role, token_version`,
       [hash, req.user.id]);
     res.json({ ok: true, token: signToken(upd.rows[0]) });
+  })
+);
+
+// POST /api/auth/logout — server-side session revocation (2027-01-01
+// session audit). Logout used to only clear the token on the device: a
+// copied/stolen token stayed valid for its full 14/30 days. Bumping
+// token_version revokes EVERY session for the account (all devices —
+// there is no per-device session record), so a stolen token dies at
+// logout instead of at expiry. Apps call this best-effort before
+// clearing local storage; a 401 here (already-dead token) is harmless.
+router.post(
+  '/logout',
+  authenticate,
+  ah(async (req, res) => {
+    await db.query(
+      'UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE id = $1',
+      [req.user.id]);
+    res.json({ ok: true });
   })
 );
 

@@ -12,8 +12,11 @@ router.put(
   '/location',
 
   ah(async (req, res) => {
-    const { lat, lng } = req.body;
-    if (lat == null || lng == null) return res.status(400).json({ error: 'lat and lng are required' });
+    const lat = Number(req.body.lat), lng = Number(req.body.lng);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 ||
+        !Number.isFinite(lng) || lng < -180 || lng > 180) {
+      return res.status(400).json({ error: 'Valid lat and lng are required' });
+    }
     await db.query('UPDATE users SET lat = $1, lng = $2 WHERE id = $3', [lat, lng, req.user.id]);
     res.json({ ok: true, lat, lng });
   })
@@ -36,8 +39,18 @@ router.post(
   '/addresses',
   
   ah(async (req, res) => {
-    const { label, line1, line2, city, lat, lng, is_default } = req.body;
-    if (!line1) return res.status(400).json({ error: 'Address line1 is required' });
+    const { label, line1, line2, city, is_default } = req.body;
+    if (!line1 || !String(line1).trim()) return res.status(400).json({ error: 'Address line1 is required' });
+    if (String(line1).length > 300 || String(line2 || '').length > 300 ||
+        String(label || '').length > 60 || String(city || '').length > 80) {
+      return res.status(400).json({ error: 'Address is too long' });
+    }
+    const lat = req.body.lat == null || req.body.lat === '' ? null : Number(req.body.lat);
+    const lng = req.body.lng == null || req.body.lng === '' ? null : Number(req.body.lng);
+    if ((lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) ||
+        (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180))) {
+      return res.status(400).json({ error: 'Invalid address location' });
+    }
     if (is_default) {
       await db.query('UPDATE addresses SET is_default = false WHERE user_id = $1', [req.user.id]);
     }
@@ -180,6 +193,15 @@ router.post(
     if (!subject || !message) {
       return res.status(400).json({ error: 'Subject and message are required' });
     }
+    if (String(subject).length > 200 || String(message).length > 4000 ||
+        String(category || '').length > 60) {
+      return res.status(400).json({ error: 'Support message is too long' });
+    }
+    const { validImageValue } = require('../lib/image');
+    const cleanPhoto = photo_url ? validImageValue(photo_url, 1500000) : null;
+    if (photo_url && !cleanPhoto) {
+      return res.status(400).json({ error: 'Invalid photo' });
+    }
     if (order_id) {
       const o = await db.query('SELECT id FROM orders WHERE id = $1 AND customer_id = $2', [order_id, req.user.id]);
       if (!o.rows[0]) return res.status(400).json({ error: 'Order not found' });
@@ -187,7 +209,7 @@ router.post(
     const { rows } = await db.query(
       `INSERT INTO support_tickets (user_id, order_id, category, subject, message, photo_url)
        VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-      [req.user.id, order_id || null, category || null, subject, message, photo_url || null]
+      [req.user.id, order_id || null, category || null, String(subject), String(message), cleanPhoto]
     );
     res.status(201).json({ ticket: rows[0] });
   })
@@ -510,10 +532,16 @@ router.post(
   ah(async (req, res) => {
     const { id_photo, college } = req.body;
     if (!id_photo) return res.status(400).json({ error: 'College ID photo is required' });
+    const { validImageValue } = require('../lib/image');
+    const cleanIdPhoto = validImageValue(id_photo, 1500000);
+    if (!cleanIdPhoto) return res.status(400).json({ error: 'Invalid ID photo' });
+    if (String(college || '').length > 160) {
+      return res.status(400).json({ error: 'College name is too long' });
+    }
     const { rows } = await db.query(
       `INSERT INTO student_applications (user_id, id_photo, college)
        VALUES ($1, $2, $3) RETURNING *`,
-      [req.user.id, id_photo, college || null]
+      [req.user.id, cleanIdPhoto, college || null]
     );
     res.status(201).json({ application: rows[0] });
   })

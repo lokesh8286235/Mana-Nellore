@@ -24,6 +24,14 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  // API serves JSON (and /img files) only — a locked-down CSP means any
+  // reflected/stored string that ever reaches a browser as a document
+  // cannot run script, frame, or submit forms (2027-01-01 audit).
+  res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  // API serves JSON (and /img files) only — a locked-down CSP means any
+  // reflected/stored string that ever reaches a browser as a document
+  // cannot run script, frame, or submit forms (2027-01-01 audit).
+  res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
   if (req.headers['x-forwarded-proto'] === 'https')
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   next();
@@ -102,7 +110,7 @@ function verifiedBearerToken(req) {
   if (h.startsWith('Bearer ') && h.length > 27 && process.env.JWT_SECRET) {
     const candidate = h.slice(7);
     try {
-      jwt.verify(candidate, process.env.JWT_SECRET);
+      jwt.verify(candidate, process.env.JWT_SECRET, { algorithms: ['HS256'] });
       token = candidate;
     } catch (e) { token = null; }
   }

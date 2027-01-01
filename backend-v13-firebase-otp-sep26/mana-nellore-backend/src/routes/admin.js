@@ -9,6 +9,7 @@ const { authenticate, requireRole, ah } = require('../middleware/auth');
 const crypto = require('crypto');
 const secure = require('../lib/secure');
 const bank = require('../lib/bank');
+const { validImageValue } = require('../lib/image');
 const { setMoments } = require('../lib/moments-cache');
 const { invalidatePricingConfig } = require('../lib/pricing');
 const { invalidatePublicCache } = require('../lib/public-cache');
@@ -95,7 +96,7 @@ async function uploadToCloudinary(dataUrl, folder) {
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
   const apiKey = process.env.CLOUDINARY_API_KEY;
   const apiSecret = process.env.CLOUDINARY_API_SECRET;
-  if (!cloudName || !apiKey || !apiSecret) {
+  if (!cloudName || !apiKey || !apiSecret || !/^[a-z0-9_-]+$/i.test(cloudName)) {
     throw new Error('Cloudinary not configured');
   }
   const timestamp = Math.floor(Date.now() / 1000);
@@ -748,7 +749,10 @@ router.put(
 router.put(
   '/restaurants/:id/photo',
   ah(async (req, res) => {
-    const { image_url } = req.body;
+    const image_url = validImageValue(req.body && req.body.image_url, 2000000);
+    if (image_url === undefined) {
+      return res.status(400).json({ error: 'Invalid restaurant photo' });
+    }
     const { rows } = await db.query(
       'UPDATE restaurants SET image_url = $1, updated_at = NOW() WHERE id = $2 RETURNING *',
       [image_url, req.params.id]
@@ -2023,6 +2027,9 @@ router.post(
     const bankErr = bank.validateBankFields({ bank_account, ifsc, upi_id });
     if (bankErr) return res.status(400).json({ error: bankErr });
     const bw = bank.bankWriteValues({ account_holder_name, bank_account, ifsc, upi_id, cancelled_cheque_photo });
+    if (photo_url && validImageValue(photo_url, 2000000) === undefined) {
+      return res.status(400).json({ error: 'Invalid restaurant photo' });
+    }
     // Find or create the owner's restaurant_owner profile (same phone, own profile)
     let uRes = await db.query(
       "SELECT * FROM users WHERE phone = $1 AND role = 'restaurant_owner'", [cleanPhone]
@@ -2044,7 +2051,7 @@ router.post(
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,'approved',$12,$13,$14,$15,$16,$17) RETURNING *`,
       [owner.id, String(restaurant_name).trim(), String(address).trim(),
        lat || null, lng || null, cleanPhone,
-       photo_url || null, (fssai && String(fssai).trim() ? String(fssai).trim() : null), null, onboardLast4, !!onboardLast4,
+       (photo_url ? validImageValue(photo_url, 2000000) : null), (fssai && String(fssai).trim() ? String(fssai).trim() : null), null, onboardLast4, !!onboardLast4,
        bw.account_holder_name, bw.bank_account, bw.bank_account_last4, bw.ifsc, bw.upi_id,
        bw.cancelled_cheque_photo]
     );
@@ -2200,8 +2207,12 @@ router.get(
 router.post(
   '/collections',
   ah(async (req, res) => {
-    const { name, description, image_url, restaurant_ids, sort_order } = req.body;
-    if (!name) return res.status(400).json({ error: 'name is required' });
+    const { name, description, restaurant_ids, sort_order } = req.body;
+    const image_url = validImageValue(req.body.image_url, 2000000);
+    if (image_url === undefined) return res.status(400).json({ error: 'Invalid collection picture' });
+    if (!name || String(name).length > 120 || String(description || '').length > 500) {
+      return res.status(400).json({ error: 'name is required (max 120 chars)' });
+    }
     const { rows } = await db.query(
       `INSERT INTO collections (name, description, image_url, sort_order)
        VALUES ($1,$2,$3,$4) RETURNING *`,
@@ -2223,7 +2234,10 @@ router.post(
 router.put(
   '/collections/:id',
   ah(async (req, res) => {
-    const { name, description, image_url, active, sort_order, restaurant_ids } = req.body;
+    const { name, description, active, sort_order, restaurant_ids } = req.body;
+    const image_url = req.body.image_url === undefined
+      ? null : validImageValue(req.body.image_url, 2000000);
+    if (image_url === undefined) return res.status(400).json({ error: 'Invalid collection picture' });
     const { rows } = await db.query(
       `UPDATE collections SET name = COALESCE($1, name), description = COALESCE($2, description),
          image_url = COALESCE($3, image_url), active = COALESCE($4, active),
@@ -2287,7 +2301,9 @@ router.post(
     if (end <= start) return res.status(400).json({ error: 'ends_at must be after starts_at' });
     // No picture given -> fall back to the restaurant's own photo so the
     // banner always has an image.
-    const img = (image_url && String(image_url).trim()) || rest.rows[0].image_url || null;
+    const cleanImg = image_url ? validImageValue(String(image_url).trim(), 2000000) : null;
+    if (image_url && !cleanImg) return res.status(400).json({ error: 'Invalid banner picture' });
+    const img = cleanImg || rest.rows[0].image_url || null;
     const { rows } = await db.query(
       `INSERT INTO banner_promotions (restaurant_id, title, image_url, starts_at, ends_at)
        VALUES ($1,$2,$3,$4,$5) RETURNING *`,
@@ -2318,7 +2334,8 @@ router.put(
       `UPDATE banner_promotions SET restaurant_id = COALESCE($1, restaurant_id), title = COALESCE($2, title),
          image_url = COALESCE($3, image_url), starts_at = COALESCE($4, starts_at), ends_at = $5
        WHERE id = $6 RETURNING *`,
-      [restaurant_id || null, title ? String(title).trim() : null, (image_url && String(image_url).trim()) || null,
+      [restaurant_id || null, title ? String(title).trim().slice(0, 160) : null,
+       (image_url ? validImageValue(String(image_url).trim(), 2000000) : null) || null,
        starts_at ? start.toISOString() : null, end ? end.toISOString() : null, req.params.id]
     );
     await audit(req, 'banner_promotion_update', 'banner_promotion', req.params.id, {});

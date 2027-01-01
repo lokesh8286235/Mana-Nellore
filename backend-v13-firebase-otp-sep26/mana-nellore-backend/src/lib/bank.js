@@ -46,18 +46,14 @@ function validateBankFields(b) {
   return null;
 }
 
-// Photo validation — same rule as the rider registration checkPhoto:
-// a data:image/* URL or an https URL, under ~1.5MB. Throws a 400 error.
+// Photo validation (2027-01-01 audit): shared strict rule — https URL or
+// jpeg/png/webp data URL with matching magic bytes, under ~1.5MB.
+// The old startsWith('data:image/')/startsWith('http') check accepted
+// script-bearing SVG data URLs and plain-http URLs. Throws a 400 error.
+const { checkImageValue } = require('./image');
 function checkChequePhoto(p) {
-  if (p == null || p === '') return null;
-  const s = String(p);
-  const okPrefix = s.startsWith('data:image/') || s.startsWith('http');
-  if (!okPrefix || s.length > 1500000) {
-    const err = new Error('Cancelled cheque photo must be an image under ~1.5MB.');
-    err.status = 400;
-    throw err;
-  }
-  return s;
+  return checkImageValue(p, 1500000,
+    'Cancelled cheque photo must be an image under ~1.5MB.');
 }
 
 // Encrypted write values for an INSERT/UPDATE. Null = field absent (callers

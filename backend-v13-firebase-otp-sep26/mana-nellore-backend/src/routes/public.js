@@ -121,10 +121,9 @@ router.post(
     if (!photo_url) {
       return res.status(400).json({ error: 'A restaurant photo is required to apply' });
     }
-    const photoStr = String(photo_url);
-    const photoOk = /^https:\/\/[^\s]{1,2000}$/.test(photoStr) ||
-      (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(photoStr) && photoStr.length <= 2000000);
-    if (!photoOk) {
+    const { validImageValue } = require('../lib/image');
+    const photoStr = validImageValue(photo_url, 2000000);
+    if (!photoStr) {
       return res.status(400).json({ error: 'Invalid restaurant photo' });
     }
     const appLat = lat == null || lat === '' ? null : Number(lat);

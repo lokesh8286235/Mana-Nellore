@@ -18,9 +18,12 @@ const router = express.Router();
 
 router.get('/', async (req, res) => {
   try {
-    const expected = process.env.BACKUP_TOKEN;
-    const given = req.headers['x-backup-token'];
-    if (!expected || !given || given !== expected) {
+    const expected = process.env.BACKUP_TOKEN || '';
+    const given = String(req.headers['x-backup-token'] || '');
+    const crypto = require('crypto');
+    const tokenOk = !!expected && given.length === expected.length &&
+      crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+    if (!tokenOk) {
       return res.status(401).json({ error: 'unauthorized' });
     }
     const { rows: tables } = await db.query(
