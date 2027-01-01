@@ -2319,6 +2319,9 @@ router.put(
   '/banner-promotions/:id',
   ah(async (req, res) => {
     const { restaurant_id, title, image_url, starts_at, ends_at } = req.body || {};
+    if (image_url && validImageValue(String(image_url).trim(), 2000000) === undefined) {
+      return res.status(400).json({ error: 'Invalid banner picture' });
+    }
     const cur = await db.query('SELECT * FROM banner_promotions WHERE id = $1', [req.params.id]);
     if (!cur.rows[0]) return res.status(404).json({ error: 'Promotion not found' });
     if (restaurant_id) {
@@ -2464,7 +2467,18 @@ router.post(
       );
       if (c.rows[0]) categoryId = c.rows[0].id;
     }
+    if (!b.name || !String(b.name).trim() || String(b.name).length > 120 ||
+        String(b.description || '').length > 1000) {
+      return res.status(400).json({ error: 'Dish name is required (max 120 chars)' });
+    }
+    const pricePaise = Number(b.price_paise);
+    if (!Number.isFinite(pricePaise) || pricePaise < 0 || pricePaise > 10000000) {
+      return res.status(400).json({ error: 'Invalid dish price' });
+    }
     let imageUrl = b.image_url || null;
+    if (imageUrl && validImageValue(imageUrl, 2000000) === undefined) {
+      return res.status(400).json({ error: 'Invalid dish photo' });
+    }
     // If base64 data URL, upload to Cloudinary
     if (imageUrl && imageUrl.startsWith('data:image/')) {
       imageUrl = await uploadToCloudinary(imageUrl, 'menu');
@@ -2486,7 +2500,7 @@ router.post(
     const { rows } = await db.query(
       `INSERT INTO menu_items (restaurant_id, name, price_paise, category_id, description, veg, available, image_url, calories, protein_g)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
-      [req.params.id, b.name, b.price_paise, categoryId, b.description || null,
+      [req.params.id, String(b.name).trim(), Math.round(pricePaise), categoryId, b.description || null,
        b.veg !== false, b.available !== false, imageUrl, calories, protein]
     );
     await audit(req, 'menu_item_create', 'menu_item', rows[0].id, { restaurant_id: req.params.id });
@@ -2513,6 +2527,17 @@ router.put(
       }
     }
     let imageUrl = b.image_url;
+    if (imageUrl && validImageValue(imageUrl, 2000000) === undefined) {
+      return res.status(400).json({ error: 'Invalid dish photo' });
+    }
+    if (b.name !== undefined && (!String(b.name).trim() || String(b.name).length > 120)) {
+      return res.status(400).json({ error: 'Dish name is required (max 120 chars)' });
+    }
+    if (b.price_paise !== undefined &&
+        (!Number.isFinite(Number(b.price_paise)) || Number(b.price_paise) < 0 ||
+         Number(b.price_paise) > 10000000)) {
+      return res.status(400).json({ error: 'Invalid dish price' });
+    }
     // If base64 data URL, upload to Cloudinary
     if (imageUrl && imageUrl.startsWith('data:image/')) {
       imageUrl = await uploadToCloudinary(imageUrl, 'menu');
