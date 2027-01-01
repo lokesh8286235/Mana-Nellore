@@ -530,15 +530,25 @@ CREATE TABLE IF NOT EXISTS customization_groups (
   name text NOT NULL,
   required boolean NOT NULL DEFAULT false,
   max_select int NOT NULL DEFAULT 1,
-  sort int NOT NULL DEFAULT 0
+  sort int NOT NULL DEFAULT 0,
+  subtitle text
 );
 CREATE TABLE IF NOT EXISTS customization_options (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   group_id uuid NOT NULL REFERENCES customization_groups(id) ON DELETE CASCADE,
   name text NOT NULL,
   price_paise int NOT NULL DEFAULT 0,
-  sort int NOT NULL DEFAULT 0
+  sort int NOT NULL DEFAULT 0,
+  description text,
+  serves text,
+  badge text
 );
+-- Exact-design presentation text on pre-existing tables (idempotent;
+-- db.js migrate() runs the same guards at boot).
+ALTER TABLE customization_groups ADD COLUMN IF NOT EXISTS subtitle text;
+ALTER TABLE customization_options ADD COLUMN IF NOT EXISTS description text;
+ALTER TABLE customization_options ADD COLUMN IF NOT EXISTS serves text;
+ALTER TABLE customization_options ADD COLUMN IF NOT EXISTS badge text;
 CREATE INDEX IF NOT EXISTS idx_cust_groups_item ON customization_groups(menu_item_id);
 CREATE INDEX IF NOT EXISTS idx_cust_opts_group ON customization_options(group_id);
 CREATE INDEX IF NOT EXISTS idx_orders_trip ON orders(trip_id);

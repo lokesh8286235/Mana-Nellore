@@ -5,9 +5,15 @@
 // mirrors it, and the server — never the client — prices a selection.
 //
 // Tables (legacy live tables, now also created at boot in db.js/schema.sql):
-//   customization_groups  (id, menu_item_id, name, required, max_select, sort)
-//   customization_options (id, group_id, name, price_paise, sort)
+//   customization_groups  (id, menu_item_id, name, required, max_select, sort,
+//                          subtitle)
+//   customization_options (id, group_id, name, price_paise, sort,
+//                          description, serves, badge)
 // price_paise is an additive delta on the dish base price (>= 0).
+// subtitle/description/serves/badge are OPTIONAL presentation text only
+// (nullable, never priced, never required): the exact-design sheet renders
+// them when the restaurant filled them in and hides them when null. They
+// are never invented server-side.
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isUuid(v) {
@@ -34,11 +40,43 @@ function normalizeOrderItems(items) {
   return items;
 }
 
+// Optional presentation text: absent key -> undefined ("not sent", callers
+// preserve/null it per context); explicit null or blank string -> null
+// (clear); string -> trimmed, length-capped; anything else is a 400.
+const GROUP_TEXT_FIELDS = [{ key: 'subtitle', max: 80, label: 'subtitle' }];
+const OPTION_TEXT_FIELDS = [
+  { key: 'description', max: 160, label: 'Option description' },
+  { key: 'serves', max: 60, label: 'Option serves' },
+  { key: 'badge', max: 30, label: 'Option badge' },
+];
+function normalizeOptionalText(obj, field) {
+  if (!Object.prototype.hasOwnProperty.call(obj, field.key)
+      || obj[field.key] === undefined) {
+    return { value: undefined };
+  }
+  const raw = obj[field.key];
+  if (raw === null) return { value: null };
+  if (typeof raw !== 'string') {
+    return { error: `${field.label} must be text (max ${field.max} characters)` };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: null };
+  if (trimmed.length > field.max) {
+    return { error: `${field.label} is too long (max ${field.max} characters)` };
+  }
+  return { value: trimmed };
+}
+
 // ---- Group editor input (owner POST/PUT + admin POST/PUT share this) ----
 // partial=true (PUT): absent fields stay undefined = "leave unchanged".
-// Returns { error } or { value: { name, required, max_select, options } }
-// where options entries are { id|null, name, price_paise } (id only when the
-// client sent one back, so an edit can pin identity even across a rename).
+// Returns { error } or { value: { name, subtitle, required, max_select,
+// options } } where options entries are { id|null, name, price_paise,
+// description, serves, badge } (id only when the client sent one back, so
+// an edit can pin identity even across a rename). Presentation fields:
+// absent key stays undefined (PUT preserves the stored value on a matched
+// option / group; a brand-new row stores null), explicit null/blank clears
+// to null, a string is trimmed and stored. Editors should always send the
+// keys they show; omitting one never wipes it.
 function normalizeGroupInput(body, partial) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : null;
   if (!b) return { error: 'Request body must be an object' };
@@ -48,6 +86,12 @@ function normalizeGroupInput(body, partial) {
     if (typeof b.name !== 'string' || !b.name.trim()) return { error: 'name is required' };
     if (b.name.trim().length > 80) return { error: 'name is too long' };
     value.name = b.name.trim();
+  }
+  for (const field of GROUP_TEXT_FIELDS) {
+    const r = normalizeOptionalText(b, field);
+    if (r.error) return { error: r.error };
+    if (r.value !== undefined) value[field.key] = r.value;
+    else if (!partial) value[field.key] = null;
   }
   if (b.required !== undefined) {
     if (typeof b.required !== 'boolean') return { error: 'required must be true or false' };
@@ -99,7 +143,13 @@ function normalizeGroupInput(body, partial) {
         if (seenIds.has(id)) return { error: 'Duplicate option id' };
         seenIds.add(id);
       }
-      options.push({ id, name, price_paise: price });
+      const entry = { id, name, price_paise: price };
+      for (const field of OPTION_TEXT_FIELDS) {
+        const r = normalizeOptionalText(o, field);
+        if (r.error) return { error: r.error };
+        entry[field.key] = r.value; // undefined = absent (preserve on PUT match)
+      }
+      options.push(entry);
     }
     value.options = options;
   } else if (!partial) {
@@ -140,18 +190,23 @@ async function fetchGroupOptions(dbClient, groupId) {
 // failure never leaves a group without its options (or the reverse).
 async function createGroup(client, itemId, value) {
   const g = await client.query(
-    `INSERT INTO customization_groups (menu_item_id, name, required, max_select)
-     VALUES ($1, $2, $3, $4) RETURNING *`,
-    [itemId, value.name, value.required, value.max_select]
+    `INSERT INTO customization_groups (menu_item_id, name, required, max_select, subtitle)
+     VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+    [itemId, value.name, value.required, value.max_select,
+     value.subtitle !== undefined ? value.subtitle : null]
   );
   const group = g.rows[0];
   group.options = [];
   for (let i = 0; i < value.options.length; i++) {
     const o = value.options[i];
     const ins = await client.query(
-      `INSERT INTO customization_options (group_id, name, price_paise, sort)
-       VALUES ($1, $2, $3, $4) RETURNING *`,
-      [group.id, o.name, o.price_paise, i]
+      `INSERT INTO customization_options
+         (group_id, name, price_paise, sort, description, serves, badge)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      [group.id, o.name, o.price_paise, i,
+       o.description !== undefined ? o.description : null,
+       o.serves !== undefined ? o.serves : null,
+       o.badge !== undefined ? o.badge : null]
     );
     group.options.push(ins.rows[0]);
   }
@@ -166,14 +221,19 @@ async function createGroup(client, itemId, value) {
 // Caller owns the transaction and has already scoped `group` to the
 // restaurant. Throws { status: 400 } when a sent option id is not in the group.
 async function updateGroup(client, group, value) {
+  // subtitle needs the sent-flag: absent (undefined) preserves, explicit
+  // null/blank clears — COALESCE alone cannot tell those apart.
   const upd = await client.query(
     `UPDATE customization_groups SET name = COALESCE($1, name),
-       required = COALESCE($2, required), max_select = COALESCE($3, max_select)
+       required = COALESCE($2, required), max_select = COALESCE($3, max_select),
+       subtitle = CASE WHEN $5 THEN $6 ELSE subtitle END
      WHERE id = $4 RETURNING *`,
     [value.name !== undefined ? value.name : null,
      value.required !== undefined ? value.required : null,
      value.max_select !== undefined ? value.max_select : null,
-     group.id]
+     group.id,
+     value.subtitle !== undefined,
+     value.subtitle !== undefined ? value.subtitle : null]
   );
   const out = upd.rows[0];
   if (value.options !== undefined) {
@@ -198,16 +258,29 @@ async function updateGroup(client, group, value) {
     });
     for (let i = 0; i < resolved.length; i++) {
       const { input, match } = resolved[i];
+      // Presentation fields: absent key on a matched option preserves the
+      // stored value; explicit null/blank (normalized to null) clears it;
+      // a new option stores whatever was sent, else null.
+      const textVal = (key) => {
+        if (input[key] !== undefined) return input[key];
+        if (match && match[key] !== undefined) return match[key];
+        return null;
+      };
       if (match) {
         await client.query(
-          'UPDATE customization_options SET name = $1, price_paise = $2, sort = $3 WHERE id = $4',
-          [input.name, input.price_paise, i, match.id]
+          `UPDATE customization_options SET name = $1, price_paise = $2, sort = $3,
+             description = $5, serves = $6, badge = $7
+           WHERE id = $4`,
+          [input.name, input.price_paise, i, match.id,
+           textVal('description'), textVal('serves'), textVal('badge')]
         );
       } else {
         await client.query(
-          `INSERT INTO customization_options (group_id, name, price_paise, sort)
-           VALUES ($1, $2, $3, $4)`,
-          [group.id, input.name, input.price_paise, i]
+          `INSERT INTO customization_options
+             (group_id, name, price_paise, sort, description, serves, badge)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [group.id, input.name, input.price_paise, i,
+           textVal('description'), textVal('serves'), textVal('badge')]
         );
       }
     }
@@ -226,7 +299,9 @@ async function updateGroup(client, group, value) {
 // a 400, duplicates and malformed entries are a 400. Client-sent prices are
 // ignored; deltas come from the DB. Returns { extraPaise, snapshot, names }
 // where snapshot is [{ group_id, group_name, option_id, option_name,
-// price_paise }] in group/option sort order, frozen onto the order item.
+// price_paise, description, badge }] in group/option sort order, frozen
+// onto the order item (description/badge are additive presentation text,
+// null when unset; older snapshots simply lack the keys).
 async function resolveSelections(dbClient, menuItem, raw) {
   const dishName = menuItem.name;
   let selections = [];
@@ -311,6 +386,8 @@ async function resolveSelections(dbClient, menuItem, raw) {
       option_id: option.id,
       option_name: option.name,
       price_paise: price,
+      description: option.description !== undefined ? option.description : null,
+      badge: option.badge !== undefined ? option.badge : null,
     };
   });
   return { extraPaise, snapshot, names: snapshot.map((s) => s.option_name) };
@@ -323,6 +400,8 @@ module.exports = {
   normalizeStoredCustomizations,
   normalizeOrderItems,
   normalizeGroupInput,
+  GROUP_TEXT_FIELDS,
+  OPTION_TEXT_FIELDS,
   fetchGroups,
   fetchGroupOptions,
   createGroup,

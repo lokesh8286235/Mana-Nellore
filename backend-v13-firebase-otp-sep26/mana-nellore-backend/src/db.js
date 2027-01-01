@@ -312,20 +312,31 @@ async function migrate() {
     name text NOT NULL,
     required boolean NOT NULL DEFAULT false,
     max_select int NOT NULL DEFAULT 1,
-    sort int NOT NULL DEFAULT 0
+    sort int NOT NULL DEFAULT 0,
+    subtitle text
   )`);
   await q(`CREATE TABLE IF NOT EXISTS customization_options (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     group_id uuid NOT NULL REFERENCES customization_groups(id) ON DELETE CASCADE,
     name text NOT NULL,
     price_paise int NOT NULL DEFAULT 0,
-    sort int NOT NULL DEFAULT 0
+    sort int NOT NULL DEFAULT 0,
+    description text,
+    serves text,
+    badge text
   )`);
   await q('ALTER TABLE customization_groups ADD COLUMN IF NOT EXISTS required boolean NOT NULL DEFAULT false');
   await q('ALTER TABLE customization_groups ADD COLUMN IF NOT EXISTS max_select int NOT NULL DEFAULT 1');
   await q('ALTER TABLE customization_groups ADD COLUMN IF NOT EXISTS sort int NOT NULL DEFAULT 0');
   await q('ALTER TABLE customization_options ADD COLUMN IF NOT EXISTS price_paise int NOT NULL DEFAULT 0');
   await q('ALTER TABLE customization_options ADD COLUMN IF NOT EXISTS sort int NOT NULL DEFAULT 0');
+  // Exact-design presentation text (additive, nullable, idempotent):
+  // group subtitle + option description/serves/badge, filled by the
+  // restaurant in the editors, rendered by the customer sheet when set.
+  await q('ALTER TABLE customization_groups ADD COLUMN IF NOT EXISTS subtitle text');
+  await q('ALTER TABLE customization_options ADD COLUMN IF NOT EXISTS description text');
+  await q('ALTER TABLE customization_options ADD COLUMN IF NOT EXISTS serves text');
+  await q('ALTER TABLE customization_options ADD COLUMN IF NOT EXISTS badge text');
   await q("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS customizations jsonb NOT NULL DEFAULT '[]'::jsonb");
   await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS aadhar text');
   await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS aadhar_last4 text');
