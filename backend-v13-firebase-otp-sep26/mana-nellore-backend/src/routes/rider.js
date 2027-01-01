@@ -42,16 +42,18 @@ async function notify(userId, title, body) {
 
 // Award quest bonuses a rider has just earned. Idempotent: one bonus per rider per quest.
 async function checkQuests(riderId) {
+  // One query for every quest's progress (was 1 + N count queries).
   const quests = await db.query(
-    `SELECT * FROM quests WHERE active = true AND now() BETWEEN starts_at AND ends_at`
+    `SELECT q.*,
+            (SELECT COUNT(*) FROM orders o
+              WHERE o.rider_id = $1 AND o.status = 'delivered'
+                AND o.delivered_at BETWEEN q.starts_at AND q.ends_at) AS done_n
+       FROM quests q
+      WHERE q.active = true AND now() BETWEEN q.starts_at AND q.ends_at`,
+    [riderId]
   );
   for (const q of quests.rows) {
-    const done = await db.query(
-      `SELECT COUNT(*) AS n FROM orders
-       WHERE rider_id = $1 AND status = 'delivered' AND delivered_at BETWEEN $2 AND $3`,
-      [riderId, q.starts_at, q.ends_at]
-    );
-    if (Number(done.rows[0].n) >= q.target_deliveries) {
+    if (Number(q.done_n) >= q.target_deliveries) {
       await db.query(
         `INSERT INTO rider_bonuses (rider_id, quest_id, amount_paise)
          VALUES ($1, $2, $3) ON CONFLICT (rider_id, quest_id) DO NOTHING`,
@@ -1741,8 +1743,12 @@ router.get(
   ah(async (req, res) => {
     const rider = await requireActiveRider(req, res);
     if (!rider) return;
+    // Progress counts ride along in the same query (was 1 + N).
     const quests = await db.query(
-      `SELECT q.*, b.id AS bonus_id
+      `SELECT q.*, b.id AS bonus_id,
+              (SELECT COUNT(*) FROM orders o
+                WHERE o.rider_id = $1 AND o.status = 'delivered'
+                  AND o.delivered_at BETWEEN q.starts_at AND q.ends_at) AS done_n
        FROM quests q
        LEFT JOIN rider_bonuses b ON b.quest_id = q.id AND b.rider_id = $1
        WHERE q.active = true AND now() BETWEEN q.starts_at AND q.ends_at
@@ -1751,11 +1757,6 @@ router.get(
     );
     const out = [];
     for (const q of quests.rows) {
-      const done = await db.query(
-        `SELECT COUNT(*) AS n FROM orders
-         WHERE rider_id = $1 AND status = 'delivered' AND delivered_at BETWEEN $2 AND $3`,
-        [rider.id, q.starts_at, q.ends_at]
-      );
       out.push({
         id: q.id,
         name: q.name,
@@ -1763,7 +1764,7 @@ router.get(
         bonus_paise: q.bonus_paise,
         starts_at: q.starts_at,
         ends_at: q.ends_at,
-        completed: Number(done.rows[0].n),
+        completed: Number(q.done_n),
         bonus_earned: !!q.bonus_id
       });
     }

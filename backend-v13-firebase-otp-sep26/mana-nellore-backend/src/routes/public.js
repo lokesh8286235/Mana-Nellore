@@ -8,6 +8,7 @@ const { normalizeTaxRates } = require('../lib/pricing');
 const secure = require('../lib/secure');
 const bank = require('../lib/bank');
 const { getMoments } = require('../lib/moments-cache');
+const { getCached, setCached } = require('../lib/public-cache');
 
 const router = express.Router();
 
@@ -17,8 +18,7 @@ const router = express.Router();
 // edits invalidate the pricing cache; config/banner staleness is
 // bounded by these TTLs and never affects order math (quote/order
 // read pricing through loadPricingConfig, invalidated on write).
-let _configCache = null; // { at, body }
-let _bannerCache = null; // { at, body }
+// Bodies live in lib/public-cache so admin writes invalidate instantly.
 
 // GET /api/tables/:token — resolve a dine-in QR code to restaurant + table
 router.get(
@@ -208,7 +208,8 @@ router.get(
 router.get(
   '/config',
   ah(async (req, res) => {
-    if (_configCache && Date.now() - _configCache.at < 30000) return res.json(_configCache.body);
+    const cachedConfig = getCached('config');
+    if (cachedConfig) return res.json(cachedConfig);
     const { rows } = await db.query(
       "SELECT key, value FROM pricing_config WHERE key IN ('call_to_order_phone', 'support_phone', 'customer_fee', 'budget_threshold_paise', 'referral_reward_paise', 'tip_min_paise', 'tip_max_paise', 'prep_lead_minutes', 'travel_minutes_per_km', 'eta_assignment_minutes', 'eta_buffer_minutes', 'tax_rates', 'otw_flat_fee_paise', 'offer_good_per_km', 'offer_ok_per_km', 'ready_order_expiry_minutes', 'dish_ratings_customer_visible', 'platform_fee_paise')"
     );
@@ -277,7 +278,7 @@ router.get(
       platform_fee_paise: platformFeePaise,
       dish_ratings_customer_visible: m.dish_ratings_customer_visible === true
     };
-    _configCache = { at: Date.now(), body };
+    setCached('config', body);
     res.json(body);
   })
 );
@@ -289,7 +290,8 @@ router.get(
 router.get(
   '/banner-promotions',
   ah(async (req, res) => {
-    if (_bannerCache && Date.now() - _bannerCache.at < 60000) return res.json(_bannerCache.body);
+    const cachedBanners = getCached('banners');
+    if (cachedBanners) return res.json(cachedBanners);
     const { rows } = await db.query(
       `SELECT bp.id, bp.restaurant_id, r.name AS restaurant_name, bp.title, bp.image_url,
               bp.starts_at, bp.ends_at
@@ -299,7 +301,7 @@ router.get(
        ORDER BY bp.starts_at DESC, bp.created_at DESC`
     );
     const body = { promotions: rows };
-    _bannerCache = { at: Date.now(), body };
+    setCached('banners', body);
     res.json(body);
   })
 );

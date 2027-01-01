@@ -11,6 +11,7 @@ const secure = require('../lib/secure');
 const bank = require('../lib/bank');
 const { setMoments } = require('../lib/moments-cache');
 const { invalidatePricingConfig } = require('../lib/pricing');
+const { invalidatePublicCache } = require('../lib/public-cache');
 const { riderAssignmentCheck } = require('../lib/dispatch');
 const {
   normalizeGroupInput, fetchGroups, createGroup, updateGroup, normalizeOrderItems,
@@ -1234,6 +1235,7 @@ router.put(
       [JSON.stringify(value), key]
     );
     invalidatePricingConfig(); // admin edit applies now, not after the 30s cache
+    invalidatePublicCache('config'); // /api/config shows the edit now too
     await audit(req, 'pricing_update', 'pricing_config', key, { value });
     res.json({ pricing: rows[0] });
   })
@@ -2292,6 +2294,7 @@ router.post(
       [restaurant_id, String(title).trim(), img, start.toISOString(), end.toISOString()]
     );
     await audit(req, 'banner_promotion_create', 'banner_promotion', rows[0].id, { restaurant_id, title: rows[0].title });
+    invalidatePublicCache('banners'); // customer hero updates now, not after 60s
     res.status(201).json({ promotion: rows[0] });
   })
 );
@@ -2319,6 +2322,7 @@ router.put(
        starts_at ? start.toISOString() : null, end ? end.toISOString() : null, req.params.id]
     );
     await audit(req, 'banner_promotion_update', 'banner_promotion', req.params.id, {});
+    invalidatePublicCache('banners'); // customer hero updates now, not after 60s
     res.json({ promotion: rows[0] });
   })
 );
@@ -2328,6 +2332,7 @@ router.delete(
   ah(async (req, res) => {
     await db.query('DELETE FROM banner_promotions WHERE id = $1', [req.params.id]);
     await audit(req, 'banner_promotion_delete', 'banner_promotion', req.params.id, {});
+    invalidatePublicCache('banners'); // customer hero updates now, not after 60s
     res.json({ ok: true });
   })
 );

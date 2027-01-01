@@ -7,7 +7,8 @@ const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const { ipKeyGenerator } = require('express-rate-limit');
 const crypto = require('crypto');
-const { initDb } = require('./db');
+const db = require('./db');
+const { initDb } = db;
 
 const app = express();
 app.disable('x-powered-by'); // never advertise the stack
@@ -63,6 +64,24 @@ app.use(cors({
 const path = require('path');
 app.use('/img', express.static(path.join(__dirname, '../uploads')));
 app.use(express.json({ limit: '2mb' }));
+
+/* Request log (2027-01-01 scale audit): one structured JSON line per
+   request in Railway logs — method, path (never the query string, which
+   can carry tokens/phones), status, duration. Health probes are skipped
+   unless they fail, so the log stays readable. Slow requests (>1s) are
+   flagged so a degrading endpoint is visible before users report it. */
+app.use((req, res, next) => {
+  const started = Date.now();
+  res.on('finish', () => {
+    const ms = Date.now() - started;
+    if (req.path === '/api/health' && res.statusCode < 400) return;
+    console.log(JSON.stringify({
+      t: new Date().toISOString(), req: req.method, path: req.path,
+      status: res.statusCode, ms, slow: ms > 1000 || undefined,
+    }));
+  });
+  next();
+});
 
 // Rate limiting (2026-12-31 Play fix): authenticated traffic is limited
 // PER TOKEN, not per IP — four staff phones polling orders on one
@@ -139,9 +158,37 @@ const quotaLimiter = rateLimit({
 app.use('/api/maps/', quotaLimiter);
 app.use('/api/skydive/', quotaLimiter);
 
-app.get('/api/health', (req, res) => {
+// Health must reflect the DB NOW, not just boot: dbStatus alone stayed
+// "ready" forever even if Postgres died an hour later, so Railway and
+// any uptime check saw green during an outage. A SELECT 1 ping, cached
+// 5s so probe bursts cost one query, 2s timeout, 503 when down.
+let _healthPing = { at: 0, ok: false };
+async function dbPingOk() {
+  if (Date.now() - _healthPing.at < 5000) return _healthPing.ok;
+  let ok = false;
+  try {
+    await Promise.race([
+      db.query('SELECT 1'),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('ping timeout')), 2000)),
+    ]);
+    ok = true;
+  } catch (e) { ok = false; }
+  _healthPing = { at: Date.now(), ok };
+  return ok;
+}
+app.get('/api/health', async (req, res) => {
   // Public health: ready or not, nothing internal (no phase/error text).
-  res.json({ ok: !dbStatus.error, service: 'mana-nellore-backend', db: { ready: dbStatus.ready }, time: new Date().toISOString() });
+  const pingOk = dbStatus.ready ? await dbPingOk() : false;
+  const ok = dbStatus.ready && pingOk && !dbStatus.error;
+  // Still booting (not ready, no error yet) stays 200 so Railway's 60s
+  // deploy healthcheck behaves as before; a DB that was ready and died,
+  // or a failed init, is a real 503.
+  const booting = !dbStatus.ready && !dbStatus.error;
+  res.status(ok || booting ? 200 : 503).json({
+    ok, service: 'mana-nellore-backend',
+    db: { ready: dbStatus.ready && pingOk },
+    time: new Date().toISOString(),
+  });
 });
 
 app.use('/api/auth', require('./routes/auth'));
@@ -165,14 +212,31 @@ app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 // Central error handler
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
-  console.error(err);
+  // Structured one-line error log (stack stays server-side only).
+  console.error(JSON.stringify({
+    t: new Date().toISOString(), level: 'error', req: req.method, path: req.path,
+    status: err.status || 500, code: err.code || undefined,
+    message: err.message, stack: err.stack,
+  }));
   // Malformed JSON: generic message, never the parser's own text.
   if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400)) {
     return res.status(400).json({ error: 'Invalid JSON' });
   }
-  // Don't leak raw DB errors (e.g. invalid UUID syntax) to clients
+  // Don't leak raw DB errors (e.g. invalid UUID syntax) to clients.
+  // Constraint violations are client conflicts, not 500s: unique -> 409,
+  // foreign-key / check / not-null -> 400, all with generic text (the
+  // constraint name and column values stay in the server log).
   if (err.code === '22P02') {
     return res.status(404).json({ error: 'Not found' });
+  }
+  if (err.code === '23505') {
+    return res.status(409).json({ error: 'This already exists' });
+  }
+  if (err.code === '23503' || err.code === '23514' || err.code === '23502') {
+    return res.status(400).json({ error: 'Invalid request' });
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request too large' });
   }
   // 5xx details stay in the server log; clients get a generic message.
   const status = err.status || 500;
@@ -203,5 +267,31 @@ initDb()
     console.error(`Database init failed in phase [${dbStatus.phase}]:`, e.message);
   })
   .finally(() => {
-    app.listen(PORT, () => console.log(`mana-nellore-backend listening on ${PORT} (db ready: ${dbStatus.ready})`));
+    const server = app.listen(PORT, () => console.log(`mana-nellore-backend listening on ${PORT} (db ready: ${dbStatus.ready})`));
+    // Railway sends SIGTERM on every deploy: stop taking new requests,
+    // let in-flight ones finish (10s cap), then exit — no dropped
+    // order placements mid-deploy.
+    process.on('SIGTERM', () => {
+      console.log('SIGTERM received, closing server');
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 10000).unref();
+    });
   });
+
+// A stray rejected promise must be visible in logs, never silent; an
+// uncaught exception leaves the process in an unknown state, so log it
+// structured and exit for Railway's ON_FAILURE restart.
+process.on('unhandledRejection', (reason) => {
+  console.error(JSON.stringify({
+    t: new Date().toISOString(), level: 'error', kind: 'unhandledRejection',
+    message: reason && reason.message ? reason.message : String(reason),
+    stack: reason && reason.stack,
+  }));
+});
+process.on('uncaughtException', (err) => {
+  console.error(JSON.stringify({
+    t: new Date().toISOString(), level: 'fatal', kind: 'uncaughtException',
+    message: err.message, stack: err.stack,
+  }));
+  process.exit(1);
+});
