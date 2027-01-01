@@ -298,6 +298,35 @@ async function migrate() {
   await q('ALTER TABLE orders ADD COLUMN IF NOT EXISTS group_code text');
   await q('CREATE INDEX IF NOT EXISTS idx_orders_group_code ON orders(group_code)');
   await q('ALTER TABLE order_items ADD COLUMN IF NOT EXISTS person_name text');
+  // Dish customizations (2026-12-31): the option-group tables existed only
+  // in the live DB, never in the repo — a fresh database could not boot
+  // (schema.sql indexes them) or reproduce prod. Create them additively,
+  // matching the live columns the code uses; IF NOT EXISTS + column adds
+  // keep this a no-op on the live DB. order_items.customizations freezes
+  // the chosen options [{group_id, group_name, option_id, option_name,
+  // price_paise}] next to name_snapshot; group_order_items carries the
+  // same snapshot from group add to host checkout. All idempotent.
+  await q(`CREATE TABLE IF NOT EXISTS customization_groups (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    menu_item_id uuid NOT NULL REFERENCES menu_items(id) ON DELETE CASCADE,
+    name text NOT NULL,
+    required boolean NOT NULL DEFAULT false,
+    max_select int NOT NULL DEFAULT 1,
+    sort int NOT NULL DEFAULT 0
+  )`);
+  await q(`CREATE TABLE IF NOT EXISTS customization_options (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    group_id uuid NOT NULL REFERENCES customization_groups(id) ON DELETE CASCADE,
+    name text NOT NULL,
+    price_paise int NOT NULL DEFAULT 0,
+    sort int NOT NULL DEFAULT 0
+  )`);
+  await q('ALTER TABLE customization_groups ADD COLUMN IF NOT EXISTS required boolean NOT NULL DEFAULT false');
+  await q('ALTER TABLE customization_groups ADD COLUMN IF NOT EXISTS max_select int NOT NULL DEFAULT 1');
+  await q('ALTER TABLE customization_groups ADD COLUMN IF NOT EXISTS sort int NOT NULL DEFAULT 0');
+  await q('ALTER TABLE customization_options ADD COLUMN IF NOT EXISTS price_paise int NOT NULL DEFAULT 0');
+  await q('ALTER TABLE customization_options ADD COLUMN IF NOT EXISTS sort int NOT NULL DEFAULT 0');
+  await q("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS customizations jsonb NOT NULL DEFAULT '[]'::jsonb");
   await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS aadhar text');
   await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS aadhar_last4 text');
   await q('ALTER TABLE restaurant_applications ADD COLUMN IF NOT EXISTS aadhar_verified boolean NOT NULL DEFAULT false');
@@ -382,6 +411,7 @@ async function migrate() {
   await q('CREATE INDEX IF NOT EXISTS idx_go_code ON group_orders(code)');
   await q('CREATE INDEX IF NOT EXISTS idx_goi_group ON group_order_items(group_id)');
   await q('ALTER TABLE group_order_items ADD COLUMN IF NOT EXISTS added_by_user_id uuid');
+  await q("ALTER TABLE group_order_items ADD COLUMN IF NOT EXISTS customizations jsonb NOT NULL DEFAULT '[]'::jsonb");
 
   // Push device tokens (FCM). One row per device token; re-login reassigns it.
   await q(`CREATE TABLE IF NOT EXISTS push_tokens (

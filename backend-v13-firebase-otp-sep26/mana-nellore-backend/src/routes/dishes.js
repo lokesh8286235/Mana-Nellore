@@ -3,6 +3,7 @@
 const express = require('express');
 const db = require('../db');
 const { authenticate, ah } = require('../middleware/auth');
+const { HAS_CUSTOMIZATIONS_SQL } = require('../lib/customizations');
 
 const router = express.Router();
 
@@ -77,6 +78,7 @@ router.get(
               COALESCE(po.people_ordered, 0)::int AS people_ordered,
               COALESCE(po7.people_ordered_7d, 0)::int AS people_ordered_7d,
               COALESCE(sc.search_count, 0)::int AS search_count,
+              ${HAS_CUSTOMIZATIONS_SQL},
               r.name AS restaurant_name,
               r.is_open AS restaurant_open,
               COALESCE(r.rating_avg, 0)::float AS restaurant_rating
@@ -129,6 +131,7 @@ router.get(
       people_ordered: d.people_ordered,
       people_ordered_7d: d.people_ordered_7d,
       search_count: d.search_count,
+      has_customizations: !!d.has_customizations,
       restaurant_id: d.restaurant_id,
       restaurant_name: d.restaurant_name,
       restaurant_open: d.restaurant_open !== false,
@@ -157,7 +160,8 @@ router.get(
               COALESCE(dr.rating_count, 0)::int AS rating_count,
               COALESCE(po.people_ordered, 0)::int AS people_ordered,
               COALESCE(po7.people_ordered_7d, 0)::int AS people_ordered_7d,
-              COALESCE(sc.search_count, 0)::int AS search_count
+              COALESCE(sc.search_count, 0)::int AS search_count,
+              ${HAS_CUSTOMIZATIONS_SQL}
        FROM menu_items mi
        JOIN restaurants r ON r.id = mi.restaurant_id
        LEFT JOIN (SELECT dish_id, AVG(rating) AS avg_rating, COUNT(*) AS rating_count
@@ -182,7 +186,7 @@ router.get(
        ORDER BY mi.price_paise ASC, mi.id ASC LIMIT $2 OFFSET $3`,
       [maxPaise, limit, offset]
     );
-    res.json({ dishes: rows, limit, offset });
+    res.json({ dishes: rows.map((d) => ({ ...d, has_customizations: !!d.has_customizations })), limit, offset });
   })
 );
 

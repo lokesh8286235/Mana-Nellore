@@ -10,6 +10,7 @@ const { resolveRestaurantCoords } = require('../lib/geocode');
 const { pointToSegKm } = require('../lib/otw');
 const { pushToUser } = require('../lib/fcm');
 const { ticketCouponSpent, redeemTicketCoupon } = require('../lib/ticket-rewards');
+const { resolveSelections, normalizeOrderItems } = require('../lib/customizations');
 
 const router = express.Router();
 // b1096: POST /quote is registered BEFORE the auth wall below with
@@ -131,31 +132,40 @@ async function validateItems(dbClient, menuById, items) {
     if (!m) throw { status: 400, message: 'A menu item is not from this restaurant' };
     if (!m.available) throw { status: 400, message: `"${m.name}" is currently unavailable` };
     if (!Number.isInteger(qty) || qty <= 0 || qty > 99) throw { status: 400, message: 'Quantity must be between 1 and 99' };
-    let custExtra = 0;
-    const custNames = [];
-    if (Array.isArray(it.customizations) && it.customizations.length) {
-      const optIds = it.customizations.map((c) => c.option_id).filter(Boolean);
-      if (optIds.length) {
-        const oRes = await dbClient.query(
-          `SELECT o.id, o.name, o.price_paise FROM customization_options o
-           JOIN customization_groups g ON g.id = o.group_id
-           WHERE o.id = ANY($1) AND g.menu_item_id = $2`,
-          [optIds, m.id]
-        );
-        for (const o of oRes.rows) { custExtra += Number(o.price_paise) || 0; custNames.push(o.name); }
-      }
-    }
-    subtotal += (m.price_paise + custExtra) * qty;
+    // Strict option validation (2026-12-31): unknown/stale/wrong-dish
+    // option ids, a missing required group, exceeding max_select,
+    // duplicates and malformed entries are all a clear 400 — never a
+    // silent drop. Client-sent option prices are ignored; deltas come
+    // from the DB and multiply by dish qty via unit_price_paise below.
+    const cust = await resolveSelections(dbClient, m, it.customizations);
+    subtotal += (m.price_paise + cust.extraPaise) * qty;
     snapshots.push({
       menu_item_id: m.id,
-      name_snapshot: m.name + (custNames.length ? ' (' + custNames.join(', ') + ')' : ''),
-      unit_price_paise: m.price_paise + custExtra,
+      name_snapshot: m.name + (cust.names.length ? ' (' + cust.names.join(', ') + ')' : ''),
+      unit_price_paise: m.price_paise + cust.extraPaise,
       qty,
       instructions: it.instructions || null,
-      person_name: (it.person_name ? String(it.person_name).trim().slice(0, 50) : null) || null
+      person_name: (it.person_name ? String(it.person_name).trim().slice(0, 50) : null) || null,
+      customizations: cust.snapshot
     });
   }
   return { subtotal, snapshots };
+}
+
+// Freeze validated snapshots onto the order, customizations JSONB included
+// (name_snapshot text stays for every surface that already renders it).
+// Runs on the caller's transaction client.
+async function insertOrderItems(client, orderId, snapshots) {
+  for (const s of snapshots) {
+    await client.query(
+      `INSERT INTO order_items
+         (order_id, menu_item_id, name_snapshot, unit_price_paise, qty,
+          instructions, person_name, customizations)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`,
+      [orderId, s.menu_item_id, s.name_snapshot, s.unit_price_paise, s.qty,
+       s.instructions, s.person_name, JSON.stringify(s.customizations || [])]
+    );
+  }
 }
 
 // Shared coupon validation — quote and place MUST agree. The code must exist,
@@ -650,22 +660,7 @@ async function placeMultiGroupOrder(req, res) {
          snap.name, snap.phone, snap.address]
       );
       const order = oRes.rows[0];
-      if (snapshots.length) {
-        // Bulk insert (was one INSERT per item inside the transaction — N+1).
-        await client.query(
-          `INSERT INTO order_items (order_id, menu_item_id, name_snapshot, unit_price_paise, qty, instructions, person_name)
-           SELECT $1, mi, nm, up, q, ins, pn
-             FROM unnest($2::uuid[], $3::text[], $4::int[], $5::int[], $6::text[], $7::text[])
-               AS t(mi, nm, up, q, ins, pn)`,
-          [order.id,
-           snapshots.map((s) => s.menu_item_id),
-           snapshots.map((s) => s.name_snapshot),
-           snapshots.map((s) => s.unit_price_paise),
-           snapshots.map((s) => s.qty),
-           snapshots.map((s) => s.instructions),
-           snapshots.map((s) => s.person_name)]
-        );
-      }
+      await insertOrderItems(client, order.id, snapshots);
       const { delivery_otp_hash: _h1, delivery_otp_plain: _p1, ...orderSafe } = order;
       orders.push({
         order: { ...orderSafe, eta_minutes: etaMinutes,
@@ -926,22 +921,7 @@ router.post(
       );
       const order = oRes.rows[0];
 
-      if (snapshots.length) {
-        // Bulk insert (was one INSERT per item inside the transaction — N+1).
-        await client.query(
-          `INSERT INTO order_items (order_id, menu_item_id, name_snapshot, unit_price_paise, qty, instructions, person_name)
-           SELECT $1, mi, nm, up, q, ins, pn
-             FROM unnest($2::uuid[], $3::text[], $4::int[], $5::int[], $6::text[], $7::text[])
-               AS t(mi, nm, up, q, ins, pn)`,
-          [order.id,
-           snapshots.map((s) => s.menu_item_id),
-           snapshots.map((s) => s.name_snapshot),
-           snapshots.map((s) => s.unit_price_paise),
-           snapshots.map((s) => s.qty),
-           snapshots.map((s) => s.instructions),
-           snapshots.map((s) => s.person_name)]
-        );
-      }
+      await insertOrderItems(client, order.id, snapshots);
       await client.query('COMMIT');
       try { await recordEtaPrediction(db, order.id, _sEngine); } catch (e) { /* log never breaks an order */ }
 
@@ -1202,7 +1182,7 @@ router.get(
       _eng = etaEngineLive(await loadPricingConfig(db), await etaLearned(db),
         { ...order, eta_components: _pred.rows[0] ? _pred.rows[0].components : null });
     } catch (e) { /* tracking never breaks on the engine */ }
-    res.json({ order: { ...order, items: items.rows, queue_ahead: queueAhead, no_response: noResponse, stops,
+    res.json({ order: { ...order, items: normalizeOrderItems(items.rows), queue_ahead: queueAhead, no_response: noResponse, stops,
       live_eta_minutes: liveEta, rider_arriving: riderClose,
       eta_engine_minutes: _eng ? _eng.minutes : null,
       eta_engine: _eng ? _eng.components : null } });
@@ -1489,7 +1469,7 @@ router.get(
           phone: order.restaurant_phone,
           gstin: order.gstin
         },
-        items: items.rows,
+        items: normalizeOrderItems(items.rows),
         subtotal_paise: order.subtotal_paise,
         discount_paise: order.discount_paise,
         delivery_fee_paise: order.delivery_fee_paise,

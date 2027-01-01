@@ -7,6 +7,7 @@ const { haversineKm, loadPricingConfig, deliveryFeePaise, customerDeliveryFeePai
 const { pointToSegKm } = require('../lib/otw');
 const { resolveRestaurantCoords } = require('../lib/geocode');
 const { etaLearned, etaEngineFor } = require('../lib/eta');
+const { HAS_CUSTOMIZATIONS_SQL } = require('../lib/customizations');
 
 // Nellore service-area centre (same as the 15 km delivery radius and the
 // 50 km "in Nellore" cut used by Popular / group orders).
@@ -600,7 +601,8 @@ router.get(
               COALESCE(dr.rating_count, 0)::int AS rating_count,
               COALESCE(po.people_ordered, 0)::int AS people_ordered,
               COALESCE(po7.people_ordered_7d, 0)::int AS people_ordered_7d,
-              COALESCE(sc.search_count, 0)::int AS search_count
+              COALESCE(sc.search_count, 0)::int AS search_count,
+              ${HAS_CUSTOMIZATIONS_SQL}
        FROM menu_items mi
        JOIN restaurants r ON r.id = mi.restaurant_id
        LEFT JOIN (
@@ -642,6 +644,7 @@ router.get(
         rating_avg: Number(d.rating_avg) || 0,
         rating_count: Number(d.rating_count) || 0,
         restaurant_rating: d.restaurant_rating == null ? null : Number(d.restaurant_rating),
+        has_customizations: !!d.has_customizations,
         protein_g: d.protein_g != null ? Number(d.protein_g) : null,
       })),
       total: totalRes.rows[0].n,
@@ -787,6 +790,7 @@ router.get(
     const byCat = {};
     for (const it of items.rows) {
       it.customizations = custByItem[it.id] || [];
+      it.has_customizations = it.customizations.length > 0;
       const key = it.category_id || 'uncategorized';
       (byCat[key] = byCat[key] || []).push(it);
     }

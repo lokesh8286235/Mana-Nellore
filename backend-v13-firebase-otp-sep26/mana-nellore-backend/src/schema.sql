@@ -228,7 +228,8 @@ CREATE TABLE IF NOT EXISTS order_items (
   unit_price_paise int NOT NULL,
   qty int NOT NULL CHECK (qty > 0),
   instructions text,
-  person_name text
+  person_name text,
+  customizations jsonb NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
 
@@ -520,6 +521,24 @@ CREATE TABLE IF NOT EXISTS push_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_categories_restaurant ON categories(restaurant_id);
+-- Dish customizations (option groups configured per dish by the restaurant;
+-- price_paise on an option is a delta over the dish base price). These were
+-- live-only tables; declaring them here lets a fresh DB boot + reproduce prod.
+CREATE TABLE IF NOT EXISTS customization_groups (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  menu_item_id uuid NOT NULL REFERENCES menu_items(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  required boolean NOT NULL DEFAULT false,
+  max_select int NOT NULL DEFAULT 1,
+  sort int NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS customization_options (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  group_id uuid NOT NULL REFERENCES customization_groups(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  price_paise int NOT NULL DEFAULT 0,
+  sort int NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS idx_cust_groups_item ON customization_groups(menu_item_id);
 CREATE INDEX IF NOT EXISTS idx_cust_opts_group ON customization_options(group_id);
 CREATE INDEX IF NOT EXISTS idx_orders_trip ON orders(trip_id);

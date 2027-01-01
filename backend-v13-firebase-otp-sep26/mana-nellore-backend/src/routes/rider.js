@@ -11,6 +11,7 @@ const secure = require('../lib/secure');
 // only for the rider's own view / the admin's verification view.
 const RIDER_SECRET_FIELDS = ['aadhaar_no', 'licence_no', 'pan_no', 'bank_account', 'ifsc', 'upi_id'];
 const { pushToUser } = require('../lib/fcm');
+const { normalizeOrderItems } = require('../lib/customizations');
 
 const router = express.Router();
 router.use(authenticate, requireRole('rider'));
@@ -417,8 +418,8 @@ async function deliveryDetail(orderId, riderId) {
   delete order.pickup_otp_hash;
   delete order.pickup_otp_attempts;
   delete order.rider_pickup_attempts;
-  const items = await db.query('SELECT name_snapshot, qty, unit_price_paise FROM order_items WHERE order_id = $1', [order.id]);
-  return { ...order, items: items.rows };
+  const items = await db.query('SELECT name_snapshot, qty, unit_price_paise, customizations FROM order_items WHERE order_id = $1', [order.id]);
+  return { ...order, items: normalizeOrderItems(items.rows) };
 }
 
 // GET /api/rider/deliveries/available — ready orders with no rider yet.

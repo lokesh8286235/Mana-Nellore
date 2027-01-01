@@ -11,6 +11,9 @@ router.use(authenticate, requireRole('restaurant_owner'));
 const { dispatchOrder } = require('../lib/dispatch');
 const { pushToUser } = require('../lib/fcm');
 const bank = require('../lib/bank');
+const {
+  normalizeGroupInput, fetchGroups, createGroup, updateGroup, normalizeOrderItems,
+} = require('../lib/customizations');
 
 async function ownRestaurantId(userId) {
   const { rows } = await db.query('SELECT id FROM restaurants WHERE owner_id = $1', [userId]);
@@ -660,27 +663,18 @@ router.delete(
 );
 
 // ---- Item customizations ----
+// Option groups the owner configures per dish (size/pack, spice, extras
+// with delta prices). Validation + writes are shared with the admin
+// mirror via src/lib/customizations.js; group+options writes run in ONE
+// transaction, and a PUT preserves option ids (explicit id, else name
+// match) so customer carts never lose their chosen options to an edit.
 router.get(
   '/menu/items/:itemId/customizations',
   ah(async (req, res) => {
     const id = await requireRestaurant(req, res);
     if (!id) return;
-    const groups = await db.query(
-      `SELECT g.* FROM customization_groups g JOIN menu_items mi ON mi.id = g.menu_item_id
-       WHERE g.menu_item_id = $1 AND mi.restaurant_id = $2 ORDER BY g.sort, g.name`,
-      [req.params.itemId, id]
-    );
-    // One batched options query for ALL groups (was one per group — N+1).
-    if (groups.rows.length) {
-      const opts = await db.query(
-        'SELECT * FROM customization_options WHERE group_id = ANY($1) ORDER BY sort, name',
-        [groups.rows.map((g) => g.id)]
-      );
-      const byGroup = {};
-      for (const o of opts.rows) (byGroup[o.group_id] = byGroup[o.group_id] || []).push(o);
-      for (const g of groups.rows) g.options = byGroup[g.id] || [];
-    }
-    res.json({ groups: groups.rows });
+    const groups = await fetchGroups(db, req.params.itemId, id);
+    res.json({ groups });
   })
 );
 router.post(
@@ -688,45 +682,23 @@ router.post(
   ah(async (req, res) => {
     const id = await requireRestaurant(req, res);
     if (!id) return;
-    const { name, required, max_select, options } = req.body;
-    if (!name || !String(name).trim()) return res.status(400).json({ error: 'name is required' });
-    if (String(name).length > 80) return res.status(400).json({ error: 'name is too long' });
-    const ms = max_select == null ? 1 : Number(max_select);
-    if (!Number.isInteger(ms) || ms < 1 || ms > 20) {
-      return res.status(400).json({ error: 'max_select must be an integer 1-20' });
-    }
-    if (options !== undefined) {
-      if (!Array.isArray(options) || options.length > 50) {
-        return res.status(400).json({ error: 'options must be an array of at most 50' });
-      }
-      for (const o of options) {
-        if (!o || !String(o.name || '').trim() || String(o.name).length > 80) {
-          return res.status(400).json({ error: 'Every option needs a name' });
-        }
-        const op = Number(o.price_paise || 0);
-        if (!Number.isFinite(op) || op < 0 || op > 100000) {
-          return res.status(400).json({ error: 'Option price must be 0-100000 paise' });
-        }
-      }
-    }
+    const { error, value } = normalizeGroupInput(req.body, false);
+    if (error) return res.status(400).json({ error });
     const chk = await db.query('SELECT id FROM menu_items WHERE id = $1 AND restaurant_id = $2', [req.params.itemId, id]);
     if (!chk.rows[0]) return res.status(404).json({ error: 'Item not found' });
-    const g = await db.query(
-      `INSERT INTO customization_groups (menu_item_id, name, required, max_select)
-       VALUES ($1, $2, $3, $4) RETURNING *`,
-      [req.params.itemId, String(name).trim(), !!required, ms]
-    );
-    const group = g.rows[0];
-    if (Array.isArray(options) && options.length) {
-      // Bulk insert (was one INSERT per option — N+1).
-      await db.query(
-        `INSERT INTO customization_options (group_id, name, price_paise, sort)
-         SELECT $1, n, p, s FROM unnest($2::text[], $3::int[], $4::int[]) AS t(n, p, s)`,
-        [group.id, options.map((o) => String(o.name).trim()),
-         options.map((o) => Math.round(Number(o.price_paise || 0))), options.map((_, i) => i)]
-      );
+    const client = await db.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const group = await createGroup(client, req.params.itemId, value);
+      await client.query('COMMIT');
+      res.json({ group });
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (e.status) return res.status(e.status).json({ error: e.message });
+      throw e;
+    } finally {
+      client.release();
     }
-    res.json({ group });
   })
 );
 router.delete(
@@ -744,15 +716,16 @@ router.delete(
 );
 
 // PUT /api/owner/menu/customizations/:groupId — edit a customisation group
-// (name / required / max_select). When `options` is provided it REPLACES
-// the group's options wholesale (delete + insert in the given order) so the
-// restaurant app can edit a group in one call instead of delete + recreate.
+// (name / required / max_select). When `options` is provided it becomes
+// the group's option list, but ids survive wherever identity matches
+// (see updateGroup) — no more delete+reinsert id churn.
 router.put(
   '/menu/customizations/:groupId',
   ah(async (req, res) => {
     const id = await requireRestaurant(req, res);
     if (!id) return;
-    const { name, required, max_select, options } = req.body || {};
+    const { error, value } = normalizeGroupInput(req.body, true);
+    if (error) return res.status(400).json({ error });
     const gRes = await db.query(
       `SELECT g.* FROM customization_groups g JOIN menu_items mi ON mi.id = g.menu_item_id
        WHERE g.id = $1 AND mi.restaurant_id = $2`,
@@ -760,56 +733,19 @@ router.put(
     );
     const group = gRes.rows[0];
     if (!group) return res.status(404).json({ error: 'Customization group not found' });
-    if (name !== undefined && !String(name).trim()) {
-      return res.status(400).json({ error: 'name is required' });
+    const client = await db.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const out = await updateGroup(client, group, value);
+      await client.query('COMMIT');
+      res.json({ group: out });
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (e.status) return res.status(e.status).json({ error: e.message });
+      throw e;
+    } finally {
+      client.release();
     }
-    if (max_select !== undefined) {
-      const ms = Number(max_select);
-      if (!Number.isInteger(ms) || ms < 1 || ms > 20) {
-        return res.status(400).json({ error: 'max_select must be an integer 1-20' });
-      }
-    }
-    if (options !== undefined) {
-      if (!Array.isArray(options)) return res.status(400).json({ error: 'options must be an array' });
-      for (const o of options) {
-        if (!o || !String(o.name || '').trim()) {
-          return res.status(400).json({ error: 'Every option needs a name' });
-        }
-        const p = Number(o.price_paise || 0);
-        if (!Number.isFinite(p) || p < 0 || p > 100000) {
-          return res.status(400).json({ error: 'Option price must be 0-100000 paise' });
-        }
-      }
-    }
-    const upd = await db.query(
-      `UPDATE customization_groups SET name = COALESCE($1, name),
-         required = COALESCE($2, required), max_select = COALESCE($3, max_select)
-       WHERE id = $4 RETURNING *`,
-      [name !== undefined ? String(name).trim() : null,
-       required !== undefined ? !!required : null,
-       max_select !== undefined ? Number(max_select) : null,
-       req.params.groupId]
-    );
-    const out = upd.rows[0];
-    if (options !== undefined) {
-      await db.query('DELETE FROM customization_options WHERE group_id = $1', [req.params.groupId]);
-      if (options.length) {
-        await db.query(
-          `INSERT INTO customization_options (group_id, name, price_paise, sort)
-           SELECT $1, n, p, s FROM unnest($2::text[], $3::int[], $4::int[]) AS t(n, p, s)`,
-          [req.params.groupId,
-           options.map((o) => String(o.name).trim()),
-           options.map((o) => Math.round(Number(o.price_paise || 0))),
-           options.map((_, i) => i)]
-        );
-      }
-    }
-    const opts = await db.query(
-      'SELECT * FROM customization_options WHERE group_id = $1 ORDER BY sort, name',
-      [req.params.groupId]
-    );
-    out.options = opts.rows;
-    res.json({ group: out });
   })
 );
 
@@ -910,6 +846,7 @@ router.get(
         'SELECT * FROM order_items WHERE order_id = ANY($1)',
         [orderIds]
       );
+      normalizeOrderItems(allItems);
       const byOrder = {};
       for (const it of allItems) {
         (byOrder[it.order_id] = byOrder[it.order_id] || []).push(it);

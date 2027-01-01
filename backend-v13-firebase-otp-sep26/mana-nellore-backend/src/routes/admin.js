@@ -12,6 +12,9 @@ const bank = require('../lib/bank');
 const { setMoments } = require('../lib/moments-cache');
 const { invalidatePricingConfig } = require('../lib/pricing');
 const { riderAssignmentCheck } = require('../lib/dispatch');
+const {
+  normalizeGroupInput, fetchGroups, createGroup, updateGroup, normalizeOrderItems,
+} = require('../lib/customizations');
 // Confidential fields encrypted at rest (see src/lib/secure.js). Decrypted
 // only for the admin's verification view of pending records.
 const RESTAURANT_SECRET_FIELDS = ['aadhar', 'bank_account', 'ifsc', 'upi_id'];
@@ -1016,7 +1019,7 @@ router.get(
     delete order.pickup_otp_attempts;
     delete order.rider_pickup_attempts;
     const items = await db.query('SELECT * FROM order_items WHERE order_id = $1', [order.id]);
-    res.json({ order: { ...order, items: items.rows } });
+    res.json({ order: { ...order, items: normalizeOrderItems(items.rows) } });
   })
 );
 
@@ -1666,8 +1669,8 @@ router.post(
       );
       const newId = rows[0].id;
       await db.query(
-        `INSERT INTO order_items (order_id, menu_item_id, name_snapshot, unit_price_paise, qty, instructions)
-         SELECT $1, menu_item_id, name_snapshot, unit_price_paise, qty, instructions
+        `INSERT INTO order_items (order_id, menu_item_id, name_snapshot, unit_price_paise, qty, instructions, person_name, customizations)
+         SELECT $1, menu_item_id, name_snapshot, unit_price_paise, qty, instructions, person_name, customizations
          FROM order_items WHERE order_id = $2`,
         [newId, order.id]
       );
@@ -2610,5 +2613,91 @@ router.put('/moments', ah(async (req, res) => {
   res.json({ moments: clean });
 }));
 
+
+// ---- Dish customizations (admin mirror of the owner editor) ----
+// Studio configures the same option groups the Restaurant app does, for
+// onboarding restaurants not on the Partner app yet. Same shared
+// validation/writes (src/lib/customizations.js), every query scoped to
+// the restaurant in the path, option ids preserved across edits, and an
+// audit entry per mutation. Admin auth is the router-level wall above.
+router.get(
+  '/restaurants/:id/menu/items/:itemId/customizations',
+  ah(async (req, res) => {
+    const chk = await db.query('SELECT id FROM menu_items WHERE id = $1 AND restaurant_id = $2',
+      [req.params.itemId, req.params.id]);
+    if (!chk.rows[0]) return res.status(404).json({ error: 'Item not found' });
+    const groups = await fetchGroups(db, req.params.itemId, req.params.id);
+    res.json({ groups });
+  })
+);
+router.post(
+  '/restaurants/:id/menu/items/:itemId/customizations',
+  ah(async (req, res) => {
+    const { error, value } = normalizeGroupInput(req.body, false);
+    if (error) return res.status(400).json({ error });
+    const chk = await db.query('SELECT id FROM menu_items WHERE id = $1 AND restaurant_id = $2',
+      [req.params.itemId, req.params.id]);
+    if (!chk.rows[0]) return res.status(404).json({ error: 'Item not found' });
+    const client = await db.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const group = await createGroup(client, req.params.itemId, value);
+      await client.query('COMMIT');
+      await audit(req, 'customization_group_create', 'customization_group', group.id,
+        { restaurant_id: req.params.id, menu_item_id: req.params.itemId, name: group.name });
+      res.json({ group });
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (e.status) return res.status(e.status).json({ error: e.message });
+      throw e;
+    } finally {
+      client.release();
+    }
+  })
+);
+router.put(
+  '/restaurants/:id/menu/customizations/:groupId',
+  ah(async (req, res) => {
+    const { error, value } = normalizeGroupInput(req.body, true);
+    if (error) return res.status(400).json({ error });
+    const gRes = await db.query(
+      `SELECT g.* FROM customization_groups g JOIN menu_items mi ON mi.id = g.menu_item_id
+       WHERE g.id = $1 AND mi.restaurant_id = $2`,
+      [req.params.groupId, req.params.id]
+    );
+    const group = gRes.rows[0];
+    if (!group) return res.status(404).json({ error: 'Customization group not found' });
+    const client = await db.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const out = await updateGroup(client, group, value);
+      await client.query('COMMIT');
+      await audit(req, 'customization_group_update', 'customization_group', group.id,
+        { restaurant_id: req.params.id, menu_item_id: group.menu_item_id, name: out.name });
+      res.json({ group: out });
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (e.status) return res.status(e.status).json({ error: e.message });
+      throw e;
+    } finally {
+      client.release();
+    }
+  })
+);
+router.delete(
+  '/restaurants/:id/menu/customizations/:groupId',
+  ah(async (req, res) => {
+    const del = await db.query(
+      `DELETE FROM customization_groups g USING menu_items mi
+       WHERE g.id = $1 AND g.menu_item_id = mi.id AND mi.restaurant_id = $2
+       RETURNING g.id, g.menu_item_id, g.name`,
+      [req.params.groupId, req.params.id]
+    );
+    if (!del.rows[0]) return res.status(404).json({ error: 'Customization group not found' });
+    await audit(req, 'customization_group_delete', 'customization_group', req.params.groupId,
+      { restaurant_id: req.params.id, menu_item_id: del.rows[0].menu_item_id, name: del.rows[0].name });
+    res.json({ ok: true });
+  })
+);
 
 module.exports = router;

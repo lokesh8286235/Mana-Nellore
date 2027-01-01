@@ -7,6 +7,7 @@ const { authenticate, ah } = require('../middleware/auth');
 const { resolveRestaurantCoords } = require('../lib/geocode');
 const { haversineKm } = require('../lib/pricing');
 const { pushToUser } = require('../lib/fcm');
+const { resolveSelections, normalizeStoredCustomizations } = require('../lib/customizations');
 async function groupNotify(userId, title, body, code) {
   if (!userId) return;
   await db.query('INSERT INTO notifications (user_id, title, body) VALUES ($1, $2, $3)', [userId, title, body]).catch(() => {});
@@ -87,6 +88,13 @@ router.get(
       [g.id]
     );
     const rest = await db.query('SELECT id, name FROM restaurants WHERE id = $1', [g.restaurant_id]);
+    for (const it of items.rows) {
+      it.customizations = normalizeStoredCustomizations(it.customizations);
+      // price_paise stays the dish base price; unit_price_paise adds the
+      // chosen option deltas frozen at add time (quote re-prices from DB).
+      it.unit_price_paise = (Number(it.price_paise) || 0)
+        + it.customizations.reduce((sum, c) => sum + (Number(c.price_paise) || 0), 0);
+    }
     res.json({ group: g, items: items.rows, restaurant: rest.rows[0] || null });
   })
 );
@@ -101,7 +109,7 @@ router.post(
     );
     if (!rows.length) return res.status(404).json({ error: 'Group not found or closed' });
     const group = rows[0];
-    const { dish_id, qty, person_name } = req.body || {};
+    const { dish_id, qty, person_name, customizations } = req.body || {};
     if (!dish_id || !person_name) return res.status(400).json({ error: 'dish_id and person_name required' });
     // The dish must exist AND belong to this group's restaurant. The old
     // code inserted any dish_id unchecked — a dish from another restaurant
@@ -120,13 +128,26 @@ router.post(
     if (!dish.rows[0].available) {
       return res.status(400).json({ error: `"${dish.rows[0].name}" is currently unavailable` });
     }
+    // Same strict option rules as quote/order: unknown/stale ids, a
+    // missing required group, or exceeding max_select is a 400 here, so a
+    // group never collects a selection checkout would reject. The frozen
+    // snapshot replays into host checkout (option_id + group_id) and is
+    // revalidated/repriced from the DB there.
+    let cust;
+    try {
+      cust = await resolveSelections(db, dish.rows[0], customizations);
+    } catch (e) {
+      if (e.status) return res.status(e.status).json({ error: e.message });
+      throw e;
+    }
     const caller = optionalCustomer(req);
     const { rows: inserted } = await db.query(
-      `INSERT INTO group_order_items (group_id, dish_id, qty, person_name, added_by_user_id)
-       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+      `INSERT INTO group_order_items (group_id, dish_id, qty, person_name, added_by_user_id, customizations)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING *`,
       [group.id, dish_id, Math.max(1, Math.min(20, qty || 1)), String(person_name).slice(0, 50),
-       caller ? caller.id : null]
+       caller ? caller.id : null, JSON.stringify(cust.snapshot)]
     );
+    inserted[0].customizations = normalizeStoredCustomizations(inserted[0].customizations);
     // Host hears (once per add, real name + dish) when someone else adds.
     if (!caller || String(caller.id) !== String(group.host_user_id)) {
       groupNotify(group.host_user_id, 'Group order update',
@@ -190,7 +211,7 @@ router.post(
       [g.id]
     );
     const items = await db.query(
-      `SELECT gi.dish_id, gi.qty, gi.person_name, mi.name AS dish_name, mi.price_paise, mi.veg
+      `SELECT gi.dish_id, gi.qty, gi.person_name, gi.customizations, mi.name AS dish_name, mi.price_paise, mi.veg
        FROM group_order_items gi
        LEFT JOIN menu_items mi ON mi.id = gi.dish_id
        WHERE gi.group_id = $1`,
@@ -206,6 +227,11 @@ router.post(
           'The host closed the group and is checking out.', g.code).catch(() => {});
       }
     } catch (e) { console.error('[group] close notify failed:', e.message); }
+    for (const it of items.rows) {
+      it.customizations = normalizeStoredCustomizations(it.customizations);
+      it.unit_price_paise = (Number(it.price_paise) || 0)
+        + it.customizations.reduce((sum, c) => sum + (Number(c.price_paise) || 0), 0);
+    }
     res.json({ group: closed.rows[0], items: items.rows });
   })
 );
