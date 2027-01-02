@@ -136,6 +136,9 @@ router.post(
     // never, regardless of DEV_OTP). Public callers — new or existing
     // number — get no code; real login is Firebase SMS (customer) / a wired
     // SMS provider. The apps' test pill therefore stays empty in production.
+    // TESTING EXCEPTION (2027-01-02, Lokesh): until production, the TEST OTP
+    // block below returns the code for every number so the pill works like
+    // before; TEST_OTP_ENABLED=false in Railway restores the rule above.
     if (process.env.DEV_OTP === 'true') {
       const secret = process.env.DEV_OTP_SECRET || '';
       const given = String(req.headers['x-dev-otp-secret'] || '');
@@ -143,18 +146,15 @@ router.post(
         require('crypto').timingSafeEqual(Buffer.from(given), Buffer.from(secret));
       if (secretOk) return res.json({ ok: true, dev_code: code });
     }
-    // TEST OTP (2027-01-02, Lokesh: add it, remove at production):
-    // ONLY designated test numbers (TEST_OTP_PHONES env, comma-separated;
-    // default 6000000001) get the code back so the app's test pill can show
-    // it. Real numbers NEVER get a code here. Anyone using the test number
-    // only reaches that throwaway test account. REMOVAL SWITCH: set
-    // TEST_OTP_ENABLED=false in Railway (or delete this block) at production.
+    // TEST OTP (2027-01-02, Lokesh: testing ayyedaka mundu laga prathi
+    // number ki, production appudu teeseyyali): during testing EVERY number
+    // gets the code back so the app's test pill ("Your Floop code is ...")
+    // shows it, exactly like before. Per-phone send cap (10/hour above),
+    // 5-attempt lockout and blocked-account checks stay in force.
+    // REMOVAL SWITCH: set TEST_OTP_ENABLED=false in Railway (or delete this
+    // block) at production — then no public caller ever sees a code again.
     if (process.env.TEST_OTP_ENABLED !== 'false') {
-      const testPhones = String(process.env.TEST_OTP_PHONES || '6000000001')
-        .split(',').map((x) => normalizePhone(x)).filter(Boolean);
-      if (testPhones.includes(phone)) {
-        return res.json({ ok: true, dev_code: code, test_otp: true });
-      }
+      return res.json({ ok: true, dev_code: code, test_otp: true });
     }
     res.json({ ok: true, message: 'OTP sent' });
   })

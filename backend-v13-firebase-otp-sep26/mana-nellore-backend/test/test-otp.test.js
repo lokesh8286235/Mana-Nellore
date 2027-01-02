@@ -1,5 +1,6 @@
-// Test OTP (2027-01-02): code returns ONLY for designated test numbers,
-// never for real numbers; TEST_OTP_ENABLED=false removes it entirely.
+// Test OTP (2027-01-02, Lokesh: testing ayyedaka mundu laga prathi number
+// ki): during testing EVERY number gets dev_code for the app test pill;
+// TEST_OTP_ENABLED=false (production switch) removes it entirely.
 // DB mocked in require cache; no network/production data.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -26,18 +27,24 @@ async function sendOtp(phone) {
   } finally { srv.close(); }
 }
 
-test('designated test number gets dev_code', async () => {
-  delete process.env.TEST_OTP_ENABLED; delete process.env.TEST_OTP_PHONES;
+test('test number gets dev_code during testing', async () => {
+  delete process.env.TEST_OTP_ENABLED;
   const r = await sendOtp('6000000001');
   assert.equal(r.ok, true); assert.match(r.dev_code, /^\d{6}$/);
+  assert.equal(r.test_otp, true);
 });
-test('real number never gets dev_code', async () => {
-  const r = await sendOtp('9876543210');
-  assert.equal(r.ok, true); assert.equal(r.dev_code, undefined);
+test('every number gets dev_code during testing (mundu laga)', async () => {
+  delete process.env.TEST_OTP_ENABLED;
+  for (const phone of ['9876543210', '6000000002', '8123456789']) {
+    const r = await sendOtp(phone);
+    assert.equal(r.ok, true); assert.match(r.dev_code, /^\d{6}$/);
+  }
 });
-test('TEST_OTP_ENABLED=false removes test OTP', async () => {
+test('TEST_OTP_ENABLED=false removes test OTP for every number', async () => {
   process.env.TEST_OTP_ENABLED = 'false';
-  const r = await sendOtp('6000000001');
-  assert.equal(r.dev_code, undefined);
+  for (const phone of ['6000000001', '9876543210']) {
+    const r = await sendOtp(phone);
+    assert.equal(r.dev_code, undefined);
+  }
   delete process.env.TEST_OTP_ENABLED;
 });
