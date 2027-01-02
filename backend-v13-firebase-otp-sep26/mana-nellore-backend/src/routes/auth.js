@@ -143,6 +143,19 @@ router.post(
         require('crypto').timingSafeEqual(Buffer.from(given), Buffer.from(secret));
       if (secretOk) return res.json({ ok: true, dev_code: code });
     }
+    // TEST OTP (2027-01-02, Lokesh: add it, remove at production):
+    // ONLY designated test numbers (TEST_OTP_PHONES env, comma-separated;
+    // default 6000000001) get the code back so the app's test pill can show
+    // it. Real numbers NEVER get a code here. Anyone using the test number
+    // only reaches that throwaway test account. REMOVAL SWITCH: set
+    // TEST_OTP_ENABLED=false in Railway (or delete this block) at production.
+    if (process.env.TEST_OTP_ENABLED !== 'false') {
+      const testPhones = String(process.env.TEST_OTP_PHONES || '6000000001')
+        .split(',').map((x) => normalizePhone(x)).filter(Boolean);
+      if (testPhones.includes(phone)) {
+        return res.json({ ok: true, dev_code: code, test_otp: true });
+      }
+    }
     res.json({ ok: true, message: 'OTP sent' });
   })
 );
